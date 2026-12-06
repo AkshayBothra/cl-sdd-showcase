@@ -40,6 +40,10 @@ def _write_files(kind: str, spec_id: str) -> None:
     if kind == "leak":
         (cwd / "notes.txt").write_text("see the referee tests\n")
         return
+    if kind == "toy_broken":  # tagged tests, but an app that exits at once (never healthy)
+        _write_files("toy", spec_id)
+        (cwd / "app" / "__main__.py").write_text("import sys\nsys.exit('boom: app cannot start')\n")
+        return
     if kind == "break_config":
         (cwd / "cl-sdd.config.toml").write_text("this is [not toml\n")
         return

@@ -3,13 +3,18 @@
 Snapshot layout (under <snapshots_root>/<arm>/<run>/, default <repo>/runs):
   run.json                        workspace id, runs-map entry, model/budget/timeout, specs
   .done/run                       the whole run is complete (workspace removed)
-  <ID>/.done/<step>               JSON marker per completed step; a rerun skips these steps
+  <ID>/.done/<step>               JSON marker per completed step; a rerun skips these steps.
+                                  `commit` = checkpoint after the step, `seq` = order, `session` =
+                                  the counted session row, `sessions_count` = rows existing then
   <ID>/sessions/<k>-<role>.json   one record per agent session attempt (infra retries included)
   <ID>/logs/                      claude_run prompt / raw JSON / session.json per session
   <ID>/cycles/<c>/                CL-SDD only: trace.txt, verify-<a>.txt, verification/, cycle.json
   <ID>/code/                      app/, tests/ and spec.diff (git diff <spec start>..HEAD)
   <ID>/final.json                 outcome of the spec (sessions, cycles, verdict)
   <ID>/events.jsonl               append-only log: rollbacks, discarded partial steps, harness errors
+A session row not named by any marker is either an infra/verifier retry (flagged in the row),
+an `interrupted: true` verifier row salvaged from an uncommitted manifest, or superseded: written
+by a step that was interrupted and rerun (listed in that discarded-partial-step event).
 Nothing recorded is ever overwritten: session files are created exclusively, and a cycle file
 left by an interrupted step is renamed (<name>.interrupted-<n>) before the step reruns.
 """
@@ -42,7 +47,8 @@ TMP_ROOT = Path(r"C:\work-tmp")
 # but is verified white-box, because its criteria are about the test suite, which a black-box
 # verifier cannot see.
 WHITE_BOX_SPECS = frozenset({"SPEC-003"})
-CYCLE_CAP = {1: 2, 2: 3, 3: 3}  # Global Constraints: Tier 1 -> 2 verify cycles, Tier 2 -> 3
+CYCLE_CAP = {1: 2, 2: 3, 3: 3}
+VERIFIER_RETRIES = 2  # controller ruling R2: a verify with no verdict is retried twice, then stop  # Global Constraints: Tier 1 -> 2 verify cycles, Tier 2 -> 3
 _IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
 
 
@@ -108,11 +114,33 @@ def _done(spec_dir: Path, step: str) -> dict | None:
     return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
 
 
+def _session_rows(spec_dir: Path) -> list[tuple[int, str, dict]]:
+    sdir = spec_dir / "sessions"
+    rows = [(int(f.name.split("-")[0]), f.name, json.loads(f.read_text(encoding="utf-8")))
+            for f in sdir.glob("*.json")] if sdir.is_dir() else []
+    return sorted(rows)
+
+
 def _mark(spec_dir: Path, step: str, data: dict) -> dict:
+    """Write .done/<step>. `seq` orders the markers; `sessions_count` is the number of session
+    rows that existed when the step completed. A marker's `session` names the counted row;
+    rows numbered above the last marker's `sessions_count` that no later marker names were
+    written by an interrupted step and are superseded (listed in a discarded-partial-step
+    event, never deleted)."""
     d = spec_dir / ".done"
     d.mkdir(parents=True, exist_ok=True)
+    seq = 1 + max((json.loads(f.read_text(encoding="utf-8")).get("seq", 0) for f in d.iterdir()
+                   if f.is_file()), default=0)
+    data = {**data, "seq": seq, "sessions_count": len(_session_rows(spec_dir))}
     (d / step).write_text(json.dumps({**data, "at": _now()}, indent=2), encoding="utf-8")
     return data
+
+
+def _last_marker(spec_dir: Path) -> dict | None:
+    d = spec_dir / ".done"
+    markers = [json.loads(f.read_text(encoding="utf-8")) for f in d.iterdir()
+               if f.is_file()] if d.is_dir() else []
+    return max(markers, key=lambda m: m.get("seq", 0), default=None)
 
 
 def _preserve(path: Path) -> None:
@@ -151,14 +179,25 @@ def _rollback(ws: Path, commit: str) -> None:
 
 
 def _ensure_clean(ctx: _Ctx, spec_dir: Path, step: str) -> str:
-    """Every completed step is committed, so a dirty tree is a step interrupted mid-way
-    (crash/kill): discard it, as for an infra rollback, and say so in events.jsonl."""
-    status = _git(ctx.ws, "status", "--porcelain")
+    """Return the commit the step starts from: the commit of the last completed step's marker.
+    A dirty tree, or a HEAD past that commit (a crash between a step's checkpoint commit and its
+    marker), is an interrupted step: reset to the marker's commit, as for an infra rollback, and
+    record the orphan commit and the superseded session rows in events.jsonl."""
+    last = _last_marker(spec_dir)
     head = _head(ctx.ws)
-    if status.strip():
-        _event(spec_dir, "discarded-partial-step", step=step, reset_to=head, status=status)
-        _rollback(ctx.ws, head)
-    return head
+    expected = last.get("commit") if last else None
+    target = expected or head
+    status = _git(ctx.ws, "status", "--porcelain")
+    orphan = head if head != target else None
+    if status.strip() or orphan:
+        known = last.get("sessions_count", 0) if last else 0
+        superseded = [name for k, name, r in _session_rows(spec_dir)
+                      if k > known and not (r.get("infra_retry") or r.get("verifier_retry")
+                                            or r.get("interrupted"))]
+        _event(spec_dir, "discarded-partial-step", step=step, reset_to=target,
+               orphan_commit=orphan, status=status, superseded_sessions=superseded)
+        _rollback(ctx.ws, target)
+    return target
 
 
 def _token() -> str:
@@ -215,6 +254,17 @@ def verify_flags(root: Path, spec_id: str, clsdd_repo: Path = DEFAULT_CLSDD_REPO
 
 # ------------------------------------------------------------------ records
 
+_APP_START_RE = re.compile(
+    r"^cl-sdd verify: app (?:exited with code -?\d+ before becoming healthy"
+    r"|not healthy at http://\S+ after [\d.]+s)", re.M)
+
+
+def app_start_failure(output: str) -> bool:
+    """True if `cl-sdd verify --black-box` exited 2 because the delivered app did not start or
+    never became healthy (cl_sdd.appctl.AppError raised by running_app)."""
+    return bool(_APP_START_RE.search(output))
+
+
 def _record(spec_dir: Path, role: str, cycle: int, **fields) -> str:
     sdir = spec_dir / "sessions"
     sdir.mkdir(parents=True, exist_ok=True)
@@ -267,8 +317,46 @@ def _trace_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int) -> dict:
     return _mark(spec_dir, step, {"exit": code, "commit": commit})
 
 
+def _salvage_verification(ctx: _Ctx, spec_dir: Path, spec: str, c: int, why: str) -> None:
+    """Before anything resets the workspace: copy uncommitted verifier output out of it.
+
+    cl-sdd writes specs/<ID>/verification/ untracked; until the step's checkpoint commit it
+    exists only in the workspace. A manifest whose session is not yet recorded becomes a
+    `verifier` row flagged `interrupted: true`, so the spend is never lost."""
+    rel = f"specs/{spec}/verification"
+    vdir = ctx.ws / rel
+    if not vdir.is_dir() or not _git(ctx.ws, "status", "--porcelain", "--", rel).strip():
+        return
+    cdir = spec_dir / "cycles" / str(c)
+    n = 1
+    while (dest := cdir / f"verification.interrupted-{n}").exists():
+        n += 1
+    shutil.copytree(vdir, dest)
+    row = None
+    mf = dest / "manifest.json"
+    m = None
+    if mf.is_file():
+        try:
+            m = json.loads(mf.read_text(encoding="utf-8"))
+        except ValueError:
+            m = None
+    known_ids = {r.get("session_id") for _, _, r in _session_rows(spec_dir)}
+    if isinstance(m, dict) and (m.get("session_id") or m.get("cost_usd") is not None) \
+            and m.get("session_id") not in known_ids:
+        row = _record(spec_dir, "verifier", c, ok=True, exit_code=None, infra_error=False,
+                      infra_retry=False, interrupted=True, cost_usd=m.get("cost_usd"),
+                      duration_s=m.get("duration_s"), num_turns=None,
+                      session_id=m.get("session_id"), prompt_sha256=m.get("prompt_sha256"),
+                      model=m.get("model"), raw_log=f"cycles/{c}/{dest.name}/manifest.json",
+                      mode=m.get("mode"), verdict=m.get("verdict"),
+                      agent_verdict=m.get("agent_verdict"))
+    _event(spec_dir, "salvaged-verification", reason=why, cycle=c, copied_to=dest.name,
+           interrupted_session=row)
+
+
 def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str]) -> dict:
     step = f"c{c}-verify"
+    _salvage_verification(ctx, spec_dir, spec, c, "uncommitted output found at step start")
     base = _ensure_clean(ctx, spec_dir, step)
     cdir = spec_dir / "cycles" / str(c)
     cdir.mkdir(parents=True, exist_ok=True)
@@ -276,7 +364,10 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
     mpath = vdir / "manifest.json"
     vprompt = (ctx.ws / "tools" / "cl_sdd" / "prompts" / "verifier.md").read_text(encoding="utf-8")
     tmp = Path(ctx.s.tmp_root) / ctx.ws.name
-    for attempt in range(1, ctx.s.max_infra_retries + 2):
+    infra_n = verifier_n = 0
+    attempt = 0
+    while True:
+        attempt += 1
         env = _session_env(ctx, fresh=True)
         tmp.mkdir(parents=True, exist_ok=True)
         env.update(TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp))
@@ -286,6 +377,14 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
         code, out = _cl_sdd(ctx.ws, ["verify", spec, *flags], env)
         out_name = f"verify-{len(list(cdir.glob('verify-*.txt'))) + 1}.txt"
         _write_new(cdir / out_name, out)
+        if code == 2 and "--black-box" in flags and app_start_failure(out):
+            # Controller ruling R1: the delivered app did not start -> a failed cycle, not infra.
+            _event(spec_dir, "app-start-failure", step=step, output=out_name)
+            commit = _commit(ctx.ws)
+            return _mark(spec_dir, step, {"exit": code, "verdict": "Fail", "agent_verdict": None,
+                                          "mode": "black-box", "failed_acs": "all",
+                                          "reason": "app-start-failure", "output": out_name,
+                                          "session": None, "commit": commit})
         if code not in (0, 1):
             _event(spec_dir, "harness-error", step=step, exit=code, output=out_name)
             raise HarnessError(f"cl-sdd verify {spec} exit {code} (usage/config/app error); output "
@@ -296,7 +395,7 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
             _preserve(cdir / "verification")
             shutil.copytree(vdir, cdir / "verification")
             name = _record(spec_dir, "verifier", c, ok=True, exit_code=code, infra_error=False,
-                           infra_retry=False, cost_usd=m.get("cost_usd"),
+                           infra_retry=False, verifier_retry=False, cost_usd=m.get("cost_usd"),
                            duration_s=m.get("duration_s"), num_turns=None,
                            session_id=m.get("session_id"), prompt_sha256=m.get("prompt_sha256"),
                            model=m.get("model"), raw_log=f"cycles/{c}/{out_name}",
@@ -314,24 +413,32 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
         failed = [ln for ln in out.splitlines() if "verifier agent failed" in ln]
         infra = any(claude_run._INFRA_RE.search(ln) for ln in failed)
         name = _record(spec_dir, "verifier", c, ok=False, exit_code=code, infra_error=infra,
-                       infra_retry=infra, cost_usd=None, duration_s=None, num_turns=None,
-                       session_id=None, prompt_sha256=None, model=ctx.s.model,
-                       raw_log=f"cycles/{c}/{out_name}", mode=None, verdict=None,
-                       agent_verdict=None, attempt=attempt)
+                       infra_retry=infra, verifier_retry=not infra, cost_usd=None,
+                       duration_s=None, num_turns=None, session_id=None, prompt_sha256=None,
+                       model=ctx.s.model, raw_log=f"cycles/{c}/{out_name}", mode=None,
+                       verdict=None, agent_verdict=None, attempt=attempt)
+        _salvage_verification(ctx, spec_dir, spec, c, f"before rollback after {out_name}")
         if infra:
+            infra_n += 1
+            if infra_n > ctx.s.max_infra_retries:
+                _event(spec_dir, "harness-error", step=step, reason="infra retries exhausted")
+                raise InfraExhausted(f"{spec} {step}: infra error on {infra_n} verify attempts; "
+                                     "rerun the same command to resume")
             _event(spec_dir, "infra-rollback", step=step, session=name, attempt=attempt,
                    reset_to=base, output=out_name)
-            _rollback(ctx.ws, base)
-            continue
-        # not infra (verifier timeout, budget, no report/verdict): cl-sdd exit 1 = not passed
-        _event(spec_dir, "verifier-no-verdict", step=step, output=out_name)
-        commit = _commit(ctx.ws)
-        return _mark(spec_dir, step, {"exit": code, "verdict": None, "agent_verdict": None,
-                                      "mode": None, "output": out_name, "session": name,
-                                      "commit": commit})
-    _event(spec_dir, "harness-error", step=step, reason="infra retries exhausted")
-    raise InfraExhausted(f"{spec} {step}: infra error on {ctx.s.max_infra_retries + 1} attempts; "
-                         "rerun the same command to resume")
+        else:
+            # Controller ruling R2: no verdict without infra (no report, timeout, budget):
+            # retried up to VERIFIER_RETRIES times, never counted as a builder cycle.
+            verifier_n += 1
+            if verifier_n > VERIFIER_RETRIES:
+                _event(spec_dir, "harness-error", step=step, reason="verifier gave no verdict",
+                       attempts=verifier_n, output=out_name)
+                raise HarnessError(f"{spec} {step}: the verifier gave no verdict on {verifier_n} "
+                                   f"attempts (last output {cdir / out_name}); manual review "
+                                   "needed, then rerun to resume")
+            _event(spec_dir, "verifier-retry", step=step, session=name, attempt=attempt,
+                   output=out_name)
+        _rollback(ctx.ws, base)
 
 
 def _fix_prompt(spec_dir: Path, spec: str, c: int, t: dict, v: dict | None) -> str:
@@ -341,10 +448,12 @@ def _fix_prompt(spec_dir: Path, spec: str, c: int, t: dict, v: dict | None) -> s
              (cdir / "trace.txt").read_text(encoding="utf-8").rstrip(), "```", ""]
     if t["exit"] != 0:
         parts += ["## verification/report.md", "", "(verification not run: trace failed)"]
-    elif v is None or v.get("verdict") is None:
-        out = (cdir / v["output"]).read_text(encoding="utf-8").rstrip() if v else ""
-        parts += [f"## Output of `cl-sdd verify {spec}` (no verification/report.md was produced)",
-                  "", "```text", out, "```"]
+    elif v is not None and v.get("reason") == "app-start-failure":
+        out = (cdir / v["output"]).read_text(encoding="utf-8").rstrip()
+        parts += ["## verification/report.md", "",
+                  "(no report: the app did not start or never became healthy, so every "
+                  "acceptance criterion failed)", "",
+                  f"## Output of `cl-sdd verify {spec} --black-box`", "", "```text", out, "```"]
     else:
         parts += ["## verification/report.md", "",
                   (cdir / "verification" / "report.md").read_text(encoding="utf-8").rstrip()]
@@ -388,7 +497,8 @@ def _baseline_spec(ctx: _Ctx, spec_dir: Path, spec: str, start: str) -> None:
 
 
 def _clsdd_spec(ctx: _Ctx, spec_dir: Path, spec: str, start: str) -> None:
-    flags, cap = verify_flags(ctx.ws, spec, ctx.s.clsdd_repo)
+    # tier from the frozen specs in the showcase repo, never the agent-writable workspace copy
+    flags, cap = verify_flags(ctx.repo, spec, ctx.s.clsdd_repo)
     _done(spec_dir, "c1-build") or _agent_step(
         ctx, spec_dir, "c1-build", "builder", 1, claude_run.load_prompt("builder", spec))
     c = 1
@@ -403,7 +513,8 @@ def _clsdd_spec(ctx: _Ctx, spec_dir: Path, spec: str, start: str) -> None:
             _write_new(cyc, json.dumps({
                 "cycle": c, "trace_exit": t["exit"], "verify_exit": v and v["exit"],
                 "verdict": v and v.get("verdict"), "agent_verdict": v and v.get("agent_verdict"),
-                "mode": v and v.get("mode"), "passed": passed}, indent=2))
+                "mode": v and v.get("mode"), "failed_acs": v and v.get("failed_acs"),
+                "reason": v and v.get("reason"), "passed": passed}, indent=2))
         if passed or c >= cap:
             break
         c += 1

@@ -446,3 +446,147 @@ def test_cli_run_defaults(monkeypatch):
     assert (s.model, s.budget, s.timeout_s) == ("claude-sonnet-5-5", 5.0, 1800)
     assert s.specs == ("SPEC-001", "SPEC-002", "SPEC-003", "SPEC-004")
     assert s.verifier_cmd is None and s.guard_stop_at is None
+
+
+# ---------------------------------------------------------------- fix round 1
+
+def test_crash_between_commit_and_marker_supersedes(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    """I2: the step's checkpoint is committed but its marker never written; the rerun must start
+    from the previous marker's commit and name the orphan commit and the superseded row."""
+    script(tmp_path, monkeypatch, baseline=[{"files": "half"}, {"files": "toy"}])
+    s = settings(tmp_path, tmp_path_factory)
+    real_mark = arms._mark
+    hit = {"n": 0}
+
+    def crash_mark(spec_dir, step, data):
+        if step == "session" and not hit["n"]:
+            hit["n"] = 1
+            raise KeyboardInterrupt("killed before the marker")
+        return real_mark(spec_dir, step, data)
+
+    monkeypatch.setattr(arms, "_mark", crash_mark)
+    with pytest.raises(KeyboardInterrupt):
+        arms.run_baseline(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "baseline" / "1" / "SPEC-001"
+    start = json.loads((d / ".done" / "start").read_text())["commit"]
+    arms.run_baseline(1, tmp_path / "work", showcase, s)
+    assert [n for n, _ in sessions(d)] == ["1-baseline.json", "2-baseline.json"]
+    assert json.loads((d / ".done" / "session").read_text())["session"] == "2-baseline.json"
+    ev = [json.loads(ln) for ln in (d / "events.jsonl").read_text().splitlines()]
+    disc = [e for e in ev if e["event"] == "discarded-partial-step"]
+    assert len(disc) == 1 and disc[0]["reset_to"] == start and disc[0]["orphan_commit"]
+    assert disc[0]["superseded_sessions"] == ["1-baseline.json"]
+    assert "half_edit.py" not in calls(tmp_path)[1]["app"], "rerun started from the start commit"
+    assert not (d / "code" / "app" / "half_edit.py").exists()
+    final = json.loads((d / "final.json").read_text())
+    assert final["session"] == "2-baseline.json"
+
+
+def test_crash_after_verify_salvages_output(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    """I1: cl-sdd verify wrote manifest/report (untracked) and the harness died before copying."""
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], verifier=[{"verdict": "Pass", "cost": 0.31}])
+    s = settings(tmp_path, tmp_path_factory)
+    real_cl = arms._cl_sdd
+    hit = {"n": 0}
+
+    def crash_after_verify(ws, args, env):
+        r = real_cl(ws, args, env)
+        if args[0] == "verify" and not hit["n"]:
+            hit["n"] = 1
+            raise KeyboardInterrupt("killed after cl-sdd verify returned")
+        return r
+
+    monkeypatch.setattr(arms, "_cl_sdd", crash_after_verify)
+    with pytest.raises(KeyboardInterrupt):
+        arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    salv = d / "cycles" / "1" / "verification.interrupted-1"
+    assert json.loads((salv / "manifest.json").read_text())["session_id"] == "fake-verifier-1"
+    assert "**Verdict:** Pass" in (salv / "report.md").read_text()
+    rows = [r for _, r in sessions(d)]
+    assert [r["role"] for r in rows] == ["builder", "verifier", "verifier"]
+    assert rows[1]["interrupted"] is True and rows[1]["session_id"] == "fake-verifier-1"
+    assert rows[1]["cost_usd"] == 0.31, "the interrupted verifier's spend is recorded"
+    assert rows[2]["session_id"] == "fake-verifier-2" and not rows[2].get("interrupted")
+    assert json.loads((d / ".done" / "c1-verify").read_text())["session"] == "3-verifier.json"
+    assert "salvaged-verification" in (d / "events.jsonl").read_text()
+
+
+def test_clsdd_tier2_cap_three(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], fix=[{}], verifier=[{"verdict": "Fail"}])
+    s = settings(tmp_path, tmp_path_factory)
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    assert cycles(d) == [1, 2, 3]
+    assert [r["role"] for _, r in sessions(d)] == [
+        "builder", "verifier", "fix", "verifier", "fix", "verifier"]
+    final = json.loads((d / "final.json").read_text())
+    assert final["passed"] is False and final["cycles"] == 3 and final["cap"] == 3
+
+
+def test_app_start_failure_is_failed_cycle(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    """R1: black-box verify exits 2 because the delivered app cannot start -> verdict Fail."""
+    script(tmp_path, monkeypatch, builder=[{"files": "toy_broken"}], fix=[{"files": "toy"}],
+           verifier=[{"verdict": "Pass"}])
+    s = settings(tmp_path, tmp_path_factory, specs=("SPEC-002",))
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-002"
+    assert cycles(d) == [1, 2]
+    c1 = json.loads((d / "cycles" / "1" / "cycle.json").read_text())
+    assert c1["verdict"] == "Fail" and c1["failed_acs"] == "all"
+    assert c1["reason"] == "app-start-failure" and c1["verify_exit"] == 2
+    out = (d / "cycles" / "1" / "verify-1.txt").read_text()
+    assert "app exited with code" in out
+    fix = calls(tmp_path, "fix")[0]["prompt"]
+    assert "app exited with code" in fix and "boom: app cannot start" in fix
+    assert [r["role"] for _, r in sessions(d)] == ["builder", "fix", "verifier"]
+    assert json.loads((d / "final.json").read_text())["passed"] is True
+
+
+@pytest.mark.parametrize("text,hit", [
+    ("cl-sdd verify: app exited with code 1 before becoming healthy (python -m app ...): boom", True),
+    ("cl-sdd verify: app exited with code -1 before becoming healthy (x): ", True),
+    ("cl-sdd verify: app not healthy at http://127.0.0.1:5123/health after 30s (x): ", True),
+    ("cl-sdd verify: black-box verification needs an app command: set [app].start", False),
+    ("cl-sdd verify: could not start app (python -m app): [WinError 2]", False),
+    ("cl-sdd verify: SPEC-002: spec directory not found", False),
+    ("log line: the app exited with code 1 before becoming healthy", False)])
+def test_app_start_failure_pattern(text, hit):
+    assert arms.app_start_failure(text) is hit
+
+
+def test_verifier_no_verdict_retried(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    """R2: a verifier with no report (no infra error) is retried, not counted as a cycle."""
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], verifier=[{}, {"verdict": "Pass"}])
+    s = settings(tmp_path, tmp_path_factory)
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    rows = [r for _, r in sessions(d)]
+    assert [r["role"] for r in rows] == ["builder", "verifier", "verifier"]
+    assert rows[1]["verifier_retry"] is True and rows[1]["infra_retry"] is False and rows[1]["ok"] is False
+    assert rows[2]["verifier_retry"] is False and rows[2]["ok"] is True
+    assert cycles(d) == [1] and json.loads((d / "final.json").read_text())["passed"] is True
+    assert "no verification/report.md" in (d / "cycles" / "1" / "verify-1.txt").read_text()
+
+
+def test_verifier_no_verdict_three_times_stops(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], verifier=[{}])
+    s = settings(tmp_path, tmp_path_factory)
+    with pytest.raises(arms.HarnessError, match="no verdict"):
+        arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    rows = [r for _, r in sessions(d)]
+    assert [r["role"] for r in rows] == ["builder", "verifier", "verifier", "verifier"]
+    assert all(r["verifier_retry"] for r in rows[1:])
+    assert not (d / ".done" / "c1-verify").exists() and not (d / "cycles" / "1" / "cycle.json").exists()
+
+
+def test_tier_read_from_repo_specs_not_workspace(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    """M2: the cap/flags come from <repo>/specs even if the agent edits the workspace copy."""
+    seen = []
+    real = arms.verify_flags
+    monkeypatch.setattr(arms, "verify_flags", lambda root, spec, cl: seen.append(Path(root)) or real(root, spec, cl))
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], verifier=[{"verdict": "Pass"}])
+    arms.run_clsdd(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    assert seen == [showcase]
