@@ -9,7 +9,7 @@ this document changes it explicitly. Section numbers `api §n` refer to `contrac
 | Field | Meaning |
 | :--- | :--- |
 | `users[].manager_id` | Seed id of the user's direct manager, or `null` if the user has no manager. |
-| `users[].approval_limit_usd` | Money string: the largest **exact USD amount** (api §6.3) the user may approve. `"0"` means the user can approve nothing. |
+| `users[].approval_limit_usd` | Decimal string (for example `"5000.00"` or `"0"`): the largest **exact USD amount** (api §6.3) the user may approve. `"0"` means the user can approve nothing. |
 
 Definitions used below:
 
@@ -61,8 +61,10 @@ The request body is ignored (it may be empty).
 
 ### `POST /expenses/{id}/reject`
 
-Request body (JSON object): `{"reason": "<string>"}`. `reason` is required: a string of 1 to
-500 characters (Unicode code points), not made only of whitespace, stored exactly as sent.
+Request body (JSON object): `{"reason": "<string>"}`. `Content-Type` is not checked; the body is
+parsed as JSON. `reason` is required: a string of 1 to
+500 characters (Unicode code points), not made only of whitespace (characters for which Python `str.isspace()` is true), stored
+exactly as sent.
 Other fields are ignored.
 
 ### Check order (both endpoints)

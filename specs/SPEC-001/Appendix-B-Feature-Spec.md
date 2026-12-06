@@ -24,7 +24,6 @@
 | **Interface Contracts** | `contracts/api.md` |
 | **Context Manifest & Token Budget \*** | `app/**` |
 | **Domain Overlay Profile** | `None` |
-| **Max Agent Retry Budget \*** | `3 cycles (Tier 2)` |
 | **GRC Addendum ID** | `None` |
 | **Test plan \*** | `TP-SPEC-001` |
 | **Rollout notes** | `None: first release of the service.` |

@@ -1,6 +1,6 @@
 # Appendix D — Test Plan: TP-SPEC-001
 
-Tagging rule: every test covering a criterion carries the tag `SPEC-001-AC#` (name, docstring or comment); `cl-sdd trace SPEC-001` fails on untagged criteria.
+Tagging rule: every test covering a criterion carries the tag `SPEC-001-AC#` (name, docstring or comment).
 
 | Field | Value |
 | :--- | :--- |
@@ -12,7 +12,6 @@ Tagging rule: every test covering a criterion carries the tag `SPEC-001-AC#` (na
 | **E2E tests \*** | Start the service with the contract start command on a fresh database; submit, list, read and read history as two different users — AC1, AC5, AC6, AC7. |
 | **Edge cases \*** | Description of exactly 500 and 501 code points; several invalid fields at once; restart with the same `--db` keeps expenses — AC1, AC3, AC5. |
 | **Negative cases \*** | Missing, empty, wrong-case and unknown `X-User-Id`; another user's expense; malformed ids — AC4, AC6, AC7. |
-| **Adversarial tests (verifier)** | |
 | **Test data \*** | `seed/org.json` as shipped; a fresh `--db` file per test module. |
 | **Environments / suites \*** | `Unit -> fast suite; Integration -> integration suite; E2E -> E2E suite` (all run with `python -m pytest`) |
 | **Entry into the bed \*** | `tests/` — committed with the implementation |

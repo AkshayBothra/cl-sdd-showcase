@@ -24,7 +24,6 @@
 | **Interface Contracts** | `contracts/api.md`, `contracts/SPEC-002-delta.md` |
 | **Context Manifest & Token Budget \*** | `app/**` |
 | **Domain Overlay Profile** | `None` |
-| **Max Agent Retry Budget \*** | `2 cycles (Tier 1)` |
 | **GRC Addendum ID** | `None` |
 | **Test plan \*** | `TP-SPEC-003` |
 | **Rollout notes** | Tests only; nothing is deployed. |

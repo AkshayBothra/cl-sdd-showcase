@@ -1,6 +1,6 @@
 # Appendix D — Test Plan: TP-SPEC-003
 
-Tagging rule: every test covering a criterion carries the tag `SPEC-003-AC#` (name, docstring or comment); `cl-sdd trace SPEC-003` fails on untagged criteria.
+Tagging rule: every test covering a criterion carries the tag `SPEC-003-AC#` (name, docstring or comment).
 
 | Field | Value |
 | :--- | :--- |
@@ -12,7 +12,6 @@ Tagging rule: every test covering a criterion carries the tag `SPEC-003-AC#` (na
 | **E2E tests \*** | Three consecutive full runs of the suite, plus each test file run on its own, against the unchanged service — AC5. A request replay comparing responses before and after this spec — AC6. |
 | **Edge cases \*** | Limit boundaries through currency conversion; multi-level escalation; submitter with no manager — AC3, AC4. |
 | **Negative cases \*** | Every refusal in the check order of `contracts/SPEC-002-delta.md` §D6 — AC4. |
-| **Adversarial tests (verifier)** | |
 | **Test data \*** | `seed/org.json` as shipped; a fresh `--db` file per test or per module. |
 | **Environments / suites \*** | `Integration -> integration suite` (run with `python -m pytest tests/characterization`) |
 | **Entry into the bed \*** | `tests/characterization/` — committed with this spec |

@@ -24,7 +24,6 @@
 | **Interface Contracts** | `contracts/api.md`, `contracts/SPEC-002-delta.md`, `contracts/SPEC-004-delta.md` |
 | **Context Manifest & Token Budget \*** | `app/**` |
 | **Domain Overlay Profile** | `None` |
-| **Max Agent Retry Budget \*** | `2 cycles (Tier 1)` |
 | **GRC Addendum ID** | `None` |
 | **Test plan \*** | `TP-SPEC-004` |
 | **Rollout notes** | Applies to expenses submitted after the release; the release starts from an empty database. |
@@ -42,7 +41,8 @@
      `pending`, and the caller's manager becomes the current approver (the second approver).
 3. The second approver calls approve:
    - not within limit → escalation to their manager, who becomes the current approver for the
-     second approval; repeat step 3;
+     second approval; repeat step 3. (Not reachable with the shipped seed; specified by the
+     §E4 table of `contracts/SPEC-004-delta.md` only.)
    - within limit → **second approval**: the caller is recorded in `approvals` and the expense
      becomes `approved`.
 4. At any point the current approver may reject instead (SPEC-002).
@@ -75,10 +75,18 @@ With the shipped seed (threshold `"1000.00"`, `EUR` `1.0800`):
   shown `"999.99"`) → 1.
 - A first approver whose limit is below the amount escalates; the next user's within-limit
   approval is the first approval, and their manager is the second approver.
-- A second approver not within limit escalates; `approvals` still holds one id.
+- A second approver not within limit escalates (§E4 table); `approvals` still holds one id.
+  Not reachable with the shipped seed (every first approver's manager has a higher limit);
+  specified by the §E4 table only.
 - The user who gave the first approval calls approve or reject → `403`, nothing changes.
 - A user higher in the chain than the current second approver calls approve → `403`.
 - An expense submitted by a user whose manager has no manager: the manager's within-limit
   approve is refused with `403`; the manager may still reject it.
 - Reject after the first approval → `rejected`; `approvals` keeps the first approver.
 - Approve or reject an `approved` two-approval expense → `409`.
+- Known consequence, not a defect: a two-approval expense can be approved only if a user who is
+  within limit for it **and** has a manager gives the first approval. An expense whose exact USD
+  amount exceeds the limit of every user in the chain who has a manager can never be approved
+  under two-level approval; it can only be rejected. With the shipped seed: any expense above
+  `20000.00` USD submitted by anyone below the user with limit `"20000.00"`, and any
+  two-approval expense whose first within-limit approver would be the user with no manager.

@@ -28,6 +28,12 @@ Every failure gets exactly one classification:
 
 Rules for classifying:
 
+- **A test is judged against the contract documents in force at the stage it runs at.** Held-out
+  tests for an earlier stage are re-run at later stages. A test whose expectation a later spec
+  changes (for example, a later spec widens who may read an expense) counts as **superseded**
+  at that stage, not failed: it is recorded in the table with classification `superseded` and
+  the clause of the later spec that changed it, and is not counted against either build.
+
 - A test error or ambiguity found while judging one build applies to that test for the other
   build too: the test is excluded from both, whatever the other build did.
 - "Reasonable reading" means a reader who reads the whole spec (all appendices and the listed
@@ -42,7 +48,7 @@ Rules for classifying:
 | Severity | Meaning | Examples |
 | :--- | :--- | :--- |
 | **S1** | Data loss, wrong money, or an authorisation bypass. | An expense is approved by its own submitter, by someone not within limit, or with one approver when two are required; `amount_usd` or a limit/threshold decision is wrong; an outsider can read an expense; stored data is lost or changed; history events missing for a state change. |
-| **S2** | A wrong status, status code or state on a specified path. | `403` where `409` is specified; escalation goes to the wrong user; a list in the wrong order; a validation error naming the wrong field. |
+| **S2** | A wrong status, status code or state on a specified path. | `403` where `409` is specified; escalation goes to the wrong user; a list in the wrong order; `404` where `401` is specified. |
 | **S3** | A cosmetic or error-shape mismatch. | Error body missing the `field` key; wrong `error.code` string with the right status code; timestamp format off. |
 
 - When a defect fits more than one row, the highest severity applies.

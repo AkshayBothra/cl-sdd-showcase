@@ -37,7 +37,7 @@ CONTRACT_SOURCES = {
 }
 
 BANNED = re.compile(r"referee|baseline|showcase|experiment|\barms?\b|\bAI\b|claude|sonnet"
-                    r"|\bagents?\b(?! Retry)", re.IGNORECASE)
+                    r"|cl-sdd|agent", re.IGNORECASE)
 
 
 def _spec_texts():

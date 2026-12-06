@@ -78,7 +78,8 @@ Every error response has this body. This document uses only the status codes bel
 ### 6.1 Money
 
 - Money is a JSON **string** with exactly two digits after the decimal point, matching the
-  regular expression `^(0|[1-9][0-9]{0,8})\.[0-9]{2}$` (at most nine digits before the point,
+  regular expression `^(0|[1-9][0-9]{0,8})\.[0-9]{2}$` as a full match of the whole string
+  (so `"12.50\n"`, with a trailing newline, is invalid; at most nine digits before the point,
   no sign, no leading zeros, no spaces, no exponent). Examples: `"0.01"`, `"12.50"`,
   `"999999999.99"`.
 - A JSON number is never accepted as money, even `12.50`.
@@ -115,14 +116,14 @@ Exactly `USD`, `EUR`, `GBP` and `INR` (upper-case, case-sensitive).
 
 ### `POST /expenses`
 
-Request body (JSON object):
+Request body (JSON object). `Content-Type` is not checked; the body is parsed as JSON.
 
 | Field | Type | Rule |
 | :--- | :--- | :--- |
 | `amount` | money string | Format of 6.1 and value greater than zero (`"0.00"` is invalid). |
 | `currency` | string | One of the currencies in 6.2. |
 | `category` | string | Exactly one of `travel`, `meals`, `lodging`, `supplies`, `software`, `other` (lower-case, case-sensitive). |
-| `description` | string | 1 to 500 characters (Unicode code points), not made only of whitespace. Stored and returned exactly as sent (no trimming). |
+| `description` | string | 1 to 500 characters (Unicode code points), not made only of whitespace (characters for which Python `str.isspace()` is true). Stored and returned exactly as sent (no trimming). |
 
 - All four fields are required. A missing field, a `null`, or a value of the wrong JSON type is
   invalid for that field.
