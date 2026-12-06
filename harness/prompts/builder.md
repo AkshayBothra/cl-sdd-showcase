@@ -1,0 +1,1 @@
+You are the BUILDER for <ID> under CLAUDE.md. Implement the spec in `specs/<ID>/` in `app/`; the contract in `contracts/api.md` (and `contracts/<ID>-delta.md` if present) is binding. Tag tests `<ID>-AC#`, one per acceptance criterion. Put tests in `tests/fast` and `tests/integration`, and make the fast and integration suites pass.

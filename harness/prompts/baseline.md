@@ -1,0 +1,1 @@
+Implement the spec in `specs/<ID>/` in `app/`. The contract in `contracts/api.md` is binding; if `contracts/<ID>-delta.md` exists it amends that contract and is binding too. Write tests under `tests/`, run them with `python -m pytest`, and make them pass.

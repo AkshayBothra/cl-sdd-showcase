@@ -1,0 +1,110 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from harness import claude_run
+
+HERE = Path(__file__).resolve().parent
+FAKE = [sys.executable, str(HERE / "fake_claude.py")]
+TOKEN = "dummy-token-abc123"
+
+
+@pytest.fixture(autouse=True)
+def env(monkeypatch):
+    monkeypatch.setenv("CLSDD_CLAUDE_TOKEN", TOKEN)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "leak-me")
+    monkeypatch.setenv("CLAUDE_CODE_SOMETHING", "leak-me-too")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "C:/parent/config")
+    monkeypatch.setenv("HARNESS_CLAUDE_CMD", json.dumps(FAKE))
+    monkeypatch.delenv("FAKE_CLAUDE_MODE", raising=False)
+
+
+def _run(tmp_path, mode="ok", **kw):
+    import os
+    os.environ["FAKE_CLAUDE_MODE"] = mode
+    cwd = tmp_path / "ws"
+    cwd.mkdir(exist_ok=True)
+    return claude_run.run("hello prompt", cwd, "claude-sonnet-5-5", 5.0, kw.pop("timeout_s", 60),
+                          tmp_path / "logs", **kw)
+
+
+def test_ok_session_recorded(tmp_path):
+    r = _run(tmp_path)
+    assert r.ok and r.exit_code == 0 and not r.infra_error
+    assert r.cost_usd == 0.42 and r.num_turns == 7 and r.session_id == "sess-1"
+    assert r.result_text == "done:12"
+    assert r.raw_path.is_file() and json.loads(r.raw_path.read_text())["session_id"] == "sess-1"
+    logs = list((tmp_path / "logs").iterdir())
+    assert any(p.read_text() == "hello prompt" for p in logs if p.name.endswith("prompt.txt"))
+    meta = json.loads(next(p for p in logs if p.name.endswith("session.json")).read_text())
+    import hashlib
+    assert meta["prompt_sha256"] == hashlib.sha256(b"hello prompt").hexdigest()
+    assert TOKEN not in "".join(p.read_text() for p in logs)
+
+
+def test_child_env_is_isolated(tmp_path):
+    r = _run(tmp_path)
+    d = json.loads(r.raw_path.read_text())["diag"]
+    assert not d["has_api_key"] and not d["has_clsdd_token"] and d["oauth_token_present"]
+    assert sorted(d["claude_env_keys"]) == ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"]
+    assert Path(d["config_dir"]) == claude_run.REPO / ".harness" / "claude-config"
+    assert d["path0"].endswith(("Scripts", "bin"))
+    argv = d["argv"]
+    assert "--bare" not in argv
+    i = argv.index("--mcp-config")
+    assert argv[i + 1] == '{"mcpServers":{}}' and "--strict-mcp-config" in argv
+    assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
+    assert argv[argv.index("--max-budget-usd") + 1] == "5.0"
+
+
+def test_usage_limit_is_infra(tmp_path):
+    r = _run(tmp_path, "usage_limit")
+    assert not r.ok and r.infra_error
+
+
+def test_budget_exhausted_not_infra(tmp_path):
+    r = _run(tmp_path, "budget")
+    assert not r.ok and not r.infra_error and r.num_turns == 9
+
+
+def test_timeout_kills_and_is_not_infra(tmp_path):
+    r = _run(tmp_path, "sleep", timeout_s=2)
+    assert not r.ok and not r.infra_error and "timeout" in r.result_text
+
+
+def test_missing_token_exits_clearly(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLSDD_CLAUDE_TOKEN")
+    with pytest.raises(SystemExit) as e:
+        _run(tmp_path)
+    assert "CLSDD_CLAUDE_TOKEN" in str(e.value)
+
+
+def test_config_dir_clean(tmp_path):
+    cfg = claude_run.REPO / ".harness" / "claude-config"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "stale.json").write_text("x")
+    _run(tmp_path)
+    assert [p.name for p in cfg.iterdir()] == ["settings.json"]
+    assert json.loads((cfg / "settings.json").read_text()) == {}
+
+
+def test_resolve_claude_unwraps_cmd_shim(tmp_path, monkeypatch):
+    exe = tmp_path / "node_modules" / "pkg" / "claude.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    shim = tmp_path / "claude.cmd"
+    shim.write_text('@ECHO off\r\n"%dp0%\\node_modules\\pkg\\claude.exe"   %*\r\n')
+    monkeypatch.delenv("HARNESS_CLAUDE_CMD")
+    monkeypatch.setattr(claude_run.shutil, "which", lambda *_a, **_k: str(shim))
+    assert claude_run.resolve_claude_cmd() == [str(exe)]
+
+
+def test_prompts_render_and_baseline_is_clean():
+    for name in ("baseline", "builder", "fix", "referee"):
+        assert claude_run.load_prompt(name, "SPEC-002")
+    b = claude_run.load_prompt("baseline", "SPEC-002")
+    assert "SPEC-002" in b and "<ID>" not in b
+    for bad in ("CL-SDD", "cl-sdd", "CLAUDE.md", "verifier", "trace", "AC tag"):
+        assert bad.lower() not in b.lower(), bad
