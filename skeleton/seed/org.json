@@ -1,0 +1,89 @@
+{
+  "users": [
+    {
+      "id": "u-ceo",
+      "name": "Casey Example-Chief",
+      "manager_id": null,
+      "approval_limit_usd": "100000.00"
+    },
+    {
+      "id": "u-vp-ops",
+      "name": "Vera Placeholder-Ops",
+      "manager_id": "u-ceo",
+      "approval_limit_usd": "20000.00"
+    },
+    {
+      "id": "u-mgr-eng",
+      "name": "Max Testington-Eng",
+      "manager_id": "u-vp-ops",
+      "approval_limit_usd": "5000.00"
+    },
+    {
+      "id": "u-mgr-fin",
+      "name": "Fiona Sample-Fin",
+      "manager_id": "u-vp-ops",
+      "approval_limit_usd": "2500.00"
+    },
+    {
+      "id": "u-mgr-zero",
+      "name": "Zed Nolimit-Mgr",
+      "manager_id": "u-mgr-eng",
+      "approval_limit_usd": "0"
+    },
+    {
+      "id": "u-emp-01",
+      "name": "Alpha Employee-Test",
+      "manager_id": "u-mgr-eng",
+      "approval_limit_usd": "250.00"
+    },
+    {
+      "id": "u-emp-02",
+      "name": "Bravo Employee-Test",
+      "manager_id": "u-mgr-eng",
+      "approval_limit_usd": "0"
+    },
+    {
+      "id": "u-emp-03",
+      "name": "Charlie Employee-Test",
+      "manager_id": "u-mgr-eng",
+      "approval_limit_usd": "250.00"
+    },
+    {
+      "id": "u-emp-04",
+      "name": "Delta Employee-Test",
+      "manager_id": "u-mgr-fin",
+      "approval_limit_usd": "0"
+    },
+    {
+      "id": "u-emp-05",
+      "name": "Echo Employee-Test",
+      "manager_id": "u-mgr-fin",
+      "approval_limit_usd": "250.00"
+    },
+    {
+      "id": "u-emp-06",
+      "name": "Foxtrot Employee-Test",
+      "manager_id": "u-mgr-zero",
+      "approval_limit_usd": "0"
+    },
+    {
+      "id": "u-emp-07",
+      "name": "Golf Employee-Test",
+      "manager_id": "u-mgr-zero",
+      "approval_limit_usd": "250.00"
+    },
+    {
+      "id": "u-emp-08",
+      "name": "Hotel Employee-Test",
+      "manager_id": "u-mgr-eng",
+      "approval_limit_usd": "0"
+    }
+  ],
+  "fx_to_usd": {
+    "USD": "1",
+    "EUR": "1.0800",
+    "GBP": "1.2700",
+    "INR": "0.0120"
+  },
+  "two_level_threshold_usd": "1000.00"
+}
