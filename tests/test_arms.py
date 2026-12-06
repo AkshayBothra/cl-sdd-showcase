@@ -1,0 +1,448 @@
+"""Arm runners: real workspaces, real `cl-sdd` (trace/verify), fake claude for every agent session."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from harness import arms, claude_run, workspace
+from harness.workspace import LeakError
+
+HERE = Path(__file__).resolve().parent
+REAL = HERE.parent
+CLSDD = Path(os.environ.get("CLSDD_REPO", r"C:\Workspaces\CD-SDD"))
+FAKE = [sys.executable, str(HERE / "fake_claude.py")]
+
+
+@pytest.fixture(scope="module")
+def showcase(tmp_path_factory):
+    """A copy of the repo's skeleton/ and specs/ (snapshots and runs map go elsewhere per test)."""
+    r = tmp_path_factory.mktemp("sc") / "showcase"
+    for d in ("skeleton", "specs"):
+        shutil.copytree(REAL / d, r / d, ignore=shutil.ignore_patterns("__pycache__"))
+    return r
+
+
+@pytest.fixture(scope="module")
+def ws_templates(tmp_path_factory):
+    return {"root": tmp_path_factory.mktemp("wstpl")}
+
+
+@pytest.fixture(autouse=True)
+def fast_create(monkeypatch, ws_templates):
+    """workspace.create for the clsdd arm takes ~10 s (install script). Run the real create once
+    per (arm, specs) and clone that pristine workspace (with its .git) for later calls."""
+    real = workspace.create
+
+    def create(arm, run, runs_root, specs, clsdd_repo, repo=workspace.REPO, harness_dir=None):
+        key = (arm, tuple(specs), str(clsdd_repo), str(repo))
+        if key not in ws_templates:
+            hd = ws_templates["root"] / f"map-{len(ws_templates)}"
+            tpl = real(arm, run, ws_templates["root"] / f"tpl-{len(ws_templates)}", specs, clsdd_repo,
+                       repo=repo, harness_dir=hd)
+            ws_templates[key] = (tpl, workspace._load_map(hd)[workspace._ws_id(tpl)])
+        tpl, entry = ws_templates[key]
+        ws = Path(runs_root) / f"{workspace.WS_PREFIX}{os.urandom(4).hex()}"
+        ws.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(tpl, ws, symlinks=True)
+        data = workspace._load_map(harness_dir)
+        data[workspace._ws_id(ws)] = {**entry, "run": run, "workspace": str(ws)}
+        workspace._save_map(harness_dir, data)
+        return ws
+
+    monkeypatch.setattr(workspace, "create", create)
+
+
+@pytest.fixture(autouse=True)
+def fake_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLSDD_CLAUDE_TOKEN", "dummy-token")
+    monkeypatch.setenv("HARNESS_CLAUDE_CMD", json.dumps(FAKE))
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "script")
+    monkeypatch.setenv("FAKE_CLAUDE_STATE", str(tmp_path / "fake-state"))
+    venv_calls = []
+    monkeypatch.setattr(arms, "ensure_venv", lambda repo, target=None: venv_calls.append((repo, target)))
+    return venv_calls
+
+
+def script(tmp_path, monkeypatch, **roles):
+    f = tmp_path / "script.json"
+    f.write_text(json.dumps(roles))
+    monkeypatch.setenv("FAKE_CLAUDE_SCRIPT", str(f))
+
+
+def settings(tmp_path, tmp_path_factory, specs=("SPEC-001",), **kw):
+    return arms.Settings(specs=tuple(specs), clsdd_repo=CLSDD, config_root=tmp_path / "cfg",
+                         venv=tmp_path / "armvenv", harness_dir=tmp_path / "hstate",
+                         snapshots_root=tmp_path / "runs", tmp_root=tmp_path / "vtmp",
+                         guard_stop_at=tmp_path_factory.getbasetemp(), verifier_cmd=FAKE, **kw)
+
+
+def calls(tmp_path, role=None):
+    f = tmp_path / "fake-state" / "calls.jsonl"
+    rows = [json.loads(ln) for ln in f.read_text(encoding="utf-8").splitlines()] if f.is_file() else []
+    return [r for r in rows if role is None or r["role"] == role]
+
+
+def sessions(spec_dir):
+    files = sorted((spec_dir / "sessions").glob("*.json"), key=lambda p: int(p.name.split("-")[0]))
+    return [(p.name, json.loads(p.read_text())) for p in files]
+
+
+def cycles(spec_dir):
+    return sorted(int(p.name) for p in (spec_dir / "cycles").iterdir()) if (spec_dir / "cycles").is_dir() else []
+
+
+# ---------------------------------------------------------------- baseline
+
+def test_baseline_one_session_per_spec(tmp_path, tmp_path_factory, monkeypatch, showcase, fake_env):
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy"}])
+    s = settings(tmp_path, tmp_path_factory, specs=arms.SPECS)
+    arms.run_baseline(1, tmp_path / "work", showcase, s)
+
+    c = calls(tmp_path)
+    assert [r["role"] for r in c] == ["baseline"] * 4
+    assert [r["spec"] for r in c] == list(arms.SPECS)
+    assert len({r["cwd"] for r in c}) == 1, "one workspace per run, chained across specs"
+    assert c[3]["specs"] == list(arms.SPECS) and c[0]["specs"] == ["SPEC-001"]
+    for r in c:
+        assert "<ID>" not in r["prompt"] and r["prompt"] == claude_run.load_prompt("baseline", r["spec"])
+    for spec in arms.SPECS:
+        d = tmp_path / "runs" / "baseline" / "1" / spec
+        ss = sessions(d)
+        assert [n for n, _ in ss] == ["1-baseline.json"], spec
+        rec = ss[0][1]
+        assert rec["role"] == "baseline" and rec["cycle"] == 1 and rec["ok"] is True
+        assert rec["infra_retry"] is False and rec["infra_error"] is False
+        assert rec["model"] == "claude-sonnet-5-5" and rec["session_id"] == f"fake-baseline-{arms.SPECS.index(spec) + 1}"
+        assert len(rec["prompt_sha256"]) == 64 and rec["cost_usd"] == 0.25
+        assert (d / rec["raw_log"]).is_file() and rec["raw_log"].startswith("logs/")
+        assert (d / "code" / "app" / "__main__.py").is_file()
+        assert (d / "code" / "tests" / "fast").is_dir()
+        assert (d / ".done" / "session").is_file() and (d / ".done" / "snapshot").is_file()
+        assert not (d / "cycles").exists()
+        slug = spec.lower().replace("-", "_")
+        assert f"test_{slug}.py" in (d / "code" / "spec.diff").read_text()
+    # SPEC-001's diff holds the app; later specs only their own change
+    d4 = (tmp_path / "runs" / "baseline" / "1" / "SPEC-004" / "code" / "spec.diff").read_text()
+    assert "test_spec_001.py" not in d4
+    assert (tmp_path / "runs" / "baseline" / "1" / ".done" / "run").is_file()
+    assert not Path(c[0]["cwd"]).exists(), "workspace removed after the run"
+    assert fake_env == [(showcase, tmp_path / "armvenv")], "ensure_venv once per run, arm venv"
+    meta = json.loads((tmp_path / "runs" / "baseline" / "1" / "run.json").read_text())
+    assert meta["arm"] == "baseline" and meta["model"] == "claude-sonnet-5-5"
+    assert meta["budget_usd"] == 5.0 and meta["timeout_s"] == 1800
+
+
+def test_infra_retry_rolls_back(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"files": "half", "result": "usage_limit"}, {"files": "toy"}])
+    s = settings(tmp_path, tmp_path_factory)
+    arms.run_baseline(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "baseline" / "1" / "SPEC-001"
+    ss = sessions(d)
+    assert [n for n, _ in ss] == ["1-baseline.json", "2-baseline.json"]
+    assert ss[0][1]["infra_retry"] is True and ss[0][1]["infra_error"] is True and ss[0][1]["ok"] is False
+    assert ss[1][1]["infra_retry"] is False and ss[1][1]["ok"] is True
+    c = calls(tmp_path)
+    assert "half_edit.py" not in c[1]["app"], "retry starts from the rolled-back workspace"
+    assert not (d / "code" / "app" / "half_edit.py").exists()
+    assert "# half" not in (d / "code" / "app" / "__init__.py").read_text()
+    assert "half_edit" not in (d / "code" / "spec.diff").read_text()
+    events = (d / "events.jsonl").read_text()
+    assert "infra-rollback" in events
+
+
+def test_infra_retries_exhausted_stops(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"result": "usage_limit"}])
+    s = settings(tmp_path, tmp_path_factory)
+    with pytest.raises(arms.InfraExhausted):
+        arms.run_baseline(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "baseline" / "1" / "SPEC-001"
+    ss = sessions(d)
+    assert len(ss) == 6 and all(r["infra_retry"] for _, r in ss), "1 attempt + 5 retries, all recorded"
+    assert not (d / ".done" / "session").exists()
+
+
+def test_resume_baseline_and_missing_workspace(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy"}])
+    s = settings(tmp_path, tmp_path_factory, specs=("SPEC-001", "SPEC-002"))
+    real_snapshot = arms._snapshot
+    boom = {"n": 0}
+
+    def crashing(ws, spec_dir, *a, **k):
+        if spec_dir.name == "SPEC-002" and boom["n"] == 0:
+            boom["n"] += 1
+            raise KeyboardInterrupt("crash during snapshot")
+        return real_snapshot(ws, spec_dir, *a, **k)
+
+    monkeypatch.setattr(arms, "_snapshot", crashing)
+    with pytest.raises(KeyboardInterrupt):
+        arms.run_baseline(1, tmp_path / "work", showcase, s)
+    arms.run_baseline(1, tmp_path / "work", showcase, s)
+    assert [r["spec"] for r in calls(tmp_path)] == ["SPEC-001", "SPEC-002"], "no session rerun"
+    assert (tmp_path / "runs" / "baseline" / "1" / "SPEC-002" / ".done" / "snapshot").is_file()
+    arms.run_baseline(1, tmp_path / "work", showcase, s)  # done run: no-op
+    assert len(calls(tmp_path)) == 2
+
+    # an incomplete run whose workspace vanished must not be silently recreated
+    with pytest.raises(KeyboardInterrupt):
+        monkeypatch.setattr(arms, "_snapshot", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+        arms.run_baseline(2, tmp_path / "work", showcase, s)
+    ws = Path(calls(tmp_path)[-1]["cwd"])
+    workspace.remove(ws, config_root=tmp_path / "cfg")
+    with pytest.raises(arms.HarnessError, match="missing"):
+        arms.run_baseline(2, tmp_path / "work", showcase, s)
+
+
+def test_resume_discards_partial_step(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    """The harness dies while a session is editing: the half-edited tree is never delivered."""
+    script(tmp_path, monkeypatch, baseline=[{"files": "half"}, {"files": "toy"}])
+    s = settings(tmp_path, tmp_path_factory)
+    real_run = claude_run.run
+
+    def die_after_session(*a, **k):
+        real_run(*a, **k)
+        raise KeyboardInterrupt("harness killed mid-step")
+
+    monkeypatch.setattr(claude_run, "run", die_after_session)
+    with pytest.raises(KeyboardInterrupt):
+        arms.run_baseline(1, tmp_path / "work", showcase, s)
+    monkeypatch.setattr(claude_run, "run", real_run)
+    arms.run_baseline(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "baseline" / "1" / "SPEC-001"
+    assert "half_edit.py" not in calls(tmp_path)[1]["app"]
+    assert not (d / "code" / "app" / "half_edit.py").exists()
+    assert "discarded-partial-step" in (d / "events.jsonl").read_text()
+    assert len(list((d / "logs").glob("session-*-raw.json"))) == 2, "the killed session's log is kept"
+
+
+# ---------------------------------------------------------------- CL-SDD
+
+def test_clsdd_fail_then_pass_two_cycles(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], fix=[{}],
+           verifier=[{"verdict": "Fail", "cost": 0.11}, {"verdict": "Pass", "cost": 0.12}])
+    s = settings(tmp_path, tmp_path_factory)
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    assert cycles(d) == [1, 2]
+    for c, verdict in ((1, "Fail"), (2, "Pass")):
+        cd = d / "cycles" / str(c)
+        assert "Traceability matrix" in (cd / "trace.txt").read_text()
+        assert f"**Verdict:** {verdict}" in (cd / "verification" / "report.md").read_text()
+        m = json.loads((cd / "verification" / "manifest.json").read_text())
+        assert m["verdict"] == verdict and m["mode"] == "white-box"  # SPEC-001 is Tier 2
+        assert (cd / "verification" / "acceptance-script.md").is_file()
+        cyc = json.loads((cd / "cycle.json").read_text())
+        assert cyc["trace_exit"] == 0 and cyc["verdict"] == verdict
+    ss = sessions(d)
+    assert [n for n, _ in ss] == ["1-builder.json", "2-verifier.json", "3-fix.json", "4-verifier.json"]
+    v1, v2 = ss[1][1], ss[3][1]
+    m1 = json.loads((d / "cycles" / "1" / "verification" / "manifest.json").read_text())
+    assert v1["session_id"] == m1["session_id"] == "fake-verifier-1" and v1["cost_usd"] == 0.11
+    assert v1["duration_s"] == m1["duration_s"] and v1["cycle"] == 1 and v2["cycle"] == 2
+    assert v2["cost_usd"] == 0.12 and ss[2][1]["cycle"] == 2
+    fix = calls(tmp_path, "fix")
+    assert len(fix) == 1
+    assert "FAKE-REPORT verifier call 1" in fix[0]["prompt"]
+    assert "Traceability matrix: SPEC-001" in fix[0]["prompt"]
+    assert fix[0]["prompt"].startswith(claude_run.load_prompt("fix", "SPEC-001"))
+    final = json.loads((d / "final.json").read_text())
+    assert final["passed"] is True and final["cycles"] == 2 and final["cap"] == 3
+    v = calls(tmp_path, "verifier")
+    assert all(r["base_url"] is None for r in v)
+    assert all(Path(r["temp"]).is_relative_to(tmp_path / "vtmp") for r in v), "verifier tmp is neutral"
+
+
+def test_clsdd_tier1_cap_two(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], fix=[{}], verifier=[{"verdict": "Fail"}])
+    s = settings(tmp_path, tmp_path_factory, specs=("SPEC-002",))
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-002"
+    assert cycles(d) == [1, 2]
+    assert [r["role"] for _, r in sessions(d)] == ["builder", "verifier", "fix", "verifier"]
+    final = json.loads((d / "final.json").read_text())
+    assert final["passed"] is False and final["cycles"] == 2 and final["cap"] == 2
+    for c in (1, 2):
+        m = json.loads((d / "cycles" / str(c) / "verification" / "manifest.json").read_text())
+        assert m["mode"] == "black-box"
+    v = calls(tmp_path, "verifier")
+    assert len(v) == 2 and all(r["base_url"] and r["health"] == 200 for r in v)
+    assert (d / "code" / "app" / "__main__.py").is_file()
+
+
+def test_trace_failure_counts_as_cycle(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy_untagged"}], fix=[{"files": "toy"}],
+           verifier=[{"verdict": "Pass"}])
+    s = settings(tmp_path, tmp_path_factory)
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    assert cycles(d) == [1, 2]
+    c1 = d / "cycles" / "1"
+    assert "FAIL: no test tagged SPEC-001-AC1" in (c1 / "trace.txt").read_text()
+    assert not (c1 / "verification").exists()
+    cyc = json.loads((c1 / "cycle.json").read_text())
+    assert cyc["trace_exit"] == 1 and cyc["verdict"] is None and cyc["passed"] is False
+    assert [r["role"] for _, r in sessions(d)] == ["builder", "fix", "verifier"]
+    fix = calls(tmp_path, "fix")[0]["prompt"]
+    assert "FAIL: no test tagged SPEC-001-AC1" in fix and "trace failed" in fix
+    assert json.loads((d / "final.json").read_text())["cycles"] == 2
+
+
+def test_verifier_infra_retry(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}],
+           verifier=[{"result": "usage_limit"}, {"verdict": "Pass"}])
+    s = settings(tmp_path, tmp_path_factory)
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    ss = [r for _, r in sessions(d)]
+    assert [r["role"] for r in ss] == ["builder", "verifier", "verifier"]
+    assert ss[1]["infra_retry"] is True and ss[1]["ok"] is False and ss[1]["cycle"] == 1
+    assert ss[2]["infra_retry"] is False and ss[2]["ok"] is True
+    assert cycles(d) == [1]
+    assert len(list((d / "cycles" / "1").glob("verify-*.txt"))) == 2, "both verify outputs kept"
+    assert "usage limit" in (d / "cycles" / "1" / "verify-1.txt").read_text()
+
+
+def test_resume_skips_done_steps(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], fix=[{}],
+           verifier=[{"verdict": "Fail"}, {"verdict": "Pass"}])
+    s = settings(tmp_path, tmp_path_factory)
+    real_run = claude_run.run
+    crashed = {"n": 0}
+
+    def crash_on_fix(prompt, *a, **k):
+        if prompt.startswith("Verification of") and not crashed["n"]:
+            crashed["n"] = 1
+            raise KeyboardInterrupt("operator stopped the run")
+        return real_run(prompt, *a, **k)
+
+    monkeypatch.setattr(claude_run, "run", crash_on_fix)
+    with pytest.raises(KeyboardInterrupt):
+        arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    assert (d / ".done" / "c1-verify").is_file() and not (d / ".done" / "c2-fix").exists()
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    roles = [r["role"] for r in calls(tmp_path)]
+    assert roles == ["builder", "verifier", "fix", "verifier"], "done steps not repeated"
+    assert [n for n, _ in sessions(d)] == ["1-builder.json", "2-verifier.json", "3-fix.json",
+                                          "4-verifier.json"]
+    assert json.loads((d / "final.json").read_text())["passed"] is True
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    assert len(calls(tmp_path)) == 4
+
+
+def test_guard_called_before_every_session(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], fix=[{}],
+           verifier=[{"verdict": "Fail"}, {"verdict": "Pass"}])
+    s = settings(tmp_path, tmp_path_factory)
+    events = []
+    real_guard, real_run, real_cl = workspace.guard, claude_run.run, arms._cl_sdd
+
+    def guard(ws, prompt, **kw):
+        events.append(("guard", kw.get("env")))
+        return real_guard(ws, prompt, **kw)
+
+    def run(prompt, *a, **k):
+        events.append(("session", None))
+        return real_run(prompt, *a, **k)
+
+    def cl(ws, args, env):
+        events.append((f"cl-sdd {args[0]}", env))
+        return real_cl(ws, args, env)
+
+    monkeypatch.setattr(workspace, "guard", guard)
+    monkeypatch.setattr(claude_run, "run", run)
+    monkeypatch.setattr(arms, "_cl_sdd", cl)
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    kinds = [k for k, _ in events]
+    agent = [i for i, k in enumerate(kinds) if k in ("session", "cl-sdd verify")]
+    assert len(agent) == 4
+    for i in agent:
+        assert kinds[i - 1] == "guard", kinds
+        if kinds[i] == "cl-sdd verify":
+            assert events[i - 1][1] is events[i][1], "guard saw the env verify runs with"
+            env = events[i][1]
+            assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "cfg" / Path(calls(tmp_path)[0]["cwd"]).name)
+            assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "dummy-token" and "CLSDD_CLAUDE_TOKEN" not in env
+        else:
+            assert events[i - 1][1]["CLAUDE_CONFIG_DIR"].startswith(str(tmp_path / "cfg"))
+
+
+def test_leak_aborts_before_agent(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "leak"}], verifier=[{"verdict": "Pass"}])
+    s = settings(tmp_path, tmp_path_factory)
+    with pytest.raises(LeakError, match="referee"):
+        arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    assert [r["role"] for r in calls(tmp_path)] == ["builder"], "no verifier after a leak, no retry"
+
+
+def test_cl_sdd_exit_2_stops_run(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "break_config"}], verifier=[{"verdict": "Pass"}])
+    s = settings(tmp_path, tmp_path_factory)
+    with pytest.raises(arms.HarnessError, match="exit 2"):
+        arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    assert (d / "cycles" / "1" / "trace.txt").is_file()
+    assert not (d / ".done" / "c1-trace").exists() and not (d / "cycles" / "1" / "cycle.json").exists()
+    assert "harness-error" in (d / "events.jsonl").read_text()
+    assert [r["role"] for r in calls(tmp_path)] == ["builder"]
+
+
+def test_verify_mode_selection(showcase):
+    assert arms.verify_flags(showcase, "SPEC-001", CLSDD) == ([], 3)
+    assert arms.verify_flags(showcase, "SPEC-002", CLSDD) == (["--black-box"], 2)
+    assert arms.verify_flags(showcase, "SPEC-003", CLSDD) == ([], 2)  # white-box by ledger ruling
+    assert arms.verify_flags(showcase, "SPEC-004", CLSDD) == (["--black-box"], 2)
+
+
+# ---------------------------------------------------------------- CLI
+
+def test_cli_refuses_without_token(monkeypatch):
+    from harness import __main__ as cli
+    monkeypatch.delenv("CLSDD_CLAUDE_TOKEN")
+    monkeypatch.setattr(arms, "run_baseline", lambda *a, **k: pytest.fail("must not start"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", "--arm", "baseline", "--run", "1"])
+    assert "CLSDD_CLAUDE_TOKEN" in str(e.value)
+
+
+def test_cli_refuses_dirty_clsdd_repo(tmp_path, monkeypatch):
+    from harness import __main__ as cli
+    repo = tmp_path / "clsdd"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "x.txt").write_text("dirty")
+    monkeypatch.setattr(arms, "run_baseline", lambda *a, **k: pytest.fail("must not start"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", "--arm", "baseline", "--run", "1", "--clsdd-repo", str(repo)])
+    assert "dirty" in str(e.value)
+
+
+@pytest.mark.parametrize("n,order", [
+    (3, ["B1", "C1", "B2", "C2", "B3", "C3"]),
+    (2, ["B1", "C1", "B2", "C2"])])
+def test_run_all_interleaves(n, order, monkeypatch, tmp_path):
+    from harness import __main__ as cli
+    seen = []
+    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo: None)
+    monkeypatch.setattr(arms, "run_baseline", lambda run, root, repo, s: seen.append((f"B{run}", root, s)))
+    monkeypatch.setattr(arms, "run_clsdd", lambda run, root, repo, s: seen.append((f"C{run}", root, s)))
+    cli.main(["run-all", "--n", str(n), "--runs-root", str(tmp_path / "w"),
+              "--clsdd-repo", str(tmp_path / "c")])
+    assert [x[0] for x in seen] == order
+    assert all(x[1] == tmp_path / "w" and x[2].clsdd_repo == tmp_path / "c" for x in seen)
+
+
+def test_cli_run_defaults(monkeypatch):
+    from harness import __main__ as cli
+    seen = []
+    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo: None)
+    monkeypatch.setattr(arms, "run_clsdd", lambda run, root, repo, s: seen.append((run, root, repo, s)))
+    cli.main(["run", "--arm", "clsdd", "--run", "2"])
+    run, root, repo, s = seen[0]
+    assert run == 2 and root == workspace.DEFAULT_RUNS_ROOT and repo == arms.REPO
+    assert s.clsdd_repo == Path(r"C:\Workspaces\CD-SDD")
+    assert (s.model, s.budget, s.timeout_s) == ("claude-sonnet-5-5", 5.0, 1800)
+    assert s.specs == ("SPEC-001", "SPEC-002", "SPEC-003", "SPEC-004")
+    assert s.verifier_cmd is None and s.guard_stop_at is None

@@ -5,8 +5,101 @@ duration_ms, session_id, num_turns, subtype) plus a diagnostic echo of its argv/
 """
 import json
 import os
+import re
+import shutil
 import sys
 import time
+import urllib.request
+from pathlib import Path
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def _role(prompt: str) -> str:
+    if "You are the VERIFIER" in prompt:
+        return "verifier"
+    if prompt.startswith("Verification of"):
+        return "fix"
+    if "You are the BUILDER" in prompt:
+        return "builder"
+    return "baseline"
+
+
+def _acs(spec_id: str) -> list[int]:
+    text = (Path("specs") / spec_id / "Appendix-C-Acceptance-Criteria.md").read_text(encoding="utf-8")
+    return [int(m) for m in re.findall(r"^\|\s*`?AC(\d+)`?\s*\|", text, re.M)]
+
+
+def _write_files(kind: str, spec_id: str) -> None:
+    cwd = Path.cwd()
+    if kind == "half":  # a session cut off half way: untracked file + edited tracked file
+        (cwd / "app" / "half_edit.py").write_text("partial = True\n")
+        with open(cwd / "app" / "__init__.py", "a") as f:
+            f.write("# half\n")
+        return
+    if kind == "leak":
+        (cwd / "notes.txt").write_text("see the referee tests\n")
+        return
+    if kind == "break_config":
+        (cwd / "cl-sdd.config.toml").write_text("this is [not toml\n")
+        return
+    shutil.copytree(FIXTURES / "toyapp", cwd, dirs_exist_ok=True)
+    slug = spec_id.lower().replace("-", "_")
+    tag = kind == "toy"  # "toy_untagged": same tests without AC tags (trace fails)
+    fast = cwd / "tests" / "fast"
+    fast.mkdir(parents=True, exist_ok=True)
+    # untagged names must not match cl-sdd's case-insensitive tag pattern (spec_001_ac1)
+    body = "".join(f"\n\ndef test_{slug}_{'ac' if tag else 'case'}{n}():\n"
+                   f"    {'# ' + spec_id + '-AC' + str(n) if tag else 'pass'}\n"
+                   f"    assert True\n" for n in _acs(spec_id))
+    (fast / f"test_{slug}.py").write_text(body.lstrip())
+    integ = cwd / "tests" / "integration"
+    integ.mkdir(parents=True, exist_ok=True)
+    (integ / f"test_{slug}_int.py").write_text("def test_starts():\n    assert True\n")
+
+
+def _script(prompt: str) -> dict:
+    """Scripted mode: FAKE_CLAUDE_SCRIPT is JSON {role: [action, ...]}; call n of a role uses
+    action n (the last one repeats). Every call is appended to <FAKE_CLAUDE_STATE>/calls.jsonl."""
+    state = Path(os.environ["FAKE_CLAUDE_STATE"])
+    state.mkdir(parents=True, exist_ok=True)
+    script = json.loads(Path(os.environ["FAKE_CLAUDE_SCRIPT"]).read_text())
+    role = _role(prompt)
+    counter = state / f"count-{role}"
+    n = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(n))
+    acts = script.get(role) or [{}]
+    act = acts[min(n, len(acts)) - 1]
+    m = re.search(r"SPEC-\d{3}", prompt)
+    spec_id = m.group(0) if m else ""
+    base_url = os.environ.get("CL_SDD_BASE_URL")
+    health = None
+    if base_url:
+        with urllib.request.urlopen(base_url + "/health", timeout=5) as r:
+            health = r.status
+    cwd = Path.cwd()
+    record = {"role": role, "n": n, "spec": spec_id, "cwd": str(cwd), "prompt": prompt,
+              "base_url": base_url, "health": health,
+              "specs": sorted(p.name for p in (cwd / "specs").iterdir()) if (cwd / "specs").is_dir() else [],
+              "app": sorted(p.name for p in (cwd / "app").iterdir()) if (cwd / "app").is_dir() else [],
+              "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+              "temp": os.environ.get("TEMP")}
+    with open(state / "calls.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+    if act.get("files"):
+        _write_files(act["files"], spec_id)
+    if role == "verifier" and act.get("verdict"):
+        v = cwd / "verification"
+        v.mkdir(exist_ok=True)
+        (v / "report.md").write_text(f"# Verification report {spec_id}\n\n**Verdict:** {act['verdict']}\n\n"
+                                     f"FAKE-REPORT verifier call {n}: AC1 checked.\n")
+        (v / "acceptance-script.md").write_text(f"# Acceptance script {spec_id}\n\n1. GET /health\n")
+    out = {"session_id": f"fake-{role}-{n}", "result": f"{role} {n} done",
+           "total_cost_usd": act.get("cost", 0.25)}
+    if act.get("result") == "usage_limit":
+        out.update(is_error=True, result="Claude AI usage limit reached|1700000000", num_turns=1)
+    return out
+
 
 mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
 prompt = sys.stdin.read()
@@ -37,6 +130,8 @@ elif mode == "ok_prose":
     base.update(result="I handled the usage limit reached case and the API Error: 503 path.")
 elif mode == "budget":
     base.update(is_error=True, subtype="error_max_budget_usd", result="", num_turns=9)
+elif mode == "script":
+    base.update(_script(prompt))
 
 base["diag"] = {
     "argv": sys.argv[1:],
