@@ -42,6 +42,7 @@ REGRESSION_STAGES = frozenset({"SPEC-003"})
 HEALTH_TIMEOUT_S = 30.0
 PYTEST_TIMEOUT_S = 900.0
 PORT_FREE_TIMEOUT_S = 15.0
+COLLECT_TIMEOUT_S = 600.0
 OUTCOMES = ("pass", "fail", "error", "skip", "app-start-failure")
 _SPEC_RE = re.compile(r"SPEC-(\d{3})")
 _IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
@@ -201,6 +202,36 @@ def _wait_healthy(proc: subprocess.Popen, port: int, timeout: float) -> str | No
         time.sleep(0.2)
 
 
+def run_captured(cmd: list[str], cwd: Path, env: dict, timeout: float) -> tuple[int | None, str]:
+    """Run cmd with output to a temp file; on timeout kill the whole tree and return
+    (None, output so far). A surviving grandchild holding a pipe cannot block us."""
+    import tempfile
+    with tempfile.TemporaryFile() as buf:
+        p = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=buf,
+                             stderr=subprocess.STDOUT, **_popen_kw())
+        try:
+            code: int | None = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            claude_run._kill_tree(p)
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            code = None
+        buf.seek(0)
+        return code, buf.read().decode("utf-8", errors="replace")
+
+
+def remove_tree(path: Path) -> str:
+    """rmtree; '' on success, else a warning naming the directory left behind."""
+    shutil.rmtree(path, ignore_errors=True)
+    if Path(path).exists():
+        msg = f"temp dir {path} could not be fully removed"
+        print(f"warning: {msg}")
+        return msg
+    return ""
+
+
 def _tail(path: Path) -> str:
     if not path.is_file():
         return ""
@@ -217,13 +248,14 @@ def _pytest_cmd(python: Path, ini: Path, rootdir: Path, args: list[str]) -> list
 def _collect(python: Path, work: Path, ini: Path, files: list[str], env: dict, tmp: Path) -> dict:
     out = tmp / "markers.json"
     env = {**env, "REFEREE_MARKERS_OUT": str(out), "REFEREE_BASE_URL": "http://127.0.0.1:9"}
-    r = subprocess.run(_pytest_cmd(python, ini, work, ["--collect-only", *files]), cwd=str(work),
-                       env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    text = r.stdout.decode("utf-8", errors="replace")
-    if r.returncode == 5:
+    code, text = run_captured(_pytest_cmd(python, ini, work, ["--collect-only", *files]), work,
+                              env, COLLECT_TIMEOUT_S)
+    if code is None:
+        raise RefereeError(f"referee collection timed out after {COLLECT_TIMEOUT_S:g}s")
+    if code == 5:
         return {}
-    if r.returncode != 0 or not out.is_file():
-        raise RefereeError(f"referee collection failed (pytest exit {r.returncode}):\n"
+    if code != 0 or not out.is_file():
+        raise RefereeError(f"referee collection failed (pytest exit {code}):\n"
                            + "\n".join(text.strip().splitlines()[-20:]))
     raw = json.loads(out.read_text(encoding="utf-8"))
     tests = {}
@@ -301,9 +333,16 @@ def run_stage(code_dir: Path, stage: str, out: Path, *, repo: Path = REPO,
         plugin.mkdir()
         shutil.copyfile(Path(__file__).with_name("referee_plugin.py"), plugin / "referee_plugin.py")
         env = {**_base_env(), "PYTHONPATH": str(plugin)}
-        files = sorted(r.as_posix() for r in listed
-                       if len(r.parts) == 1 and re.fullmatch(r"test_.*\.py|.*_test\.py", r.name))
+        is_test = [r for r in listed if re.fullmatch(r"test_.*\.py|.*_test\.py", r.name)]
+        nested = [r.as_posix() for r in is_test if len(r.parts) != 1]
+        if nested:
+            raise RefereeError("referee test files must be top-level in referee/: "
+                               + ", ".join(nested))
+        files = sorted(r.as_posix() for r in is_test)
         tests = _collect(python, work, ini, files, env, tmp) if files else {}
+        if not tests:
+            raise RefereeError(f"referee suite {referee_dir} collected zero tests: refusing to "
+                               "record an empty result")
         by_file: dict[str, list[str]] = {}
         for nodeid, m in tests.items():
             if applicable(m, stage):
@@ -313,12 +352,13 @@ def run_stage(code_dir: Path, stage: str, out: Path, *, repo: Path = REPO,
             rows += _run_file(code_dir, seed, python, work, ini, env, tmp / f"app-{i}", out, stem,
                               nodeids, tests, stage, kind, health_timeout, pytest_timeout)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        leftover = remove_tree(tmp)
     (out / "rows.json").write_text(json.dumps([asdict(r) for r in rows], indent=1),
                                    encoding="utf-8")
     (out / "meta.json").write_text(json.dumps({
         "stage": stage, "stage_kind": kind, "code_dir": str(code_dir), "python": str(python),
         "referee_sums_sha256": sums_digest(referee_dir), "tests": len(rows),
+        "tmp_not_removed": leftover or None,
         "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, indent=2),
         encoding="utf-8")
     return rows
@@ -349,17 +389,23 @@ def _run_file(code_dir: Path, seed: Path, python: Path, work: Path, ini: Path, e
                                  "--seed", "seed/org.json"], cwd=str(run_dir), env=app_env,
                                 stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
                                 **_popen_kw())
+        died = None
         try:
             why = _wait_healthy(proc, port, health_timeout)
             if why is None:
                 rows = _run_pytest(python, work, ini, env, port, out, stem, nodeids, row,
                                    pytest_timeout)
+                if proc.poll() is not None:
+                    died = f"app exited with code {proc.returncode} during the run"
         finally:
             _stop(proc)
     _wait_port_free(port)
     if why is not None:
         details = _tail(app_log)
         return [row(n, "app-start-failure", why, details=details) for n in nodeids]
+    if died:
+        for r in rows:
+            r.notes = "; ".join(filter(None, [r.notes, died]))
     return rows
 
 
@@ -384,7 +430,11 @@ def _run_pytest(python, work, ini, env, port, out, stem, nodeids, row, timeout) 
     if not junit.is_file():
         return [row(n, "error", f"no junit report (pytest exit {code})", details=_tail(log))
                 for n in nodeids]
-    results = parse_junit(junit)
+    try:
+        results = parse_junit(junit)
+    except ET.ParseError as e:
+        return [row(n, "error", f"junit report unreadable ({e}; pytest exit {code})",
+                    details=_tail(log)) for n in nodeids]
     rows = []
     for n in nodeids:
         res = results.get(junit_key(n))

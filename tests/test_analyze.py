@@ -1,6 +1,7 @@
 """Metric extraction from a hand-built runs/ tree (no agents, no real referee)."""
 import csv
 import json
+import re
 import os
 import shutil
 import sys
@@ -21,9 +22,10 @@ HEADERS = {
     "sessions.csv": "arm,run,spec,role,cycle,ok,infra_retry,cost_usd,duration_s,num_turns,"
                     "session_id,counted,superseded,verifier_retry,interrupted",
     "verify.csv": "arm,run,spec,cycle,mode,verdict,agent_verdict,failed_acs,deliverable_hash,"
-                  "failed_acs_count,notes",
+                  "failed_acs_count,unverified_acs,notes",
     "referee.csv": "arm,run,stage,test_id,spec,ac,outcome,stage_kind,notes",
-    "size.csv": "arm,run,spec,app_loc,test_loc,test_count,notes",
+    "size.csv": "arm,run,spec,app_loc,test_loc,test_count,adversarial_test_count,"
+                "adversarial_test_loc,notes",
     "mutation.csv": "arm,run,total,killed,timeouts,catch_rate,notes",
     "adjudication.csv": "arm,run,stage,test_id,spec,ac,outcome,defect_id,classification,"
                         "severity,notes",
@@ -44,6 +46,9 @@ REPORT_FAILS = """\
 | SPEC-001-AC2 | 500 on POST, see `test_b` \\| quoted | **Fail** |
 | AC3 | boundary | FAIL |
 | AC4 | no evidence | Unverified |
+| AC5 | ok | Pass |
+| AC6 | ok | Pass |
+| AC7 | ok | Pass |
 | AC10 | fine | Pass |
 
 **Verdict:** Fail
@@ -54,6 +59,11 @@ REPORT_PASS = """\
 |---|---|---|
 | AC1 | ok | Pass |
 | AC2 | ok | Pass |
+| AC3 | ok | ✅ Pass |
+| AC4 | ok | passed |
+| AC5 | ok | Pass |
+| AC6 | ok | Pass |
+| AC7 | ok | Pass |
 
 **Verdict:** Pass
 """
@@ -144,6 +154,8 @@ def tree(tmp_path):
     wtext(c / "cycles" / "2" / "verification" / "report.md", REPORT_PASS)
     wjson(c / "cycles" / "2" / "verification" / "manifest.json", {"deliverable_hash": "h2"})
     code(c, APP_SRC, TESTS_SRC)
+    wtext(c / "code" / "tests" / "e2e" / "adversarial" / "SPEC-001" / "test_adv.py",
+          "# verifier-written\ndef test_adv():\n    assert True\n")
 
     # clsdd 1 SPEC-002: app-start-failure, trace failure, incomplete cycle; no snapshot
     c2 = runs / "clsdd" / "1" / "SPEC-002"
@@ -218,7 +230,8 @@ def test_failed_acs_parsed(tree):
     r1 = v[("clsdd", "1", "SPEC-001", "1")]
     assert (r1["failed_acs"], r1["failed_acs_count"], r1["deliverable_hash"], r1["verdict"],
             r1["mode"]) == ("AC2;AC3", "2", "h1", "Fail", "black-box")
-    assert "unverified: AC4" in r1["notes"]
+    assert r1["unverified_acs"] == "AC4"
+    assert "not in the spec: AC10" in r1["notes"]
     r2 = v[("clsdd", "1", "SPEC-001", "2")]
     assert (r2["failed_acs"], r2["failed_acs_count"], r2["deliverable_hash"]) == ("", "0", "h2")
     asf = v[("clsdd", "1", "SPEC-002", "1")]
@@ -310,7 +323,11 @@ def test_size_csv(tree):
     extract(tree)
     s = {(r["arm"], r["spec"]): r for r in read(tree["out"], "size.csv")}
     r = s[("baseline", "SPEC-001")]
-    assert (r["app_loc"], r["test_loc"], r["test_count"], r["notes"]) == ("3", "5", "2", "")
+    assert (r["app_loc"], r["test_loc"], r["test_count"], r["adversarial_test_count"],
+            r["adversarial_test_loc"], r["notes"]) == ("3", "5", "2", "0", "0", "")
+    c = s[("clsdd", "SPEC-001")]
+    assert (c["test_loc"], c["test_count"], c["adversarial_test_count"],
+            c["adversarial_test_loc"], c["notes"]) == ("7", "3", "1", "2", "")
     bad = s[("baseline", "SPEC-004")]
     assert bad["test_count"] == "" and "collection" in bad["notes"]
     assert bad["app_loc"] == "3"
@@ -343,7 +360,10 @@ def test_adjudication_and_evidence(tree):
     assert [(r["arm"], r["test_id"], r["outcome"]) for r in adj] == [
         ("baseline", "test_r.py::test_bad[x-1]", "fail"), ("clsdd", "test_r.py::test_ok", "skip")]
     assert all(r["classification"] == r["defect_id"] == r["severity"] == "" for r in adj)
-    ev = tree["out"] / "evidence" / "baseline-1-SPEC-001-test_r.py__test_bad_x-1_.md"
+    name = analyze.evidence_name({"arm": "baseline", "run": 1, "stage": "SPEC-001",
+                                  "test_id": "test_r.py::test_bad[x-1]"})
+    assert re.fullmatch(r"baseline-1-SPEC-001-test_r.py__test_bad_x-1_-[0-9a-f]{8}.md", name)
+    ev = tree["out"] / "evidence" / name
     text = ev.read_text(encoding="utf-8")
     assert "AssertionError: 500 != 201" in text and "assert 500 == 201" in text
     assert "def test_bad(v):" in text and "@pytest.mark.spec('SPEC-001')" in text
@@ -356,6 +376,69 @@ def test_adjudication_and_evidence(tree):
     extract(tree)
     assert p.read_text(encoding="utf-8") == filled
     assert (tree["out"] / "adjudication.new.csv").is_file()
+
+
+def test_adjudication_owner_notes_only_kept(tree):
+    extract(tree)
+    p = tree["out"] / "adjudication.csv"
+    filled = p.read_text(encoding="utf-8").replace(",skip,,,,", ",skip,,,,looked at it", 1)
+    assert filled != p.read_text(encoding="utf-8")
+    p.write_text(filled, encoding="utf-8")
+    extract(tree)
+    assert p.read_text(encoding="utf-8") == filled
+    assert (tree["out"] / "adjudication.new.csv").is_file()
+
+
+def test_evidence_names_never_collide():
+    a = analyze.evidence_name({"arm": "b", "run": 1, "stage": "SPEC-001", "test_id": "t.py::f[a/b]"})
+    b = analyze.evidence_name({"arm": "b", "run": 1, "stage": "SPEC-001", "test_id": "t.py::f[a b]"})
+    assert a != b and a[:-13] == b[:-13]
+
+
+ACS7 = [f"AC{i}" for i in range(1, 8)]
+
+
+def table(results: dict) -> str:
+    return "| Criterion | Evidence | Result |\n|---|---|---|\n" + "".join(
+        f"| {ac} | e | {res} |\n" for ac, res in results.items())
+
+
+@pytest.mark.parametrize("cell,want", [
+    ("Fail", "fail"), ("❌ Fail", "fail"), ("✗ FAIL", "fail"), ("**FAILED**", "fail"),
+    ("Not met", "fail"), ("Pass", "pass"), ("✅ passed", "pass"), ("Unverified", "unverified"),
+    ("Partial", None), ("Pass/Fail", None), ("", None), ("bypass", None)])
+def test_classify_result(cell, want):
+    assert analyze.classify_result(cell) == want
+
+
+def test_report_fields_trust_rules():
+    allpass = {ac: "Pass" for ac in ACS7}
+    # emoji fail cell counted
+    f, n = analyze._report_fields(table({**allpass, "AC3": "❌ Fail"}), "Fail", ACS7, "SPEC-001")
+    assert (f["failed_acs"], f["failed_acs_count"], n) == ("AC3", 1, [])
+    # Fail verdict but an all-Pass table: count left empty, noted
+    f, n = analyze._report_fields(table(allpass), "Fail", ACS7, "SPEC-001")
+    assert f["failed_acs"] == "" and "failed_acs_count" not in f
+    assert any("verdict Fail but no failing criterion" in x for x in n)
+    # an AC missing from the table: count empty, noted
+    part = {k: v for k, v in allpass.items() if k != "AC6"}
+    f, n = analyze._report_fields(table({**part, "AC2": "Fail"}), "Fail", ACS7, "SPEC-001")
+    assert f["failed_acs"] == "AC2" and "failed_acs_count" not in f
+    assert "report table lacks: AC6" in n
+    # unrecognised cell: listed, count empty
+    f, n = analyze._report_fields(table({**allpass, "AC4": "Partial", "AC1": "Fail"}), "Fail",
+                                  ACS7, "SPEC-001")
+    assert "failed_acs_count" not in f and any("AC4='Partial'" in x for x in n)
+    # unverified recorded separately; with no fail the Fail verdict is still flagged
+    f, n = analyze._report_fields(table({**allpass, "AC5": "Unverified"}), "Fail", ACS7,
+                                  "SPEC-001")
+    assert (f["unverified_acs"], f["failed_acs"]) == ("AC5", "") and "failed_acs_count" not in f
+    # spec ACs unknown: completeness unchecked, count empty
+    f, n = analyze._report_fields(table(allpass), "Pass", None, "SPEC-001")
+    assert "failed_acs_count" not in f and n
+    # all good
+    f, n = analyze._report_fields(table(allpass), "Pass", ACS7, "SPEC-001")
+    assert (f["failed_acs_count"], n) == (0, [])
 
 
 def test_cli_analyze(monkeypatch, tmp_path):

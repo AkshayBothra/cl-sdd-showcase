@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import csv
+import hashlib
 import json
 import os
 import re
@@ -21,8 +22,8 @@ from typing import Callable, Iterable
 
 from . import arms, workspace
 from .env import ARM_VENV, ensure_venv
-from .referee import (REGRESSION_STAGES, TMP_ROOT, RefereeError, _base_env, run_stage,
-                      verify_sums)
+from .referee import (REGRESSION_STAGES, TMP_ROOT, RefereeError, _base_env, remove_tree,
+                      run_captured, run_stage, verify_sums)
 
 FINAL_SPEC = "SPEC-004"
 NON_PASS = ("fail", "error", "app-start-failure", "skip")
@@ -35,10 +36,11 @@ COLUMNS = {
                      "duration_s", "num_turns", "session_id",
                      "counted", "superseded", "verifier_retry", "interrupted"],
     "verify.csv": ["arm", "run", "spec", "cycle", "mode", "verdict", "agent_verdict", "failed_acs",
-                   "deliverable_hash", "failed_acs_count", "notes"],
+                   "deliverable_hash", "failed_acs_count", "unverified_acs", "notes"],
     "referee.csv": ["arm", "run", "stage", "test_id", "spec", "ac", "outcome", "stage_kind",
                     "notes"],
-    "size.csv": ["arm", "run", "spec", "app_loc", "test_loc", "test_count", "notes"],
+    "size.csv": ["arm", "run", "spec", "app_loc", "test_loc", "test_count",
+                 "adversarial_test_count", "adversarial_test_loc", "notes"],
     "mutation.csv": ["arm", "run", "total", "killed", "timeouts", "catch_rate", "notes"],
     "adjudication.csv": ["arm", "run", "stage", "test_id", "spec", "ac", "outcome", "defect_id",
                          "classification", "severity", "notes"],
@@ -147,13 +149,28 @@ def _row_cells(line: str) -> list[str]:
     return re.split(r"(?<!\\)\|", body)
 
 
-def parse_failed_acs(text: str) -> tuple[list[str], list[str]] | None:
-    """(failed ACs, unverified ACs) from a report.md per-criterion table: rows whose first cell
-    is a criterion id and whose `Result` column reads Fail (case-insensitive). Falls back to the
-    Appendix E field form `AC1: Pass/Fail — ...`. None if neither form is present."""
-    failed: list[str] = []
-    unverified: list[str] = []
-    found = False
+def classify_result(cell: str) -> str | None:
+    """'fail' | 'pass' | 'unverified' for a per-criterion result cell, by word search after
+    stripping non-alphanumerics (so `**FAIL**`, `❌ Fail`, `✗ failed`, `Not met` all read as
+    fail); None when no category, or more than one, is found (e.g. `Partial`, `Pass/Fail`)."""
+    words = " " + re.sub(r"[^a-z0-9]+", " ", cell.lower()).strip() + " "
+    hits = set()
+    if " fail" in words or " not met " in words:  # words are space-delimited
+        hits.add("fail")
+    if " unverified " in words or " not verified " in words:
+        hits.add("unverified")
+    if " pass" in words:
+        hits.add("pass")
+    return hits.pop() if len(hits) == 1 else None
+
+
+def parse_criteria(text: str) -> dict[str, tuple[str | None, str]] | None:
+    """{AC#: (classification or None, raw result cell)} from report.md, in report order.
+
+    Per-criterion table: any markdown table with a column whose header contains "result";
+    rows whose first cell is `AC#` or `SPEC-###-AC#`. Fallback: the Appendix E field form
+    `Result per criterion | AC1: Pass — ...`. None if neither form is present."""
+    crit: dict[str, tuple[str | None, str]] = {}
     lines = text.splitlines()
     i = 0
     while i < len(lines):
@@ -171,34 +188,74 @@ def parse_failed_acs(text: str) -> tuple[list[str], list[str]] | None:
         for line in block[1:]:
             cells = _row_cells(line)
             m = _AC_CELL_RE.fullmatch(_clean(cells[0]))
-            if not m or col >= len(cells):
+            if not m:
                 continue
-            found = True
-            ac = f"AC{int(m.group(1))}"
-            result = _clean(cells[col]).lower()
-            if result.startswith("fail") and ac not in failed:
-                failed.append(ac)
-            elif result.startswith("unverified") and ac not in unverified:
-                unverified.append(ac)
-    if not found:
+            raw = _clean(cells[col]) if col < len(cells) else ""
+            crit.setdefault(f"AC{int(m.group(1))}", (classify_result(raw), raw))
+    if not crit:
         for line in lines:
             if "result per criterion" not in line.lower():
                 continue
             for num, res in _FIELD_AC_RE.findall(line):
-                found = True
-                ac = f"AC{int(num)}"
-                if res.lower() == "fail" and ac not in failed:
-                    failed.append(ac)
-                elif res.lower() == "unverified" and ac not in unverified:
-                    unverified.append(ac)
-    return (failed, unverified) if found else None
+                crit.setdefault(f"AC{int(num)}", (classify_result(res), res))
+    return crit or None
+
+
+def parse_failed_acs(text: str) -> tuple[list[str], list[str]] | None:
+    """(failed ACs, unverified ACs) as listed by parse_criteria; None if no table."""
+    crit = parse_criteria(text)
+    if crit is None:
+        return None
+    return ([a for a, (c, _) in crit.items() if c == "fail"],
+            [a for a, (c, _) in crit.items() if c == "unverified"])
+
+
+def _spec_acs(repo: Path, spec: str, clsdd_repo: Path) -> list[str] | None:
+    try:
+        return list(_load_spec(clsdd_repo)(repo, spec).acs)
+    except Exception:  # noqa: BLE001 - recorded as a missing value with a note
+        return None
 
 
 def _ac_count(repo: Path, spec: str, clsdd_repo: Path) -> int | None:
-    try:
-        return len(_load_spec(clsdd_repo)(repo, spec).acs)
-    except Exception:  # noqa: BLE001 - recorded as a missing value with a note
-        return None
+    acs = _spec_acs(repo, spec, clsdd_repo)
+    return None if acs is None else len(acs)
+
+
+def _report_fields(text: str, verdict: str | None, spec_acs: list[str] | None,
+                   spec: str) -> tuple[dict, list[str]]:
+    """verify.csv fields from report.md text, with every doubt in notes. failed_acs_count is
+    left empty unless the table is complete, fully recognised and consistent with the verdict."""
+    crit = parse_criteria(text)
+    if crit is None:
+        return {}, ["report.md has no parseable per-criterion table: failed ACs unknown"]
+    fails = [a for a, (c, _) in crit.items() if c == "fail"]
+    unver = [a for a, (c, _) in crit.items() if c == "unverified"]
+    unknown = [f"{a}={raw!r}" for a, (c, raw) in crit.items() if c is None]
+    fields = {"failed_acs": ";".join(fails), "unverified_acs": ";".join(unver)}
+    notes: list[str] = []
+    trusted = True
+    if unknown:
+        notes.append("unrecognised result: " + ", ".join(unknown))
+        trusted = False
+    if spec_acs is None:
+        notes.append(f"{spec} ACs not loadable from repo specs: table completeness unchecked")
+        trusted = False
+    else:
+        missing = [a for a in spec_acs if a not in crit]
+        extra = [a for a in crit if a not in spec_acs]
+        if missing:
+            notes.append("report table lacks: " + ";".join(missing))
+            trusted = False
+        if extra:
+            notes.append("report table lists ACs not in the spec: " + ";".join(extra))
+    if verdict == "Fail" and not fails:
+        notes.append("verdict Fail but no failing criterion parsed"
+                     + (f" (unverified: {';'.join(unver)})" if unver else ""))
+        trusted = False
+    if trusted:
+        fields["failed_acs_count"] = len(fails)
+    return fields, notes
 
 
 def verify_rows(runs_root: Path, repo: Path, clsdd_repo: Path) -> list[dict]:
@@ -236,18 +293,14 @@ def verify_rows(runs_root: Path, repo: Path, clsdd_repo: Path) -> list[dict]:
                                  else "no verdict recorded")
                 else:
                     report = cdir / "verification" / "report.md"
-                    parsed = (parse_failed_acs(report.read_text(encoding="utf-8", errors="replace"))
-                              if report.is_file() else None)
                     if not report.is_file():
                         notes.append("report.md missing: failed ACs unknown")
-                    elif parsed is None:
-                        notes.append("report.md has no parseable per-criterion table: failed ACs "
-                                     "unknown")
                     else:
-                        row["failed_acs"] = ";".join(parsed[0])
-                        row["failed_acs_count"] = len(parsed[0])
-                        if parsed[1]:
-                            notes.append("unverified: " + ";".join(parsed[1]))
+                        fields, more = _report_fields(
+                            report.read_text(encoding="utf-8", errors="replace"),
+                            cj.get("verdict"), _spec_acs(repo, sd.name, clsdd_repo), sd.name)
+                        row.update(fields)
+                        notes += more
                     if not manifest.is_file():
                         notes.append("manifest.json missing: deliverable hash unknown")
                 row["notes"] = "; ".join(notes)
@@ -329,34 +382,54 @@ def count_loc(root: Path) -> int:
     return n
 
 
-def _test_count(code: Path, python: Path, seed: Path, tmp_root: Path) -> tuple[int | None, str]:
+def _is_adversarial(rel_posix: str) -> bool:
+    """A path under tests/ with an `adversarial` directory component (verifier-written)."""
+    return "adversarial" in rel_posix.split("::")[0].split("/")[:-1]
+
+
+def adversarial_loc(tests_dir: Path) -> int:
+    return sum(count_loc(d) for d in sorted(Path(tests_dir).rglob("adversarial"))
+               if d.is_dir() and not any(p.name == "adversarial" for p in d.parents))
+
+
+def _test_count(code: Path, python: Path, seed: Path,
+                tmp_root: Path) -> tuple[int | None, int | None, str]:
+    """(collected tests, of which under an adversarial/ dir, note)."""
     if not (code / "tests").is_dir():
-        return 0, "no tests/ directory delivered"
+        return 0, 0, "no tests/ directory delivered"
     tmp = Path(tmp_root) / f"size-{secrets.token_hex(4)}"
     try:
-        tmp.mkdir(parents=True)
-        for d in ("app", "tests"):
-            if (code / d).is_dir():
-                shutil.copytree(code / d, tmp / d, ignore=_IGNORE)
-        (tmp / "seed").mkdir()
-        if seed.is_file():
-            shutil.copyfile(seed, tmp / "seed" / "org.json")
-        try:
-            r = subprocess.run([str(python), "-m", "pytest", "tests", "--collect-only", "-q",
-                                "-p", "no:cacheprovider"], cwd=str(tmp), env=_base_env(),
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
-        except subprocess.TimeoutExpired:
-            return None, "test collection timed out after 600s"
-        text = r.stdout.decode("utf-8", errors="replace")
-        if r.returncode == 5:
-            return 0, "pytest collected no tests"
-        m = re.search(r"^(\d+) tests? collected", text, re.M)
-        if r.returncode == 0 and m:
-            return int(m.group(1)), ""
-        last = text.strip().splitlines()[-1] if text.strip() else ""
-        return None, f"test collection failed (pytest exit {r.returncode}): {last}"
+        n, adv, note = _collect_count(code, python, seed, tmp)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        left = remove_tree(tmp)
+    return n, adv, "; ".join(filter(None, [note, left]))
+
+
+def _collect_count(code: Path, python: Path, seed: Path,
+                   tmp: Path) -> tuple[int | None, int | None, str]:
+    tmp.mkdir(parents=True)
+    for d in ("app", "tests"):
+        if (code / d).is_dir():
+            shutil.copytree(code / d, tmp / d, ignore=_IGNORE)
+    (tmp / "seed").mkdir()
+    if seed.is_file():
+        shutil.copyfile(seed, tmp / "seed" / "org.json")
+    rc, text = run_captured([str(python), "-m", "pytest", "tests", "--collect-only", "-q",
+                             "-p", "no:cacheprovider"], tmp, _base_env(), 600)
+    if rc is None:
+        return None, None, "test collection timed out after 600s (tree killed)"
+    if rc == 5:
+        return 0, 0, "pytest collected no tests"
+    m = re.search(r"^(\d+) tests? collected", text, re.M)
+    ids = [ln.strip() for ln in text.splitlines() if "::" in ln and ln.strip().startswith("tests/")]
+    if rc == 0 and m:
+        n = int(m.group(1))
+        if len(ids) != n:
+            return n, None, (f"adversarial count unavailable: {len(ids)} node ids listed "
+                             f"for {n} collected")
+        return n, sum(_is_adversarial(i) for i in ids), ""
+    last = text.strip().splitlines()[-1] if text.strip() else ""
+    return None, None, f"test collection failed (pytest exit {rc}): {last}"
 
 
 def size_rows(runs_root: Path, repo: Path, python: Path, tmp_root: Path) -> list[dict]:
@@ -371,7 +444,10 @@ def size_rows(runs_root: Path, repo: Path, python: Path, tmp_root: Path) -> list
                 code = sd / "code"
                 row["app_loc"] = count_loc(code / "app") if (code / "app").is_dir() else 0
                 row["test_loc"] = count_loc(code / "tests") if (code / "tests").is_dir() else 0
-                row["test_count"], note = _test_count(code, python, seed, tmp_root)
+                row["test_count"], row["adversarial_test_count"], note = _test_count(
+                    code, python, seed, tmp_root)
+                row["adversarial_test_loc"] = (adversarial_loc(code / "tests")
+                                               if (code / "tests").is_dir() else 0)
                 missing = [f"no {d}/ directory delivered" for d in ("app",)
                            if not (code / d).is_dir()]
                 row["notes"] = "; ".join(filter(None, [*missing, note]))
@@ -441,7 +517,7 @@ def run_mutation(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: Path,
             return {**empty, "notes": f"mutation.json lacks integer total/killed/timeouts: {vals}"}
         return {**vals, "notes": ""}
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        remove_tree(base)
 
 
 def mutation_rows(runs_root: Path, runner: Callable[[str, int, Path], dict]) -> list[dict]:
@@ -469,6 +545,12 @@ def mutation_rows(runs_root: Path, runner: Callable[[str, int, Path], dict]) -> 
 
 def _safe(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", s)
+
+
+def evidence_name(row: dict) -> str:
+    """<arm>-<run>-<stage>-<sanitised test id>-<8 hex of sha256(test id)>.md: never collides."""
+    h = hashlib.sha256(row["test_id"].encode("utf-8")).hexdigest()[:8]
+    return f"{row['arm']}-{row['run']}-{row['stage']}-{_safe(row['test_id'])}-{h}.md"
 
 
 def ac_text(repo: Path, spec: str, ac: str) -> str | None:
@@ -529,11 +611,15 @@ def _evidence(row: dict, repo: Path, referee_dir: Path) -> str:
     return "\n".join(out)
 
 
-def _has_classification(path: Path) -> bool:
+OWNER_COLUMNS = ("defect_id", "classification", "severity", "notes")
+
+
+def _owner_filled(path: Path) -> bool:
+    """True if the owner has written anything into an owner column of adjudication.csv."""
     if not path.is_file():
         return False
     with open(path, newline="", encoding="utf-8") as f:
-        return any((r.get("classification") or "").strip() for r in csv.DictReader(f))
+        return any((r.get(c) or "").strip() for r in csv.DictReader(f) for c in OWNER_COLUMNS)
 
 
 # ------------------------------------------------------------------ extract
@@ -563,16 +649,16 @@ def extract(repo: Path, runs: Path | None = None, out: Path | None = None, *,
     non_pass = sorted((r for r in ref if r.get("outcome") in NON_PASS),
                       key=lambda r: (r["arm"], r["run"], r["stage"], r["test_id"]))
     adj = out / "adjudication.csv"
-    if _has_classification(adj):
+    if _owner_filled(adj):
         adj = out / "adjudication.new.csv"
-        print(f"{out / 'adjudication.csv'} has owner classifications: not overwritten; "
+        print(f"{out / 'adjudication.csv'} has owner entries: not overwritten; "
               f"wrote {adj} instead (merge by hand)")
     _write_csv(adj, "adjudication.csv", non_pass)
     ev = out / "evidence"
     ev.mkdir(exist_ok=True)
     names = set()
     for r in non_pass:
-        name = f"{r['arm']}-{r['run']}-{r['stage']}-{_safe(r['test_id'])}.md"
+        name = evidence_name(r)
         names.add(name)
         (ev / name).write_text(_evidence(r, repo, referee_dir), encoding="utf-8")
     for stale in ev.glob("*.md"):  # derived files: one left from an earlier analysis misleads

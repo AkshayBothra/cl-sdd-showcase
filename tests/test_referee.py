@@ -43,6 +43,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             code = 500 if MODE == "unhealthy" else 200
+        elif self.path == "/die":
+            os._exit(5)
         elif self.path == "/ok":
             code = 200
         else:
@@ -351,3 +353,69 @@ def test_run_referee_all_then_csv(tmp_path, env):
         analyze.run_referee_all(referee.REPO, runs=runs, out=out, python=PY, referee_dir=ref,
                                 tmp_root=env["tmp_root"])
     assert (out / "referee-raw" / "clsdd" / "2" / "SPEC-001" / "rows.json").is_file()
+
+
+# ------------------------------------------------------------------ fix round 1
+
+def test_nested_test_file_refused(tmp_path, env):
+    ref = make_referee(tmp_path, {"test_a.py": REF_SUPERSEDE})
+    (ref / "sub").mkdir()
+    (ref / "sub" / "test_b.py").write_text(REF_SUPERSEDE, encoding="utf-8")
+    sums = ref / "SHA256SUMS"
+    sums.write_text(sums.read_text(encoding="utf-8")
+                    + f"{_sha((ref / 'sub' / 'test_b.py').read_bytes())}  referee/sub/test_b.py\n",
+                    encoding="utf-8")
+    with pytest.raises(RefereeError, match="top-level"):
+        run(make_code(tmp_path), "SPEC-001", tmp_path / "out", ref, env)
+
+
+def test_zero_tests_refused(tmp_path, env):
+    ref = make_referee(tmp_path, {"test_empty.py": "X = 1\n"})
+    with pytest.raises(RefereeError, match="zero tests"):
+        run(make_code(tmp_path), "SPEC-001", tmp_path / "out", ref, env)
+
+
+def test_unreadable_junit_is_error_not_abort(tmp_path, env, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    def broken(path):
+        raise ET.ParseError("no element found: line 1, column 0")
+    monkeypatch.setattr(referee, "parse_junit", broken)
+    ref = make_referee(tmp_path, {"test_a.py": REF_SUPERSEDE})
+    rows = run(make_code(tmp_path), "SPEC-001", tmp_path / "out", ref, env)
+    assert len(rows) == 2 and {r.outcome for r in rows} == {"error"}
+    assert all("junit report unreadable" in r.notes for r in rows)
+
+
+REF_DIE = REF_HEAD + '''
+
+@pytest.mark.spec("SPEC-001")
+@pytest.mark.ac("AC1")
+def test_kills_app():
+    try:
+        get("/die")
+    except Exception:
+        pass
+
+
+@pytest.mark.spec("SPEC-001")
+@pytest.mark.ac("AC2")
+def test_after():
+    assert get("/ok") == 200
+'''
+
+
+def test_app_death_during_run_noted(tmp_path, env):
+    ref = make_referee(tmp_path, {"test_die.py": REF_DIE})
+    rows = by_id(run(make_code(tmp_path), "SPEC-001", tmp_path / "out", ref, env))
+    assert rows["test_die.py::test_after"].outcome == "fail"
+    assert all("app exited with code 5 during the run" in r.notes for r in rows.values())
+
+
+def test_run_captured_timeout_kills_tree(tmp_path):
+    code, _ = referee.run_captured([sys.executable, "-c", "import time; time.sleep(60)"],
+                                   tmp_path, dict(os.environ), timeout=1)
+    assert code is None
+    code, text = referee.run_captured([sys.executable, "-c", "print('hi')"], tmp_path,
+                                      dict(os.environ), timeout=30)
+    assert (code, text.strip()) == (0, "hi")
