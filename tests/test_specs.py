@@ -100,14 +100,16 @@ def test_spec_002_and_003_hold_no_spec_004_scope():
                 assert later not in text, (sid, f.name, later)
 
 
-def test_gate_1_table_has_one_blank_row_per_spec():
+def test_gate_1_table_records_approval_per_spec():
     text = (REPO / "docs" / "gates" / "gate-1.md").read_text(encoding="utf-8")
     rows = [l for l in text.splitlines() if l.startswith("| SPEC-")]
     assert [r.split("|")[1].strip() for r in rows] == sorted(EXPECTED)
     for r in rows:
         cells = [c.strip() for c in r.strip().strip("|").split("|")]
         assert len(cells) == 5
-        assert cells[2:] == ["", "", ""], r  # decision, signer, date left for the owner
+        assert cells[2] == "Approved", r
+        assert cells[3], r  # signer
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", cells[4]), r
 
 
 def test_adjudication_rules():

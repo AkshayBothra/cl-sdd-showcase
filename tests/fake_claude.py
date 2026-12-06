@@ -27,6 +27,14 @@ base = {
 if mode == "usage_limit":
     base.update(is_error=True, subtype="success",
                 result="Claude AI usage limit reached|1700000000", num_turns=1)
+elif mode == "api_5xx":
+    base.update(is_error=True, subtype="success", num_turns=1,
+                result="API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}")
+elif mode == "auth_fail":
+    base.update(is_error=True, subtype="success", num_turns=1,
+                result="OAuth token has expired. Please run /login")
+elif mode == "ok_prose":
+    base.update(result="I handled the usage limit reached case and the API Error: 503 path.")
 elif mode == "budget":
     base.update(is_error=True, subtype="error_max_budget_usd", result="", num_turns=9)
 
@@ -35,6 +43,7 @@ base["diag"] = {
     "cwd": os.getcwd(),
     "claude_env_keys": sorted(k for k in os.environ if k.upper().startswith("CLAUDE")),
     "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+    "anthropic_keys": sorted(k for k in os.environ if k.upper().startswith("ANTHROPIC")),
     "has_api_key": any(k.upper() == "ANTHROPIC_API_KEY" for k in os.environ),
     "has_clsdd_token": "CLSDD_CLAUDE_TOKEN" in os.environ,
     "oauth_token_present": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),

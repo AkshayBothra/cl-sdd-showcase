@@ -17,6 +17,7 @@ from .env import venv_path_prefix
 REPO = Path(__file__).resolve().parent.parent
 PROMPTS = Path(__file__).resolve().parent / "prompts"
 _IS_WINDOWS = os.name == "nt"
+CONFIG_ROOT = Path(r"C:\work-cfg")
 
 MCP_CONFIG = '{"mcpServers":{}}'
 ALLOWED_TOOLS = "Read,Write,Edit,Glob,Grep,Bash(python:*),Bash(pytest:*),Bash(curl:*)"
@@ -25,7 +26,10 @@ ARGV_TAIL = ["-p", "--output-format", "json", "--model", "{model}", "--max-budge
              "--permission-mode", "acceptEdits", "--allowedTools", ALLOWED_TOOLS,
              "--strict-mcp-config", "--mcp-config", MCP_CONFIG]
 
-_INFRA_RE = re.compile(r"usage[ _-]?limit|rate[ _-]?limit|overloaded", re.I)
+_INFRA_RE = re.compile(
+    r"usage[ _-]?limit|rate[ _-]?limit|overloaded|limit reached|hit your limit"
+    r"|API Error: (?:429|5\d\d)|overloaded_error|connection error|ECONNRESET|fetch failed"
+    r"|\b401\b|oauth|authentication", re.I)
 _STDERR_TAIL = 500
 
 
@@ -80,8 +84,8 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
-def _fresh_config_dir(repo: Path) -> Path:
-    cfg = repo / ".harness" / "claude-config"
+def _fresh_config_dir(config_root: Path, run_id: str) -> Path:
+    cfg = Path(config_root) / run_id
     if cfg.exists():
         shutil.rmtree(cfg)
     cfg.mkdir(parents=True)
@@ -90,9 +94,9 @@ def _fresh_config_dir(repo: Path) -> Path:
 
 
 def build_env(repo: Path, token: str, cfg: Path) -> dict[str, str]:
-    drop = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLSDD_CLAUDE_TOKEN"}
     env = {k: v for k, v in os.environ.items()
-           if k.upper() not in drop and not k.upper().startswith("CLAUDE")}
+           if k.upper() != "CLSDD_CLAUDE_TOKEN"
+           and not k.upper().startswith(("CLAUDE", "ANTHROPIC"))}
     env["CLAUDE_CONFIG_DIR"] = str(cfg)
     env["CLAUDE_CODE_OAUTH_TOKEN"] = token
     env["PATH"] = venv_path_prefix(repo) + os.pathsep + env.get("PATH", "")
@@ -104,12 +108,12 @@ def _num(v) -> float | None:
 
 
 def run(prompt: str, cwd: Path, model: str, budget: float, timeout_s: int, log_dir: Path,
-        repo: Path = REPO) -> SessionResult:
+        repo: Path = REPO, config_root: Path = CONFIG_ROOT) -> SessionResult:
     token = os.environ.get("CLSDD_CLAUDE_TOKEN")
     if not token:
         sys.exit("CLSDD_CLAUDE_TOKEN is not set: export a Claude OAuth token for the runs "
                  "(it is passed to the child as CLAUDE_CODE_OAUTH_TOKEN and never written to disk)")
-    cfg = _fresh_config_dir(repo)
+    cfg = _fresh_config_dir(config_root, Path(cwd).name)
     env = build_env(repo, token, cfg)
     argv = resolve_claude_cmd() + [a.replace("{model}", model).replace("{budget}", str(budget))
                                    for a in ARGV_TAIL]
@@ -142,10 +146,11 @@ def run(prompt: str, cwd: Path, model: str, budget: float, timeout_s: int, log_d
             out, err = proc.communicate(timeout=10)
         except (subprocess.TimeoutExpired, OSError):
             out, err = b"", b""
+            proc.poll()
     duration = time.monotonic() - start
     stdout = out.decode("utf-8", errors="replace")
     stderr = err.decode("utf-8", errors="replace")
-    code = proc.returncode
+    code = proc.returncode if proc.returncode is not None else -1
 
     raw: dict | None = None
     try:
@@ -164,8 +169,11 @@ def run(prompt: str, cwd: Path, model: str, budget: float, timeout_s: int, log_d
         text = f"timeout after {timeout_s}s (process tree killed)"
     elif raw is None and not text:
         text = f"no JSON from claude (exit {code}): {stderr.strip()[-_STDERR_TAIL:]}"
-    infra = (not ok and not timed_out
-             and bool(_INFRA_RE.search(" ".join([text, subtype, stderr[-_STDERR_TAIL:]]))))
+    # only error channels: stderr, and result text/subtype when the session errored or exited non-zero
+    channels = [stderr[-_STDERR_TAIL:]]
+    if raw is not None and (raw.get("is_error") or code != 0):
+        channels += [text, subtype]
+    infra = not ok and not timed_out and bool(_INFRA_RE.search(" ".join(channels)))
     turns = (raw or {}).get("num_turns")
     result = SessionResult(
         ok=ok, exit_code=code, cost_usd=_num((raw or {}).get("total_cost_usd")),

@@ -17,6 +17,7 @@ def env(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "leak-me")
     monkeypatch.setenv("CLAUDE_CODE_SOMETHING", "leak-me-too")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "C:/parent/config")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://leak")
     monkeypatch.setenv("HARNESS_CLAUDE_CMD", json.dumps(FAKE))
     monkeypatch.delenv("FAKE_CLAUDE_MODE", raising=False)
 
@@ -27,7 +28,7 @@ def _run(tmp_path, mode="ok", **kw):
     cwd = tmp_path / "ws"
     cwd.mkdir(exist_ok=True)
     return claude_run.run("hello prompt", cwd, "claude-sonnet-5-5", 5.0, kw.pop("timeout_s", 60),
-                          tmp_path / "logs", **kw)
+                          tmp_path / "logs", config_root=tmp_path / "cfg", **kw)
 
 
 def test_ok_session_recorded(tmp_path):
@@ -49,7 +50,9 @@ def test_child_env_is_isolated(tmp_path):
     d = json.loads(r.raw_path.read_text())["diag"]
     assert not d["has_api_key"] and not d["has_clsdd_token"] and d["oauth_token_present"]
     assert sorted(d["claude_env_keys"]) == ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"]
-    assert Path(d["config_dir"]) == claude_run.REPO / ".harness" / "claude-config"
+    assert Path(d["config_dir"]) == tmp_path / "cfg" / "ws"
+    assert str(claude_run.REPO).lower() not in d["config_dir"].lower()
+    assert not d["anthropic_keys"]
     assert d["path0"].endswith(("Scripts", "bin"))
     argv = d["argv"]
     assert "--bare" not in argv
@@ -64,6 +67,30 @@ def test_usage_limit_is_infra(tmp_path):
     assert not r.ok and r.infra_error
 
 
+@pytest.mark.parametrize("mode", ["api_5xx", "auth_fail"])
+def test_outage_shapes_are_infra(tmp_path, mode):
+    r = _run(tmp_path, mode)
+    assert not r.ok and r.infra_error
+
+
+def test_ok_session_prose_is_never_infra(tmp_path):
+    r = _run(tmp_path, "ok_prose")
+    assert r.ok and not r.infra_error
+
+
+@pytest.mark.parametrize("text", [
+    "Claude usage limit reached", "You've hit your limit", "API Error: 429 too many",
+    "API Error: 503", "overloaded_error", "Connection error.", "read ECONNRESET",
+    "fetch failed", "HTTP 401", "OAuth token expired", "Authentication failed"])
+def test_infra_regex_shapes(text):
+    assert claude_run._INFRA_RE.search(text)
+
+
+def test_infra_regex_ignores_budget_and_noise():
+    assert not claude_run._INFRA_RE.search("error_max_budget_usd")
+    assert not claude_run._INFRA_RE.search("ran 4012 tests")
+
+
 def test_budget_exhausted_not_infra(tmp_path):
     r = _run(tmp_path, "budget")
     assert not r.ok and not r.infra_error and r.num_turns == 9
@@ -71,6 +98,7 @@ def test_budget_exhausted_not_infra(tmp_path):
 
 def test_timeout_kills_and_is_not_infra(tmp_path):
     r = _run(tmp_path, "sleep", timeout_s=2)
+    assert isinstance(r.exit_code, int)
     assert not r.ok and not r.infra_error and "timeout" in r.result_text
 
 
@@ -82,7 +110,7 @@ def test_missing_token_exits_clearly(tmp_path, monkeypatch):
 
 
 def test_config_dir_clean(tmp_path):
-    cfg = claude_run.REPO / ".harness" / "claude-config"
+    cfg = tmp_path / "cfg" / "ws"
     cfg.mkdir(parents=True, exist_ok=True)
     (cfg / "stale.json").write_text("x")
     _run(tmp_path)

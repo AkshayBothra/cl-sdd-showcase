@@ -1,4 +1,6 @@
 import json
+import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -15,18 +17,30 @@ def runs(tmp_path):
     return tmp_path / "runs"
 
 
+@pytest.fixture(autouse=True)
+def hdir(tmp_path, monkeypatch):
+    """Keep the runs map out of the real repo's .harness."""
+    d = tmp_path / "harness-state"
+    monkeypatch.setattr(workspace, "_map_file", lambda h=None, _d=d: _d / "runs-map.json")
+    return d
+
+
 def ws_baseline(runs, specs=("SPEC-001",)):
     return workspace.create("baseline", 1, runs, list(specs), CLSDD)
 
 
-def guard(ws, prompt="build it", runs=None, **kw):
+def guard(ws, prompt="build it", **kw):
     """Guard with ancestor search limited to below pytest's tmp dir."""
-    return workspace.guard(ws, prompt, stop_at=ws.parent.parent, **kw)
+    return workspace.guard(ws, prompt, stop_at=kw.pop("stop_at", ws.parent.parent), **kw)
+
+
+def map_entry(ws):
+    return json.loads(workspace._map_file(None).read_text())[ws.name[len("expense-svc-"):]]
 
 
 def test_baseline_ws_has_no_clsdd(runs):
     ws = ws_baseline(runs, ("SPEC-001", "SPEC-002"))
-    assert ws == runs / "baseline-1"
+    assert ws.parent == runs and re.fullmatch(r"expense-svc-[0-9a-f]{8}", ws.name)
     assert (ws / "app" / "__init__.py").is_file() and (ws / "contracts" / "api.md").is_file()
     assert (ws / "specs" / "SPEC-001" / "Appendix-B-Feature-Spec.md").is_file()
     assert (ws / "contracts" / "SPEC-002-delta.md").is_file()
@@ -46,15 +60,32 @@ def test_baseline_ws_has_no_clsdd(runs):
     guard(ws)
 
 
-def test_meta_outside_workspace(runs):
+def test_neutral_names_and_map_outside_workspace(runs, tmp_path):
     ws = ws_baseline(runs)
-    meta = json.loads((runs / "baseline-1.meta.json").read_text())
-    assert meta["arm"] == "baseline" and meta["run"] == 1 and meta["clsdd_commit"] is None
-    assert meta["created_at"] and len(meta["skeleton_sha256"]) == 64
-    assert set(meta["specs_sha256"]) == {"SPEC-001"}
+    for bad in ("clsdd", "baseline", "arm", "showcase", "referee"):
+        assert bad not in str(ws).replace(str(tmp_path), "")
+    assert not list(runs.glob("*.json")) and not (ws / ".harness-meta.json").exists()
+    assert str(workspace._map_file(None)).startswith(str(tmp_path / "harness-state"))
+    m = map_entry(ws)
+    assert m["arm"] == "baseline" and m["run"] == 1 and m["clsdd_commit"] is None
+    assert m["created_at"] and len(m["skeleton_sha256"]) == 64
+    assert set(m["specs_sha256"]) == {"SPEC-001"}
+    assert workspace.DEFAULT_RUNS_ROOT == Path(r"C:\work")
     workspace.add_spec(ws, "SPEC-002")
-    meta = json.loads((runs / "baseline-1.meta.json").read_text())
-    assert set(meta["specs_sha256"]) == {"SPEC-001", "SPEC-002"}
+    assert set(map_entry(ws)["specs_sha256"]) == {"SPEC-001", "SPEC-002"}
+    assert ws_baseline(runs).name != ws.name
+
+
+def test_remove_deletes_ws_and_config_dir(runs, tmp_path):
+    ws = ws_baseline(runs)
+    cfg = tmp_path / "cfg" / ws.name
+    cfg.mkdir(parents=True)
+    (cfg / "settings.json").write_text("{}")
+    for f in (ws / ".git").rglob("*"):
+        if f.is_file():
+            f.chmod(stat.S_IREAD)
+    workspace.remove(ws, config_root=tmp_path / "cfg")
+    assert not ws.exists() and not cfg.exists()
 
 
 def test_add_spec_chains_and_commits(runs):
@@ -70,10 +101,11 @@ def test_add_spec_chains_and_commits(runs):
 def test_runs_root_with_spaces(tmp_path):
     root = tmp_path / "runs root with spaces"
     ws = workspace.create("baseline", 3, root, ["SPEC-001"], CLSDD)
-    assert ws.name == "baseline-3" and (ws / "app").is_dir()
+    assert re.fullmatch(r"expense-svc-[0-9a-f]{8}", ws.name) and (ws / "app").is_dir()
 
 
-def test_refuses_existing_workspace(runs):
+def test_refuses_existing_workspace(runs, monkeypatch):
+    monkeypatch.setattr(workspace.secrets, "token_hex", lambda n: "deadbeef")
     ws_baseline(runs)
     with pytest.raises(workspace.WorkspaceError):
         ws_baseline(runs)
@@ -85,7 +117,7 @@ def test_clsdd_ws_installed_and_configured(runs):
               "cl-sdd.config.toml"):
         assert (ws / n).exists(), n
     assert not (ws / ".harness-meta.json").exists()
-    meta = json.loads((runs / "clsdd-1.meta.json").read_text())
+    meta = map_entry(ws)
     head = subprocess.run(["git", "-C", str(CLSDD), "rev-parse", "HEAD"],
                           capture_output=True, text=True).stdout.strip()
     assert meta["clsdd_commit"] == head
@@ -112,6 +144,63 @@ def test_clsdd_ws_installed_and_configured(runs):
                             capture_output=True, text=True).stdout
     assert status.strip() == ""
     guard(ws)
+    assert (ws / ".claude" / "commands" / "cl-sdd-build.md").is_file()
+
+
+def test_clsdd_dot_claude_must_be_pristine_commands(runs):
+    ws = workspace.create("clsdd", 1, runs, ["SPEC-001"], CLSDD)
+    guard(ws)
+    cmd = ws / ".claude" / "commands" / "cl-sdd-build.md"
+    original = cmd.read_bytes()
+    cmd.write_bytes(original + b"\nextra")
+    with pytest.raises(LeakError, match="cl-sdd-build.md"):
+        guard(ws)
+    cmd.write_bytes(original)
+    (ws / ".claude" / "commands" / "other.md").write_text("x")
+    with pytest.raises(LeakError, match="other.md"):
+        guard(ws)
+    (ws / ".claude" / "commands" / "other.md").unlink()
+    for name in ("settings.json", "settings.local.json"):
+        (ws / ".claude" / name).write_text("{}")
+        with pytest.raises(LeakError, match=name):
+            guard(ws)
+        (ws / ".claude" / name).unlink()
+    (ws / ".claude" / "agents").mkdir()
+    (ws / ".claude" / "agents" / "a.md").write_text("x")
+    with pytest.raises(LeakError, match="agents"):
+        guard(ws)
+    (ws / ".claude" / "agents" / "a.md").unlink()
+    (ws / "CLAUDE.local.md").write_text("x")
+    with pytest.raises(LeakError, match="CLAUDE.local.md"):
+        guard(ws)
+    (ws / "CLAUDE.local.md").unlink()
+    guard(ws)
+
+
+def test_clsdd_framework_doc_exempt_only_if_identical(runs):
+    ws = workspace.create("clsdd", 1, runs, ["SPEC-001"], CLSDD)
+    doc = next((ws / "docs" / "framework").glob("*.md"))
+    assert b"referee" in doc.read_bytes().lower()
+    guard(ws)  # pristine copy: exempt
+    doc.write_bytes(doc.read_bytes() + b"\nmore")
+    with pytest.raises(LeakError, match="referee"):
+        guard(ws)
+
+
+def test_baseline_forbids_dot_claude_and_local_md(runs):
+    ws = ws_baseline(runs)
+    (ws / "CLAUDE.local.md").write_text("x")
+    with pytest.raises(LeakError, match="CLAUDE.local.md"):
+        guard(ws)
+    (ws / "CLAUDE.local.md").unlink()
+    (ws / ".claude").mkdir()
+    with pytest.raises(LeakError, match=r"\.claude"):
+        guard(ws)
+    (ws / ".claude").rmdir()
+    (ws / ".claude").mkdir()
+    (ws / ".claude" / "settings.json").write_text("{}")
+    with pytest.raises(LeakError, match=r"\.claude"):
+        guard(ws)
 
 
 def test_clsdd_refuses_dirty_repo(runs, tmp_path):
@@ -138,6 +227,15 @@ def test_guard_ancestor_dot_claude_dir_and_agents(runs, tmp_path):
     (runs / "AGENTS.md").write_text("x")
     with pytest.raises(LeakError, match="AGENTS.md"):
         workspace.guard(ws, "build", stop_at=tmp_path)
+
+
+def test_guard_default_mode_catches_claude_md_parent(runs, tmp_path):
+    ws = ws_baseline(runs)
+    (tmp_path / "CLAUDE.md").write_text("x")
+    # default stop_at (walk to the filesystem root); nearest ancestor is reported first
+    with pytest.raises(LeakError, match="CLAUDE.md") as e:
+        workspace.guard(ws, "build")
+    assert str(tmp_path) in str(e.value)
 
 
 def test_guard_real_default_rejects_temp(runs):
@@ -170,13 +268,21 @@ def test_guard_repo_path_and_hash(runs, tmp_path):
     (repo / "referee").mkdir(parents=True)
     h = "ab" * 32
     (repo / "referee" / "SHA256SUMS").write_text(f"{h}  referee/test_x.py\n")
-    with pytest.raises(LeakError, match="repo path"):
-        guard(ws, f"look in {repo}", repo=repo)
+    win = str(repo)
+    forms = [win, win.upper(), repo.as_posix(), win.replace("\\", "\\\\"),
+             "/" + win[0].lower() + repo.as_posix()[2:]]
+    for f in forms:
+        with pytest.raises(LeakError, match="repo path"):
+            guard(ws, f"look in {f}", repo=repo)
     with pytest.raises(LeakError, match="hash"):
         guard(ws, f"sum {h.upper()}", repo=repo)
     (ws / "x.md").write_text(h)
     with pytest.raises(LeakError, match="hash"):
         guard(ws, repo=repo)
+    (ws / "x.md").write_text(win.replace("\\", "/"))
+    with pytest.raises(LeakError, match="repo path"):
+        guard(ws, repo=repo)
+    (ws / "x.md").unlink()
     guard(ws, repo=tmp_path / "other")  # missing SHA256SUMS = no hashes to check
 
 

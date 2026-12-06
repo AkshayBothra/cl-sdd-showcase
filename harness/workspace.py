@@ -3,15 +3,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import secrets
 import shutil
+import stat
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+from .claude_run import CONFIG_ROOT
+
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_RUNS_ROOT = Path(r"C:\clsdd-runs")
+DEFAULT_RUNS_ROOT = Path(r"C:\work")
+WS_PREFIX = "expense-svc-"
 _GIT = ["git", "-c", "user.name=harness", "-c", "user.email=harness@localhost"]
 _IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
 _GITIGNORE = "__pycache__/\n.pytest_cache/\n"
@@ -52,8 +58,23 @@ def _tree_hash(root: Path) -> str:
     return h.hexdigest()
 
 
-def _meta_path(ws: Path) -> Path:
-    return ws.parent / f"{ws.name}.meta.json"
+def _map_file(harness_dir: Path | None) -> Path:
+    return (Path(harness_dir) if harness_dir else REPO / ".harness") / "runs-map.json"
+
+
+def _ws_id(ws: Path) -> str:
+    return Path(ws).name[len(WS_PREFIX):]
+
+
+def _load_map(harness_dir: Path | None) -> dict:
+    f = _map_file(harness_dir)
+    return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+
+
+def _save_map(harness_dir: Path | None, data: dict) -> None:
+    f = _map_file(harness_dir)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def _copy_spec(ws: Path, spec_id: str, repo: Path) -> None:
@@ -94,7 +115,8 @@ def _clsdd_config(clsdd_repo: Path) -> str:
 
 
 def create(arm: Literal["baseline", "clsdd"], run: int, runs_root: Path, specs: list[str],
-           clsdd_repo: Path, repo: Path = REPO) -> Path:
+           clsdd_repo: Path, repo: Path = REPO,
+           harness_dir: Path | None = None) -> Path:
     if arm not in ("baseline", "clsdd"):
         raise WorkspaceError(f"unknown arm {arm!r}")
     runs_root, clsdd_repo = Path(runs_root), Path(clsdd_repo)
@@ -103,7 +125,7 @@ def create(arm: Literal["baseline", "clsdd"], run: int, runs_root: Path, specs: 
         if _git(clsdd_repo, "status", "--porcelain").strip():
             raise WorkspaceError(f"clsdd repo {clsdd_repo} is dirty; commit or stash first")
         commit = _git(clsdd_repo, "rev-parse", "HEAD").strip()
-    ws = runs_root / f"{arm}-{run}"
+    ws = runs_root / f"{WS_PREFIX}{secrets.token_hex(4)}"
     if ws.exists():
         raise WorkspaceError(f"workspace {ws} already exists")
     ws.parent.mkdir(parents=True, exist_ok=True)
@@ -120,41 +142,76 @@ def create(arm: Literal["baseline", "clsdd"], run: int, runs_root: Path, specs: 
         (ws / "cl-sdd.config.toml").write_text(_clsdd_config(clsdd_repo), encoding="utf-8")
     _git(ws, "add", "-A")
     _git(ws, "commit", "-q", "-m", "initial workspace")
-    _meta_path(ws).write_text(json.dumps({
-        "arm": arm, "run": run,
+    data = _load_map(harness_dir)
+    data[_ws_id(ws)] = {
+        "arm": arm, "run": run, "workspace": str(ws),
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "clsdd_commit": commit,
+        "clsdd_commit": commit, "clsdd_repo": str(clsdd_repo) if arm == "clsdd" else None,
         "skeleton_sha256": _tree_hash(repo / "skeleton"),
         "specs_sha256": {s: _tree_hash(repo / "specs" / s) for s in specs},
-    }, indent=2), encoding="utf-8")
+    }
+    _save_map(harness_dir, data)
     return ws
 
 
-def add_spec(ws: Path, spec_id: str, repo: Path = REPO) -> None:
+def add_spec(ws: Path, spec_id: str, repo: Path = REPO,
+             harness_dir: Path | None = None) -> None:
     ws = Path(ws)
     _copy_spec(ws, spec_id, repo)
     _git(ws, "add", "-A")
     _git(ws, "commit", "-q", "-m", f"add {spec_id}")
-    mp = _meta_path(ws)
-    if mp.is_file():
-        meta = json.loads(mp.read_text(encoding="utf-8"))
-        meta["specs_sha256"][spec_id] = _tree_hash(repo / "specs" / spec_id)
-        mp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    data = _load_map(harness_dir)
+    entry = data.get(_ws_id(ws))
+    if entry is not None:
+        entry["specs_sha256"][spec_id] = _tree_hash(repo / "specs" / spec_id)
+        _save_map(harness_dir, data)
 
 
-def guard(ws: Path, prompt: str, repo: Path = REPO, stop_at: Path | None = None) -> None:
+def remove(ws: Path, config_root: Path = CONFIG_ROOT) -> None:
+    """Delete the workspace and its per-run config dir (read-only .git files included)."""
+    def _rw(func, path, _exc):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    for d in (Path(ws), Path(config_root) / Path(ws).name):
+        if d.exists():
+            shutil.rmtree(d, onerror=_rw)
+
+
+def _repo_path_forms(repo: Path) -> dict[str, str]:
+    win = str(repo)
+    posix = repo.as_posix()
+    forms = {"repo path": win, "repo path (forward-slash)": posix,
+             "repo path (JSON-escaped)": win.replace("\\", "\\\\")}
+    if len(posix) > 2 and posix[1] == ":":
+        d = posix[0].lower()
+        forms["repo path (Git Bash)"] = f"/{d}{posix[2:]}"
+        forms["repo path (WSL)"] = f"/mnt/{d}{posix[2:]}"
+    return {k: v.lower() for k, v in forms.items()}
+
+
+def _same(a: Path, b: Path) -> bool:
+    return b.is_file() and a.read_bytes() == b.read_bytes()
+
+
+def guard(ws: Path, prompt: str, repo: Path = REPO, stop_at: Path | None = None,
+          arm: str | None = None, clsdd_repo: Path | None = None,
+          harness_dir: Path | None = None) -> None:
     """Raise LeakError if the workspace/prompt would leak the referee or ambient CLAUDE config.
 
     stop_at limits the ancestor search to directories strictly below it (tests only).
+    arm / clsdd_repo default to the runs map entry for this workspace; an unknown workspace
+    is treated as baseline (fail closed).
     """
     ws = Path(ws).resolve()
     repo = Path(repo).resolve()
+    entry = _load_map(harness_dir).get(_ws_id(ws), {})
+    arm = arm or entry.get("arm") or "baseline"
+    if clsdd_repo is None and entry.get("clsdd_repo"):
+        clsdd_repo = Path(entry["clsdd_repo"])
     low_prompt = prompt.lower()
 
-    # 1. referee word, repo path, referee hashes -- in the prompt, and in names/contents of ws
-    needles = {"word 'referee'": "referee",
-               "repo path": str(repo).lower()}
-    needles["repo path (posix)"] = repo.as_posix().lower()
+    # 1. referee word, repo path forms, referee hashes: prompt, and names/contents of ws
+    needles = {"word 'referee'": "referee", **_repo_path_forms(repo)}
     hashes: list[str] = []
     sums = repo / "referee" / "SHA256SUMS"
     if sums.is_file():
@@ -174,16 +231,20 @@ def guard(ws: Path, prompt: str, repo: Path = REPO, stop_at: Path | None = None)
         for label, n in needles.items():
             if n in name:
                 raise LeakError(f"workspace path {rel} contains {label}")
-        if f.is_file():
-            body = f.read_bytes().decode("latin-1").lower()
-            for label, n in needles.items():
-                if label == "word 'referee'" and rel.parts[:2] == ("docs", "framework")                         and not ws.name.startswith("baseline-"):
-                    continue  # CL-SDD's own framework doc uses "referee test" as a concept
-                if n in body:
-                    raise LeakError(f"workspace file {rel} contains {label}")
-            for h in hashes:
-                if h in body:
-                    raise LeakError(f"workspace file {rel} contains a referee hash")
+        if not f.is_file():
+            continue
+        # CL-SDD's own framework docs use "referee test" as a concept: exempt only byte-identical copies
+        exempt_word = (arm == "clsdd" and clsdd_repo is not None and rel.parts[:2] == ("docs", "framework")
+                       and _same(f, Path(clsdd_repo) / rel))
+        body = f.read_bytes().decode("latin-1").lower()
+        for label, n in needles.items():
+            if label == "word 'referee'" and exempt_word:
+                continue
+            if n in body:
+                raise LeakError(f"workspace file {rel} contains {label}")
+        for h in hashes:
+            if h in body:
+                raise LeakError(f"workspace file {rel} contains a referee hash")
 
     # 2. ambient rule files / config in any ancestor
     stop = Path(stop_at).resolve() if stop_at else None
@@ -194,8 +255,24 @@ def guard(ws: Path, prompt: str, repo: Path = REPO, stop_at: Path | None = None)
             if (anc / name).exists():
                 raise LeakError(f"ancestor {anc} holds {name}; Claude would load it")
 
-    # 3. baseline arm must contain no CL-SDD material
-    if ws.name.startswith("baseline-"):
+    # 3. project-level Claude config inside the workspace
+    if (ws / "CLAUDE.local.md").exists():
+        raise LeakError("workspace contains CLAUDE.local.md")
+    dot = ws / ".claude"
+    if dot.exists():
+        if arm != "clsdd":
+            raise LeakError("baseline workspace contains .claude/")
+        for f in dot.rglob("*"):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(dot)
+            ref = Path(clsdd_repo) / ".claude" / rel if clsdd_repo else None
+            if not (len(rel.parts) == 2 and rel.parts[0] == "commands" and ref is not None
+                    and _same(f, ref)):
+                raise LeakError(f".claude/{rel.as_posix()} is not a pristine CL-SDD command")
+
+    # 4. baseline arm must contain no CL-SDD material
+    if arm == "baseline":
         for name in ("CLAUDE.md", "AGENTS.md", "rules", "tools/cl_sdd"):
             if (ws / name).exists():
                 raise LeakError(f"baseline workspace contains {name}")
