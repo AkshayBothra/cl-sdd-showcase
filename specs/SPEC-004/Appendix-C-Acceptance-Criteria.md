@@ -10,7 +10,7 @@
 
 ## C.2 Per-Criterion Record
 
-Criterion IDs are `AC1…`; tests tag them as `SPEC-004-AC1` (e.g. in a test name, docstring or comment). "§E" refers to `contracts/SPEC-004-delta.md`, "§D" to `contracts/SPEC-002-delta.md`. "Within limit": exact USD amount ≤ the user's `approval_limit_usd` (§D1). "Two-approval expense": one whose exact USD amount is ≥ the seed's `two_level_threshold_usd`. "No change" means a later `GET /expenses/{id}` and `GET /expenses/{id}/audit` return what they returned before the request.
+Criterion IDs are `AC1…`. "§E" refers to `contracts/SPEC-004-delta.md`, "§D" to `contracts/SPEC-002-delta.md`. "Within limit": exact USD amount ≤ the user's `approval_limit_usd` (§D1). "Two-approval expense": one whose exact USD amount is ≥ the seed's `two_level_threshold_usd`. "No change" means a later `GET /expenses/{id}` and `GET /expenses/{id}/audit` return what they returned before the request.
 
 | Criterion ID \* | Criterion Statement (Given / When / Then) \* | Criterion Type \* | Testable? (Y/N) \* | Test(s) Covering It \* | Verified Result |
 | :--- | :--- | :--- | :--- | :--- | :--- |

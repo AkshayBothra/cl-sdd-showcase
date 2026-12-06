@@ -115,3 +115,10 @@ def test_adjudication_rules():
     for needle in ("S1", "S2", "S3", "real defect", "test error", "spec ambiguity",
                    "defect id", "fails to start", "both builds", "before any run"):
         assert needle.lower() in text.lower(), needle
+
+
+def test_no_test_tagging_rule_in_specs():
+    tag = re.compile(r"SPEC-\d{3}-AC")
+    for f in _spec_texts():
+        m = tag.search(f.read_text(encoding="utf-8"))
+        assert m is None, f"{f}: {m.group(0)!r}"

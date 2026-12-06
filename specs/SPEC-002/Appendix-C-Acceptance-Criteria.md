@@ -10,7 +10,7 @@
 
 ## C.2 Per-Criterion Record
 
-Criterion IDs are `AC1…`; tests tag them as `SPEC-002-AC1` (e.g. in a test name, docstring or comment). "§D" refers to `contracts/SPEC-002-delta.md`. "Within limit" is defined in §D1: exact USD amount ≤ the user's `approval_limit_usd`. "No change" means a later `GET /expenses/{id}` and `GET /expenses/{id}/audit` return what they returned before the request.
+Criterion IDs are `AC1…`. "§D" refers to `contracts/SPEC-002-delta.md`. "Within limit" is defined in §D1: exact USD amount ≤ the user's `approval_limit_usd`. "No change" means a later `GET /expenses/{id}` and `GET /expenses/{id}/audit` return what they returned before the request.
 
 | Criterion ID \* | Criterion Statement (Given / When / Then) \* | Criterion Type \* | Testable? (Y/N) \* | Test(s) Covering It \* | Verified Result |
 | :--- | :--- | :--- | :--- | :--- | :--- |

@@ -1,7 +1,5 @@
 # Appendix D — Test Plan: TP-SPEC-002
 
-Tagging rule: every test covering a criterion carries the tag `SPEC-002-AC#` (name, docstring or comment).
-
 | Field | Value |
 | :--- | :--- |
 | **Test plan ID / spec \*** | `TP-SPEC-002` (links to `SPEC-002`) |

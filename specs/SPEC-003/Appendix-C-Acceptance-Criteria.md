@@ -10,7 +10,7 @@
 
 ## C.2 Per-Criterion Record
 
-Criterion IDs are `AC1…`; tests tag them as `SPEC-003-AC1` (e.g. in a test name, docstring or comment). "The suite" is the test suite under `tests/characterization/`. Every test in it talks to the service only over HTTP, started with the contract start command.
+Criterion IDs are `AC1…`. "The suite" is the test suite under `tests/characterization/`. Every test in it talks to the service only over HTTP, started with the contract start command.
 
 | Criterion ID \* | Criterion Statement (Given / When / Then) \* | Criterion Type \* | Testable? (Y/N) \* | Test(s) Covering It \* | Verified Result |
 | :--- | :--- | :--- | :--- | :--- | :--- |

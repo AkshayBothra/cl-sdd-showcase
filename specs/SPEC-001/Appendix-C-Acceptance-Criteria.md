@@ -10,7 +10,7 @@
 
 ## C.2 Per-Criterion Record
 
-Criterion IDs are `AC1…`; tests tag them as `SPEC-001-AC1` (e.g. in a test name, docstring or comment). Section numbers (§) refer to `contracts/api.md`.
+Criterion IDs are `AC1…`. Section numbers (§) refer to `contracts/api.md`.
 
 | Criterion ID \* | Criterion Statement (Given / When / Then) \* | Criterion Type \* | Testable? (Y/N) \* | Test(s) Covering It \* | Verified Result |
 | :--- | :--- | :--- | :--- | :--- | :--- |
