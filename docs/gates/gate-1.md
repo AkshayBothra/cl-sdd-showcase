@@ -8,12 +8,14 @@ Version / sha: the spec version and the commit sha the decision refers to.
 
 | Spec | Version / sha | Decision | Signer | Date |
 | :--- | :--- | :--- | :--- | :--- |
-| SPEC-001 | 1.0 / `<commit sha>` |  |  |  |
-| SPEC-002 | 1.0 / `<commit sha>` |  |  |  |
-| SPEC-003 | 1.0 / `<commit sha>` |  |  |  |
-| SPEC-004 | 1.0 / `<commit sha>` |  |  |  |
+| SPEC-001 | 1.0 / `9c2e7f1` | Approved | Akshay Bothra (product owner) | 2026-12-06 |
+| SPEC-002 | 1.0 / `9c2e7f1` | Approved | Akshay Bothra (product owner) | 2026-12-06 |
+| SPEC-003 | 1.0 / `9c2e7f1` | Approved | Akshay Bothra (product owner) | 2026-12-06 |
+| SPEC-004 | 1.0 / `9c2e7f1` | Approved | Akshay Bothra (product owner) | 2026-12-06 |
 
-Adjudication rules (`docs/adjudication-rules.md`) approved: ☐ — signer: ______ date: ______
+Adjudication rules (`docs/adjudication-rules.md`) approved: ☑ — signer: Akshay Bothra (product owner) date: 2026-12-06
+
+Approval was given in the build session as "C1 approved", with no changes to the specs, the product rules listed at C1, or the adjudication rules.
 
 ## Amendments
 
