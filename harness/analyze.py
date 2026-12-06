@@ -1,0 +1,584 @@
+"""Turn the arm snapshots under runs/ (and the referee results) into data/*.csv.
+
+These CSVs are the study's evidence. Nothing is defaulted or dropped: a value that is missing
+stays an empty cell and the row says why in `notes` (or, in referee.csv, an explicit row with an
+empty test_id). Session-row semantics follow harness/arms.py: a row is `counted` when a
+`.done/<step>` marker names it; `superseded` when a discarded-partial-step event lists it (the
+union over events); retries and salvaged rows carry their own flags.
+"""
+from __future__ import annotations
+
+import ast
+import csv
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Callable, Iterable
+
+from . import arms, workspace
+from .env import ARM_VENV, ensure_venv
+from .referee import (REGRESSION_STAGES, TMP_ROOT, RefereeError, _base_env, run_stage,
+                      verify_sums)
+
+FINAL_SPEC = "SPEC-004"
+NON_PASS = ("fail", "error", "app-start-failure", "skip")
+_SPEC_DIR_RE = re.compile(r"SPEC-\d{3}")
+_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
+_load_spec = arms._load_spec
+
+COLUMNS = {
+    "sessions.csv": ["arm", "run", "spec", "role", "cycle", "ok", "infra_retry", "cost_usd",
+                     "duration_s", "num_turns", "session_id",
+                     "counted", "superseded", "verifier_retry", "interrupted"],
+    "verify.csv": ["arm", "run", "spec", "cycle", "mode", "verdict", "agent_verdict", "failed_acs",
+                   "deliverable_hash", "failed_acs_count", "notes"],
+    "referee.csv": ["arm", "run", "stage", "test_id", "spec", "ac", "outcome", "stage_kind",
+                    "notes"],
+    "size.csv": ["arm", "run", "spec", "app_loc", "test_loc", "test_count", "notes"],
+    "mutation.csv": ["arm", "run", "total", "killed", "timeouts", "catch_rate", "notes"],
+    "adjudication.csv": ["arm", "run", "stage", "test_id", "spec", "ac", "outcome", "defect_id",
+                         "classification", "severity", "notes"],
+}
+
+
+class MutationSetupError(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ tree walking
+
+def _runs(runs_root: Path) -> list[tuple[str, int, Path]]:
+    out = []
+    root = Path(runs_root)
+    if not root.is_dir():
+        return out
+    for arm_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        for run_dir in arm_dir.iterdir():
+            if run_dir.is_dir() and run_dir.name.isdigit():
+                out.append((arm_dir.name, int(run_dir.name), run_dir))
+    return sorted(out, key=lambda t: (t[0], t[1]))
+
+
+def _specs(run_dir: Path) -> list[Path]:
+    return sorted(p for p in run_dir.iterdir() if p.is_dir() and _SPEC_DIR_RE.fullmatch(p.name))
+
+
+def _has_snapshot(spec_dir: Path) -> bool:
+    return (spec_dir / ".done" / "snapshot").is_file() and (spec_dir / "code").is_dir()
+
+
+def _json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _markers(spec_dir: Path) -> list[dict]:
+    d = spec_dir / ".done"
+    return [_json(f) for f in sorted(d.iterdir()) if f.is_file()] if d.is_dir() else []
+
+
+def _events(spec_dir: Path) -> list[dict]:
+    f = spec_dir / "events.jsonl"
+    if not f.is_file():
+        return []
+    return [json.loads(ln) for ln in f.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def _cell(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
+
+
+def _write_csv(path: Path, name: str, rows: Iterable[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cols = COLUMNS[name]
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=cols, lineterminator="\n")
+        w.writeheader()
+        for r in rows:
+            w.writerow({c: _cell(r.get(c)) for c in cols})
+
+
+# ------------------------------------------------------------------ sessions.csv
+
+def sessions_rows(runs_root: Path) -> list[dict]:
+    rows = []
+    for arm, run, rd in _runs(runs_root):
+        for sd in _specs(rd):
+            counted = {m.get("session") for m in _markers(sd)} - {None}
+            superseded: set[str] = set()
+            for ev in _events(sd):
+                if ev.get("event") == "discarded-partial-step":
+                    superseded |= set(ev.get("superseded_sessions") or [])
+            for _k, name, r in arms._session_rows(sd):
+                rows.append({
+                    "arm": arm, "run": run, "spec": sd.name, "role": r.get("role"),
+                    "cycle": r.get("cycle"), "ok": r.get("ok"),
+                    "infra_retry": bool(r.get("infra_retry")), "cost_usd": r.get("cost_usd"),
+                    "duration_s": r.get("duration_s"), "num_turns": r.get("num_turns"),
+                    "session_id": r.get("session_id"), "counted": name in counted,
+                    "superseded": name in superseded,
+                    # agent rows never carry these flags: they are verifier-only (arms.py)
+                    "verifier_retry": bool(r.get("verifier_retry")),
+                    "interrupted": bool(r.get("interrupted"))})
+    return rows
+
+
+# ------------------------------------------------------------------ verify.csv
+
+_AC_CELL_RE = re.compile(r"(?:SPEC-\d{3}-)?AC(\d+)", re.I)
+_FIELD_AC_RE = re.compile(r"\bAC(\d+)\s*:\s*(Pass|Fail|Unverified)\b", re.I)
+
+
+def _clean(cell: str) -> str:
+    return cell.replace("\\*", "").replace("*", "").replace("`", "").strip()
+
+
+def _row_cells(line: str) -> list[str]:
+    body = line.strip()
+    body = body[1:] if body.startswith("|") else body
+    body = body[:-1] if body.endswith("|") and not body.endswith("\\|") else body
+    return re.split(r"(?<!\\)\|", body)
+
+
+def parse_failed_acs(text: str) -> tuple[list[str], list[str]] | None:
+    """(failed ACs, unverified ACs) from a report.md per-criterion table: rows whose first cell
+    is a criterion id and whose `Result` column reads Fail (case-insensitive). Falls back to the
+    Appendix E field form `AC1: Pass/Fail — ...`. None if neither form is present."""
+    failed: list[str] = []
+    unverified: list[str] = []
+    found = False
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip().startswith("|"):
+            i += 1
+            continue
+        block = []
+        while i < len(lines) and lines[i].strip().startswith("|"):
+            block.append(lines[i])
+            i += 1
+        header = [_clean(c).lower() for c in _row_cells(block[0])]
+        col = next((k for k, h in enumerate(header) if "result" in h), None)
+        if col is None or col == 0:
+            continue
+        for line in block[1:]:
+            cells = _row_cells(line)
+            m = _AC_CELL_RE.fullmatch(_clean(cells[0]))
+            if not m or col >= len(cells):
+                continue
+            found = True
+            ac = f"AC{int(m.group(1))}"
+            result = _clean(cells[col]).lower()
+            if result.startswith("fail") and ac not in failed:
+                failed.append(ac)
+            elif result.startswith("unverified") and ac not in unverified:
+                unverified.append(ac)
+    if not found:
+        for line in lines:
+            if "result per criterion" not in line.lower():
+                continue
+            for num, res in _FIELD_AC_RE.findall(line):
+                found = True
+                ac = f"AC{int(num)}"
+                if res.lower() == "fail" and ac not in failed:
+                    failed.append(ac)
+                elif res.lower() == "unverified" and ac not in unverified:
+                    unverified.append(ac)
+    return (failed, unverified) if found else None
+
+
+def _ac_count(repo: Path, spec: str, clsdd_repo: Path) -> int | None:
+    try:
+        return len(_load_spec(clsdd_repo)(repo, spec).acs)
+    except Exception:  # noqa: BLE001 - recorded as a missing value with a note
+        return None
+
+
+def verify_rows(runs_root: Path, repo: Path, clsdd_repo: Path) -> list[dict]:
+    rows = []
+    for arm, run, rd in _runs(runs_root):
+        for sd in _specs(rd):
+            cyc_root = sd / "cycles"
+            if not cyc_root.is_dir():
+                continue
+            for cdir in sorted((p for p in cyc_root.iterdir() if p.is_dir() and p.name.isdigit()),
+                               key=lambda p: int(p.name)):
+                row = {"arm": arm, "run": run, "spec": sd.name, "cycle": int(cdir.name)}
+                notes: list[str] = []
+                cj_path = cdir / "cycle.json"
+                if not cj_path.is_file():
+                    row["notes"] = "cycle incomplete: no cycle.json (run interrupted or in progress)"
+                    rows.append(row)
+                    continue
+                cj = _json(cj_path)
+                row.update(mode=cj.get("mode"), verdict=cj.get("verdict"),
+                           agent_verdict=cj.get("agent_verdict"))
+                manifest = cdir / "verification" / "manifest.json"
+                if manifest.is_file():
+                    row["deliverable_hash"] = _json(manifest).get("deliverable_hash")
+                if cj.get("reason") == "app-start-failure":
+                    row["failed_acs"] = "all"
+                    row["failed_acs_count"] = _ac_count(repo, sd.name, clsdd_repo)
+                    notes.append("app-start-failure: the delivered app did not start, no "
+                                 "verifier ran, every criterion failed")
+                    if row["failed_acs_count"] is None:
+                        notes.append(f"AC count unavailable: {sd.name} not loadable from repo specs")
+                elif cj.get("verdict") is None:
+                    te = cj.get("trace_exit")
+                    notes.append(f"verify not run: trace exit {te}" if te not in (0, None)
+                                 else "no verdict recorded")
+                else:
+                    report = cdir / "verification" / "report.md"
+                    parsed = (parse_failed_acs(report.read_text(encoding="utf-8", errors="replace"))
+                              if report.is_file() else None)
+                    if not report.is_file():
+                        notes.append("report.md missing: failed ACs unknown")
+                    elif parsed is None:
+                        notes.append("report.md has no parseable per-criterion table: failed ACs "
+                                     "unknown")
+                    else:
+                        row["failed_acs"] = ";".join(parsed[0])
+                        row["failed_acs_count"] = len(parsed[0])
+                        if parsed[1]:
+                            notes.append("unverified: " + ";".join(parsed[1]))
+                    if not manifest.is_file():
+                        notes.append("manifest.json missing: deliverable hash unknown")
+                row["notes"] = "; ".join(notes)
+                rows.append(row)
+    return rows
+
+
+# ------------------------------------------------------------------ referee.csv
+
+def _raw_dir(out: Path, arm: str, run: int, stage: str) -> Path:
+    return Path(out) / "referee-raw" / arm / str(run) / stage
+
+
+def _stage_kind(stage: str) -> str:
+    return "regression" if stage in REGRESSION_STAGES else "spec"
+
+
+def referee_rows(runs_root: Path, out: Path) -> list[dict]:
+    rows = []
+    for arm, run, rd in _runs(runs_root):
+        for sd in _specs(rd):
+            stage = sd.name
+            mark = {"arm": arm, "run": run, "stage": stage, "stage_kind": _stage_kind(stage)}
+            raw = _raw_dir(out, arm, run, stage) / "rows.json"
+            if not _has_snapshot(sd):
+                rows.append({**mark, "notes": "no code snapshot for this stage (spec not "
+                                              "completed): referee not run"})
+            elif not raw.is_file():
+                rows.append({**mark, "notes": "referee results missing (run `python -m harness "
+                                              "analyze` without --skip-referee)"})
+            else:
+                got = _json(raw)
+                if not got:
+                    rows.append({**mark, "notes": "no referee tests applicable at this stage"})
+                for r in got:
+                    rows.append({"arm": arm, "run": run, **{k: r.get(k) for k in (
+                        "stage", "test_id", "spec", "ac", "outcome", "stage_kind", "notes")},
+                        "_raw": r})
+    return rows
+
+
+def run_referee_all(repo: Path, runs: Path | None = None, out: Path | None = None, *,
+                    python: Path | None = None, referee_dir: Path | None = None,
+                    tmp_root: Path = TMP_ROOT) -> None:
+    """Run the referee at every completed stage of every run into <out>/referee-raw/."""
+    repo = Path(repo)
+    runs = Path(runs) if runs else repo / "runs"
+    out = Path(out) if out else repo / "data"
+    referee_dir = Path(referee_dir) if referee_dir else repo / "referee"
+    verify_sums(referee_dir)  # refuse before any app starts
+    python = Path(python) if python else ensure_venv(repo, ARM_VENV)
+    for arm, run, rd in _runs(runs):
+        for sd in _specs(rd):
+            if not _has_snapshot(sd):
+                print(f"referee: {arm} {run} {sd.name}: no code snapshot, skipped (noted in CSV)")
+                continue
+            dest = _raw_dir(out, arm, run, sd.name)
+            if dest.exists():
+                shutil.rmtree(dest)
+            rows = run_stage(sd / "code", sd.name, dest, repo=repo, referee_dir=referee_dir,
+                             python=python, tmp_root=tmp_root)
+            counts: dict[str, int] = {}
+            for r in rows:
+                counts[r.outcome] = counts.get(r.outcome, 0) + 1
+            print(f"referee: {arm} {run} {sd.name}: {counts or 'no applicable tests'}")
+
+
+# ------------------------------------------------------------------ size.csv
+
+def count_loc(root: Path) -> int:
+    n = 0
+    for f in sorted(Path(root).rglob("*.py")):
+        if "__pycache__" in f.parts:
+            continue
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                n += 1
+    return n
+
+
+def _test_count(code: Path, python: Path, seed: Path, tmp_root: Path) -> tuple[int | None, str]:
+    if not (code / "tests").is_dir():
+        return 0, "no tests/ directory delivered"
+    tmp = Path(tmp_root) / f"size-{secrets.token_hex(4)}"
+    try:
+        tmp.mkdir(parents=True)
+        for d in ("app", "tests"):
+            if (code / d).is_dir():
+                shutil.copytree(code / d, tmp / d, ignore=_IGNORE)
+        (tmp / "seed").mkdir()
+        if seed.is_file():
+            shutil.copyfile(seed, tmp / "seed" / "org.json")
+        try:
+            r = subprocess.run([str(python), "-m", "pytest", "tests", "--collect-only", "-q",
+                                "-p", "no:cacheprovider"], cwd=str(tmp), env=_base_env(),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+        except subprocess.TimeoutExpired:
+            return None, "test collection timed out after 600s"
+        text = r.stdout.decode("utf-8", errors="replace")
+        if r.returncode == 5:
+            return 0, "pytest collected no tests"
+        m = re.search(r"^(\d+) tests? collected", text, re.M)
+        if r.returncode == 0 and m:
+            return int(m.group(1)), ""
+        last = text.strip().splitlines()[-1] if text.strip() else ""
+        return None, f"test collection failed (pytest exit {r.returncode}): {last}"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def size_rows(runs_root: Path, repo: Path, python: Path, tmp_root: Path) -> list[dict]:
+    seed = Path(repo) / "skeleton" / "seed" / "org.json"
+    rows = []
+    for arm, run, rd in _runs(runs_root):
+        for sd in _specs(rd):
+            row = {"arm": arm, "run": run, "spec": sd.name}
+            if not _has_snapshot(sd):
+                row["notes"] = "no code snapshot (spec not completed)"
+            else:
+                code = sd / "code"
+                row["app_loc"] = count_loc(code / "app") if (code / "app").is_dir() else 0
+                row["test_loc"] = count_loc(code / "tests") if (code / "tests").is_dir() else 0
+                row["test_count"], note = _test_count(code, python, seed, tmp_root)
+                missing = [f"no {d}/ directory delivered" for d in ("app",)
+                           if not (code / d).is_dir()]
+                row["notes"] = "; ".join(filter(None, [*missing, note]))
+            rows.append(row)
+    return rows
+
+
+# ------------------------------------------------------------------ mutation.csv
+
+def _install_clsdd(dest: Path, clsdd_repo: Path) -> None:
+    r = subprocess.run([workspace.git_bash(), str(Path(clsdd_repo) / "scripts" / "install-cl-sdd.sh"),
+                        str(dest)], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise MutationSetupError(f"install-cl-sdd.sh exit {r.returncode}: "
+                                 f"{(r.stdout + r.stderr).strip()[-300:]}")
+
+
+def _invoke_mutate(copy: Path, env: dict[str, str]) -> tuple[int, str]:
+    r = subprocess.run([workspace.git_bash(), "scripts/cl-sdd", "mutate", FINAL_SPEC],
+                       cwd=str(copy), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return r.returncode, r.stdout.decode("utf-8", errors="replace")
+
+
+def run_mutation(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: Path,
+                 tmp_root: Path = TMP_ROOT, log: Path | None = None) -> dict:
+    """`cl-sdd mutate SPEC-004` on an analysis copy of a final snapshot. The copy holds the
+    skeleton, the snapshot's app/ and tests/, the repo specs and contract deltas, and a fresh
+    CL-SDD install whose [mutate].test_command is `python -m pytest tests -x -q` with the arm
+    venv first on PATH: identical for both arms. Returns total/killed/timeouts (None when
+    unavailable) and notes."""
+    repo, code_dir = Path(repo), Path(code_dir)
+    base = Path(tmp_root) / f"mutate-{secrets.token_hex(4)}"
+    copy, tmp = base / "repo", base / "tmp"
+    empty = {"total": None, "killed": None, "timeouts": None}
+    try:
+        tmp.mkdir(parents=True)
+        shutil.copytree(repo / "skeleton", copy, ignore=_IGNORE)
+        shutil.rmtree(copy / "app")
+        shutil.copytree(code_dir / "app", copy / "app", ignore=_IGNORE)
+        if (code_dir / "tests").is_dir():
+            shutil.copytree(code_dir / "tests", copy / "tests", ignore=_IGNORE)
+        for spec in sorted(p.name for p in (repo / "specs").iterdir()
+                           if p.is_dir() and _SPEC_DIR_RE.fullmatch(p.name)):
+            workspace._copy_spec(copy, spec, repo)
+        try:
+            _install_clsdd(copy, clsdd_repo)
+        except MutationSetupError as e:
+            return {**empty, "notes": f"CL-SDD install failed: {e}"}
+        (copy / "cl-sdd.config.toml").write_text(workspace._clsdd_config(Path(clsdd_repo)),
+                                                 encoding="utf-8")
+        env = _base_env()
+        env["PATH"] = str(Path(python).parent) + os.pathsep + env.get("PATH", "")
+        env.update(TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp))
+        code, output = _invoke_mutate(copy, env)
+        if log is not None:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(f"exit {code}\n{output}", encoding="utf-8")
+        tail = " | ".join(output.strip().splitlines()[-3:])
+        if code != 0:
+            return {**empty, "notes": f"cl-sdd mutate exit {code}: {tail}"}
+        mj = copy / "specs" / FINAL_SPEC / "verification" / "mutation.json"
+        if not mj.is_file():
+            return {**empty, "notes": "cl-sdd mutate exit 0 but no mutation.json"}
+        data = _json(mj)
+        vals = {k: data.get(k) for k in ("total", "killed", "timeouts")}
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in vals.values()):
+            return {**empty, "notes": f"mutation.json lacks integer total/killed/timeouts: {vals}"}
+        return {**vals, "notes": ""}
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def mutation_rows(runs_root: Path, runner: Callable[[str, int, Path], dict]) -> list[dict]:
+    rows = []
+    for arm, run, rd in _runs(runs_root):
+        row = {"arm": arm, "run": run}
+        final = rd / FINAL_SPEC
+        if not _has_snapshot(final):
+            row["notes"] = f"no {FINAL_SPEC} code snapshot (run incomplete): mutation not run"
+            rows.append(row)
+            continue
+        res = runner(arm, run, final / "code")
+        row.update(total=res.get("total"), killed=res.get("killed"), timeouts=res.get("timeouts"),
+                   notes=res.get("notes") or "")
+        if isinstance(row["total"], int) and isinstance(row["killed"], int):
+            if row["total"] > 0:
+                row["catch_rate"] = round(row["killed"] / row["total"], 4)
+            else:
+                row["notes"] = "; ".join(filter(None, [row["notes"], "no mutants: rate undefined"]))
+        rows.append(row)
+    return rows
+
+
+# ------------------------------------------------------------------ adjudication and evidence
+
+def _safe(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", s)
+
+
+def ac_text(repo: Path, spec: str, ac: str) -> str | None:
+    f = Path(repo) / "specs" / spec / "Appendix-C-Acceptance-Criteria.md"
+    if not f.is_file():
+        return None
+    for line in f.read_text(encoding="utf-8").splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = _row_cells(line)
+        if len(cells) > 1 and _clean(cells[0]) == ac:
+            return cells[1].strip()
+    return None
+
+
+def referee_test_source(referee_dir: Path, test_id: str) -> str | None:
+    parts = test_id.split("::")
+    path = Path(referee_dir) / parts[0]
+    if not path.is_file() or len(parts) < 2:
+        return None
+    text = path.read_text(encoding="utf-8")
+    names = [p.split("[")[0] for p in parts[1:]]
+    body: list = ast.parse(text).body
+    node = None
+    for name in names:
+        node = next((n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                       ast.ClassDef)) and n.name == name), None)
+        if node is None:
+            return None
+        body = node.body
+    lines = text.splitlines()
+    start = min([d.lineno for d in node.decorator_list] + [node.lineno])
+    return "\n".join(lines[start - 1:node.end_lineno])
+
+
+def _evidence(row: dict, repo: Path, referee_dir: Path) -> str:
+    raw = row.get("_raw") or {}
+    src = referee_test_source(referee_dir, row["test_id"])
+    acs = [a for a in (row.get("ac") or "").split(";") if a]
+    out = [f"# Referee evidence: {row['arm']} run {row['run']}, stage {row['stage']}",
+           "", f"- Test: `{row['test_id']}`", f"- Outcome: **{row['outcome']}**",
+           f"- Spec / AC: {row.get('spec') or '(none)'} / {row.get('ac') or '(none)'}",
+           f"- Stage kind: {row.get('stage_kind')}"]
+    if row.get("notes"):
+        out.append(f"- Notes: {row['notes']}")
+    fence = "````"  # outlasts any ``` inside pytest output or the test source
+    out += ["", "## Failure output", "", "Message:", "", fence + "text",
+            raw.get("message") or "(none)", fence, "", "Details:", "", fence + "text",
+            raw.get("details") or "(none)", fence, "",
+            f"## Test source (referee/{raw.get('file') or row['test_id'].split('::')[0]})", ""]
+    out += ([fence + "python", src, fence] if src is not None
+            else ["(source not found in the referee file)"])
+    out += [""]
+    for ac in acs or [""]:
+        text = ac_text(repo, row.get("spec") or "", ac) if ac else None
+        out += [f"## Acceptance criterion {row.get('spec')} {ac or '(no ac marker)'}", "",
+                f"> {text}" if text else "(criterion text not found in the repo specs)", ""]
+    return "\n".join(out)
+
+
+def _has_classification(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    with open(path, newline="", encoding="utf-8") as f:
+        return any((r.get("classification") or "").strip() for r in csv.DictReader(f))
+
+
+# ------------------------------------------------------------------ extract
+
+def extract(repo: Path, runs: Path | None = None, out: Path | None = None, *,
+            python: Path | None = None, referee_dir: Path | None = None,
+            clsdd_repo: Path = arms.DEFAULT_CLSDD_REPO, tmp_root: Path = TMP_ROOT,
+            mutation_runner: Callable[[str, int, Path], dict] | None = None) -> None:
+    repo = Path(repo)
+    runs = Path(runs) if runs else repo / "runs"
+    out = Path(out) if out else repo / "data"
+    referee_dir = Path(referee_dir) if referee_dir else repo / "referee"
+    out.mkdir(parents=True, exist_ok=True)
+    python = Path(python) if python else ensure_venv(repo, ARM_VENV)
+    if mutation_runner is None:
+        def mutation_runner(arm: str, run: int, code_dir: Path) -> dict:
+            return run_mutation(code_dir, repo=repo, clsdd_repo=clsdd_repo, python=python,
+                                tmp_root=tmp_root, log=out / "mutation" / f"{arm}-{run}.txt")
+
+    _write_csv(out / "sessions.csv", "sessions.csv", sessions_rows(runs))
+    _write_csv(out / "verify.csv", "verify.csv", verify_rows(runs, repo, Path(clsdd_repo)))
+    ref = referee_rows(runs, out)
+    _write_csv(out / "referee.csv", "referee.csv", ref)
+    _write_csv(out / "size.csv", "size.csv", size_rows(runs, repo, python, Path(tmp_root)))
+    _write_csv(out / "mutation.csv", "mutation.csv", mutation_rows(runs, mutation_runner))
+
+    non_pass = sorted((r for r in ref if r.get("outcome") in NON_PASS),
+                      key=lambda r: (r["arm"], r["run"], r["stage"], r["test_id"]))
+    adj = out / "adjudication.csv"
+    if _has_classification(adj):
+        adj = out / "adjudication.new.csv"
+        print(f"{out / 'adjudication.csv'} has owner classifications: not overwritten; "
+              f"wrote {adj} instead (merge by hand)")
+    _write_csv(adj, "adjudication.csv", non_pass)
+    ev = out / "evidence"
+    ev.mkdir(exist_ok=True)
+    names = set()
+    for r in non_pass:
+        name = f"{r['arm']}-{r['run']}-{r['stage']}-{_safe(r['test_id'])}.md"
+        names.add(name)
+        (ev / name).write_text(_evidence(r, repo, referee_dir), encoding="utf-8")
+    for stale in ev.glob("*.md"):  # derived files: one left from an earlier analysis misleads
+        if stale.name not in names:
+            stale.unlink()
+
+
+__all__ = ["extract", "run_referee_all", "run_mutation", "parse_failed_acs", "ac_text",
+           "count_loc", "RefereeError"]

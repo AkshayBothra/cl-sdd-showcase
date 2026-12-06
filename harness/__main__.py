@@ -1,4 +1,5 @@
-"""python -m harness run --arm baseline|clsdd --run N | run-all --n N  (resumable: rerun to resume)."""
+"""python -m harness run --arm baseline|clsdd --run N | run-all --n N  (resumable: rerun to resume)
+| analyze [--runs runs] [--out data] [--skip-referee]  (referee stages, then data/*.csv)."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import arms
+from . import analyze, arms
 from .workspace import DEFAULT_RUNS_ROOT, LeakError
 
 
@@ -37,7 +38,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--run", type=int, required=True)
     a = sub.add_parser("run-all", parents=[common], help="B1, C1, B2, C2, ... (resumable)")
     a.add_argument("--n", type=int, default=3)
+    z = sub.add_parser("analyze", help="run the referee at every stage, then write data/*.csv")
+    z.add_argument("--runs", default=str(arms.REPO / "runs"), help="snapshots (default %(default)s)")
+    z.add_argument("--out", default=str(arms.REPO / "data"), help="output dir (default %(default)s)")
+    z.add_argument("--skip-referee", action="store_true",
+                   help="do not run the referee; referee.csv uses results already in <out>")
+    z.add_argument("--clsdd-repo", default=str(arms.DEFAULT_CLSDD_REPO),
+                   help="CL-SDD source repo for mutation (default %(default)s)")
     args = p.parse_args(argv)
+    if args.cmd == "analyze":
+        return _analyze(args)
 
     settings = arms.Settings(clsdd_repo=Path(args.clsdd_repo))
     runs_root = Path(args.runs_root)
@@ -56,6 +66,17 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(f"LEAK: {e}\nrun aborted before the agent call; not retried")
     except arms.HarnessError as e:
         sys.exit(f"harness error: {e}")
+    return 0
+
+
+def _analyze(args) -> int:
+    runs, out = Path(args.runs), Path(args.out)
+    try:
+        if not args.skip_referee:
+            analyze.run_referee_all(arms.REPO, runs=runs, out=out)
+        analyze.extract(arms.REPO, runs=runs, out=out, clsdd_repo=Path(args.clsdd_repo))
+    except analyze.RefereeError as e:
+        sys.exit(f"referee refused: {e}")
     return 0
 
 
