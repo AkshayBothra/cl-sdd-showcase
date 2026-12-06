@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .env import venv_path_prefix
+from .env import ARM_VENV, venv_path_prefix
 
 REPO = Path(__file__).resolve().parent.parent
 PROMPTS = Path(__file__).resolve().parent / "prompts"
@@ -93,13 +93,14 @@ def _fresh_config_dir(config_root: Path, run_id: str) -> Path:
     return cfg
 
 
-def build_env(repo: Path, token: str, cfg: Path) -> dict[str, str]:
+def build_env(repo: Path, token: str, cfg: Path, venv: Path = ARM_VENV) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items()
            if k.upper() != "CLSDD_CLAUDE_TOKEN"
+           and k.upper() not in ("PWD", "OLDPWD")  # stale shell cwd would reveal the repo path
            and not k.upper().startswith(("CLAUDE", "ANTHROPIC"))}
     env["CLAUDE_CONFIG_DIR"] = str(cfg)
     env["CLAUDE_CODE_OAUTH_TOKEN"] = token
-    env["PATH"] = venv_path_prefix(repo) + os.pathsep + env.get("PATH", "")
+    env["PATH"] = venv_path_prefix(repo, venv) + os.pathsep + env.get("PATH", "")
     return env
 
 
@@ -108,13 +109,14 @@ def _num(v) -> float | None:
 
 
 def run(prompt: str, cwd: Path, model: str, budget: float, timeout_s: int, log_dir: Path,
-        repo: Path = REPO, config_root: Path = CONFIG_ROOT) -> SessionResult:
+        repo: Path = REPO, config_root: Path = CONFIG_ROOT,
+        venv: Path = ARM_VENV) -> SessionResult:
     token = os.environ.get("CLSDD_CLAUDE_TOKEN")
     if not token:
         sys.exit("CLSDD_CLAUDE_TOKEN is not set: export a Claude OAuth token for the runs "
                  "(it is passed to the child as CLAUDE_CODE_OAUTH_TOKEN and never written to disk)")
     cfg = _fresh_config_dir(config_root, Path(cwd).name)
-    env = build_env(repo, token, cfg)
+    env = build_env(repo, token, cfg, venv)
     argv = resolve_claude_cmd() + [a.replace("{model}", model).replace("{budget}", str(budget))
                                    for a in ARGV_TAIL]
 

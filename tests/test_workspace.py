@@ -299,3 +299,14 @@ def test_guard_baseline_forbidden_files(runs):
         else:
             p.unlink()
     guard(ws)
+
+
+def test_guard_flags_repo_path_in_child_env(runs):
+    ws = ws_baseline(runs)
+    guard(ws, env={"PATH": r"C:\work-env\Scripts;C:\Windows"})
+    for bad in (str(workspace.REPO / ".venv" / "Scripts"), workspace.REPO.as_posix(),
+                "/c/Workspaces/cl-sdd-showcase/x"):
+        with pytest.raises(LeakError, match="child env var PATH"):
+            guard(ws, env={"PATH": bad})
+    with pytest.raises(LeakError, match="child env var FOO"):
+        guard(ws, env={"FOO": str(workspace.REPO)})

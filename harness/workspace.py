@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from .claude_run import CONFIG_ROOT
+from .claude_run import CONFIG_ROOT, build_env
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_RUNS_ROOT = Path(r"C:\work")
@@ -195,7 +195,7 @@ def _same(a: Path, b: Path) -> bool:
 
 def guard(ws: Path, prompt: str, repo: Path = REPO, stop_at: Path | None = None,
           arm: str | None = None, clsdd_repo: Path | None = None,
-          harness_dir: Path | None = None) -> None:
+          harness_dir: Path | None = None, env: dict[str, str] | None = None) -> None:
     """Raise LeakError if the workspace/prompt would leak the referee or ambient CLAUDE config.
 
     stop_at limits the ancestor search to directories strictly below it (tests only).
@@ -223,6 +223,12 @@ def guard(ws: Path, prompt: str, repo: Path = REPO, stop_at: Path | None = None,
     for h in hashes:
         if h in low_prompt:
             raise LeakError("prompt contains a referee hash")
+    # the child env (default: what claude_run would hand the session) must not reveal the repo path
+    child_env = env if env is not None else build_env(repo, "x", Path("x"))
+    for k, v in child_env.items():
+        for label, n in _repo_path_forms(repo).items():
+            if n in v.lower() or n in k.lower():
+                raise LeakError(f"child env var {k} contains {label}")
     for f in ws.rglob("*"):
         rel = f.relative_to(ws)
         if ".git" in rel.parts:

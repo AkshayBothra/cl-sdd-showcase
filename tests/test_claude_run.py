@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -28,7 +29,8 @@ def _run(tmp_path, mode="ok", **kw):
     cwd = tmp_path / "ws"
     cwd.mkdir(exist_ok=True)
     return claude_run.run("hello prompt", cwd, "claude-sonnet-5-5", 5.0, kw.pop("timeout_s", 60),
-                          tmp_path / "logs", config_root=tmp_path / "cfg", **kw)
+                          tmp_path / "logs", config_root=tmp_path / "cfg",
+                          venv=tmp_path / "armvenv", **kw)
 
 
 def test_ok_session_recorded(tmp_path):
@@ -53,7 +55,8 @@ def test_child_env_is_isolated(tmp_path):
     assert Path(d["config_dir"]) == tmp_path / "cfg" / "ws"
     assert str(claude_run.REPO).lower() not in d["config_dir"].lower()
     assert not d["anthropic_keys"]
-    assert d["path0"].endswith(("Scripts", "bin"))
+    assert d["path0"].endswith(("Scripts", "bin")) and "armvenv" in d["path0"]
+    assert str(claude_run.REPO).lower() not in d["path"].lower()
     argv = d["argv"]
     assert "--bare" not in argv
     i = argv.index("--mcp-config")
@@ -136,3 +139,26 @@ def test_prompts_render_and_baseline_is_clean():
     assert "SPEC-002" in b and "<ID>" not in b
     for bad in ("CL-SDD", "cl-sdd", "CLAUDE.md", "verifier", "trace", "AC tag"):
         assert bad.lower() not in b.lower(), bad
+
+
+def test_arm_venv_constant_outside_repo():
+    from harness.env import ARM_VENV
+    assert ARM_VENV == Path(r"C:\work-env")
+    assert claude_run.REPO not in ARM_VENV.parents
+    assert claude_run.build_env.__defaults__[0] == ARM_VENV
+
+
+def test_env_helpers_target(tmp_path):
+    from harness import env as henv
+    t = tmp_path / "v"
+    pre = henv.venv_path_prefix(claude_run.REPO, t)
+    assert Path(pre).parent == t.resolve()
+    assert henv.venv_path_prefix(claude_run.REPO).startswith(str(claude_run.REPO.resolve()))
+
+
+def test_child_env_has_no_repo_path_even_with_pwd(monkeypatch):
+    monkeypatch.setenv("PWD", claude_run.REPO.as_posix())
+    monkeypatch.setenv("OLDPWD", str(claude_run.REPO))
+    e = claude_run.build_env(claude_run.REPO, "t", Path("C:/cfg/x"), Path("C:/armvenv"))
+    for v in e.values():
+        assert str(claude_run.REPO).lower() not in v.lower()

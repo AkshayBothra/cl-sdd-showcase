@@ -47,6 +47,7 @@ base["diag"] = {
     "has_api_key": any(k.upper() == "ANTHROPIC_API_KEY" for k in os.environ),
     "has_clsdd_token": "CLSDD_CLAUDE_TOKEN" in os.environ,
     "oauth_token_present": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
+    "path": os.environ.get("PATH", ""),
     "path0": os.environ.get("PATH", "").split(os.pathsep)[0],
 }
 print(json.dumps(base))

@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 _MARKER = ".requirements.sha256"
+# Venv used by arm sessions; lives outside the repo so PATH never reveals the repo path.
+ARM_VENV = Path(r"C:\work-env")
 
 
 def _venv_python(venv: Path) -> Path:
@@ -18,10 +20,10 @@ def _req_hash(repo: Path) -> str:
     return hashlib.sha256((repo / "skeleton" / "requirements.txt").read_bytes()).hexdigest()
 
 
-def ensure_venv(repo: Path) -> Path:
-    """Create repo/.venv from skeleton/requirements.txt if absent or stale; return its python."""
+def ensure_venv(repo: Path, target: Path | None = None) -> Path:
+    """Create the venv (default repo/.venv) from skeleton/requirements.txt if absent or stale; return its python."""
     repo = Path(repo).resolve()
-    venv = repo / ".venv"
+    venv = Path(target).resolve() if target else repo / ".venv"
     py = _venv_python(venv)
     marker = venv / _MARKER
     want = _req_hash(repo)
@@ -34,6 +36,7 @@ def ensure_venv(repo: Path) -> Path:
     return py
 
 
-def venv_path_prefix(repo: Path) -> str:
+def venv_path_prefix(repo: Path, target: Path | None = None) -> str:
     """Directory to prepend to PATH so `python` resolves to the venv."""
-    return str(_venv_python(Path(repo).resolve() / ".venv").parent)
+    venv = Path(target).resolve() if target else Path(repo).resolve() / ".venv"
+    return str(_venv_python(venv).parent)
