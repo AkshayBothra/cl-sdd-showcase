@@ -123,10 +123,17 @@ def _write_csv(path: Path, name: str, rows: Iterable[dict]) -> None:
 
 # ------------------------------------------------------------------ sessions.csv
 
+_MODEL_USAGE_KEYS = {"input_tokens": "inputTokens",
+                     "cache_creation_input_tokens": "cacheCreationInputTokens",
+                     "cache_read_input_tokens": "cacheReadInputTokens",
+                     "output_tokens": "outputTokens"}
+
+
 def _usage(spec_dir: Path, record: dict) -> dict:
-    """The four token counts from the session's raw JSON `usage` (logs/session-NNN-raw.json, named
-    by the record's raw_log). Absent (no raw_log, not JSON as after a timeout, no usage, or a
-    non-integer count): None, an empty cell, never 0."""
+    """The four token counts of the whole session: the raw JSON's `modelUsage` summed over all
+    models (logs/session-NNN-raw.json, named by the record's raw_log). The raw `usage` block is
+    NOT used: it covers only the final turn of a multi-turn session. Absent (no raw_log, not JSON
+    as after a timeout, no modelUsage, or a non-integer count): None, an empty cell, never 0."""
     out = dict.fromkeys(TOKEN_COLUMNS)
     rel = record.get("raw_log")
     if not rel:
@@ -135,11 +142,13 @@ def _usage(spec_dir: Path, record: dict) -> dict:
         raw = _json(spec_dir / rel)
     except (OSError, ValueError):
         return out
-    usage = raw.get("usage") if isinstance(raw, dict) else None
-    if isinstance(usage, dict):
-        for c in TOKEN_COLUMNS:
-            v = usage.get(c)
-            out[c] = v if isinstance(v, int) and not isinstance(v, bool) else None
+    mu = raw.get("modelUsage") if isinstance(raw, dict) else None
+    if not isinstance(mu, dict) or not mu or not all(isinstance(v, dict) for v in mu.values()):
+        return out
+    for c, k in _MODEL_USAGE_KEYS.items():
+        vals = [v.get(k) for v in mu.values()]
+        if all(isinstance(v, int) and not isinstance(v, bool) for v in vals):
+            out[c] = sum(vals)
     return out
 
 
@@ -185,7 +194,7 @@ def _session_transcript_tokens(spec_dir: Path, record: dict) -> dict | None:
 
 
 def tokens_validation(runs_root: Path) -> tuple[int, list[str]]:
-    """(sessions with both raw and transcript tokens, descriptions of those that disagree)."""
+    """(sessions with both raw (modelUsage) and transcript tokens, descriptions of those that disagree)."""
     compared, bad = 0, []
     for arm, run, rd in _runs(runs_root):
         for sd in _specs(rd):
@@ -209,7 +218,9 @@ def tokens_check(runs_root: Path) -> int:
           f"{len(bad)} mismatch(es)")
     for b in bad:
         print("  MISMATCH " + b)
-    return 1 if bad else 0
+    if compared < 1:
+        print("  nothing compared: the transcript source stays disabled")
+    return 1 if bad or compared < 1 else 0
 
 
 def sessions_rows(runs_root: Path) -> list[dict]:
@@ -249,9 +260,9 @@ def sessions_rows(runs_root: Path) -> list[dict]:
                 rows.append(row)
     if pending:
         compared, bad = tokens_validation(runs_root)
-        if bad:
-            print(f"WARNING: {len(bad)} session(s) disagree between raw and transcript tokens "
-                  f"(of {compared} compared): transcript tokens NOT used; "
+        if bad or compared < 1:
+            print(f"WARNING: {len(bad)} mismatch(es) among {compared} compared session(s) "
+                  "(need >= 1 compared and 0 mismatches): transcript tokens NOT used; "
                   "see `python -m harness tokens-check`", file=sys.stderr)
         else:
             for row, sd, r in pending:

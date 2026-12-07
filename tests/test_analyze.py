@@ -559,7 +559,9 @@ def test_sessions_tokens_from_raw_usage(tmp_path):
     sd = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
     usage = {"input_tokens": 24, "cache_creation_input_tokens": 300,
              "cache_read_input_tokens": 4000, "output_tokens": 150, "service_tier": "standard"}
-    wjson(sd / "logs" / "session-001-raw.json", {"total_cost_usd": 0.5, "usage": usage})
+    wjson(sd / "logs" / "session-001-raw.json", {"total_cost_usd": 0.5, "usage": {k: 1 for k in usage},
+          "modelUsage": {"m": {"inputTokens": 24, "cacheCreationInputTokens": 300,
+                               "cacheReadInputTokens": 4000, "outputTokens": 150}}})
     wtext(sd / "logs" / "session-002-raw.json", "not json: the session timed out")
     wjson(sd / "sessions" / "1-builder.json",
           session("builder", 1, "a", raw_log="logs/session-001-raw.json"))

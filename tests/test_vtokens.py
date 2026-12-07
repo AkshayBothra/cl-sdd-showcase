@@ -14,6 +14,21 @@ def usage(i, c, r, o):
             "output_tokens": o}
 
 
+def rawlog(u, split=True):
+    """A raw result log: modelUsage is the whole session (split over two models), `usage` only
+    the final turn (smaller)."""
+    a = {k: v // 2 for k, v in u.items()}
+    mu = {"m1": {"inputTokens": a["input_tokens"], "cacheCreationInputTokens":
+                 a["cache_creation_input_tokens"], "cacheReadInputTokens":
+                 a["cache_read_input_tokens"], "outputTokens": a["output_tokens"]},
+          "m2": {"inputTokens": u["input_tokens"] - a["input_tokens"],
+                 "cacheCreationInputTokens": u["cache_creation_input_tokens"] -
+                 a["cache_creation_input_tokens"], "cacheReadInputTokens":
+                 u["cache_read_input_tokens"] - a["cache_read_input_tokens"],
+                 "outputTokens": u["output_tokens"] - a["output_tokens"]}}
+    return {"usage": usage(0, 0, 0, 0), "modelUsage": mu}
+
+
 def line(mid, u):
     return json.dumps({"type": "assistant", "message": {"id": mid, "usage": u}})
 
@@ -41,7 +56,7 @@ def test_duplicate_message_ids_counted_once(tmp_path):
 
 def test_raw_wins_over_transcript(tmp_path):
     sd = sd_of(tmp_path)
-    wjson(sd / "logs" / "r.json", {"usage": usage(1, 2, 3, 4)})
+    wjson(sd / "logs" / "r.json", rawlog(usage(1, 2, 3, 4)))
     transcript(sd, "t/a", [line("m", usage(1, 2, 3, 4))])
     wjson(sd / "sessions" / "1-builder.json",
           session("builder", 1, "a", raw_log="logs/r.json", transcripts="t/a"))
@@ -67,7 +82,7 @@ def test_timed_out_or_interrupted_session_stays_empty(tmp_path):
 
 def test_mismatch_disables_transcript_source(tmp_path, capsys):
     sd = sd_of(tmp_path)
-    wjson(sd / "logs" / "r.json", {"usage": usage(1, 2, 3, 4)})
+    wjson(sd / "logs" / "r.json", rawlog(usage(1, 2, 3, 4)))
     transcript(sd, "t/a", [line("m", usage(1, 2, 3, 5))])  # disagrees with raw
     wjson(sd / "sessions" / "1-builder.json",
           session("builder", 1, "a", raw_log="logs/r.json", transcripts="t/a"))
@@ -83,7 +98,7 @@ def test_mismatch_disables_transcript_source(tmp_path, capsys):
 
 def test_tokens_check_clean(tmp_path, capsys):
     sd = sd_of(tmp_path)
-    wjson(sd / "logs" / "r.json", {"usage": usage(1, 2, 3, 4)})
+    wjson(sd / "logs" / "r.json", rawlog(usage(1, 2, 3, 4)))
     transcript(sd, "t/a", [line("m", usage(1, 2, 3, 4)), line("m", usage(1, 2, 3, 4))])
     wjson(sd / "sessions" / "1-builder.json",
           session("builder", 1, "a", raw_log="logs/r.json", transcripts="t/a"))
@@ -103,3 +118,24 @@ def test_report_mentions_transcript_count(tmp_path):
     cost = _section(report.render(repo), "What adopting costs")
     assert "4 sessions from the archived transcript" in cost
     assert "8 sessions from the agent's raw result log" in cost
+
+
+def test_raw_uses_model_usage_not_final_turn_usage(tmp_path):
+    sd = sd_of(tmp_path)
+    wjson(sd / "logs" / "r.json", rawlog(usage(10, 20, 30, 41)))
+    wjson(sd / "logs" / "u.json", {"usage": usage(1, 2, 3, 4)})  # no modelUsage: stays empty
+    wjson(sd / "sessions" / "1-builder.json", session("builder", 1, "a", raw_log="logs/r.json"))
+    wjson(sd / "sessions" / "2-builder.json", session("builder", 2, "b", raw_log="logs/u.json"))
+    rows = {r["session_id"]: r for r in analyze.sessions_rows(tmp_path / "runs")}
+    assert [rows["a"][c] for c in COLS] == [10, 20, 30, 41] and rows["a"]["tokens_source"] == "raw"
+    assert [rows["b"][c] for c in COLS] == [None] * 4 and rows["b"]["tokens_source"] == ""
+
+
+def test_zero_compared_disables_transcript_source(tmp_path, capsys):
+    sd = sd_of(tmp_path)
+    transcript(sd, "t/b", [line("m", usage(7, 8, 9, 10))])
+    wjson(sd / "sessions" / "1-verifier.json", session("verifier", 1, "b", transcripts="t/b"))
+    rows = analyze.sessions_rows(tmp_path / "runs")
+    assert rows[0]["tokens_source"] == "" and rows[0]["input_tokens"] is None
+    assert "NOT used" in capsys.readouterr().err
+    assert analyze.tokens_check(tmp_path / "runs") == 1
