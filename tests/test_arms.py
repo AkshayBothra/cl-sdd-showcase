@@ -21,7 +21,7 @@ FAKE = [sys.executable, str(HERE / "fake_claude.py")]
 def showcase(tmp_path_factory):
     """A copy of the repo's skeleton/ and specs/ (snapshots and runs map go elsewhere per test)."""
     r = tmp_path_factory.mktemp("sc") / "showcase"
-    for d in ("skeleton", "specs"):
+    for d in ("skeleton", "specs", "docs/gates"):
         shutil.copytree(REAL / d, r / d, ignore=shutil.ignore_patterns("__pycache__"))
     return r
 
@@ -38,12 +38,12 @@ def fast_create(monkeypatch, ws_templates):
     real = workspace.create
 
     def create(arm, run, runs_root, specs, clsdd_repo, repo=workspace.REPO, harness_dir=None,
-               specs_dir=None):
-        key = (arm, tuple(specs), str(clsdd_repo), str(repo), str(specs_dir))
+               specs_dir=None, gate_file=None):
+        key = (arm, tuple(specs), str(clsdd_repo), str(repo), str(specs_dir), str(gate_file))
         if key not in ws_templates:
             hd = ws_templates["root"] / f"map-{len(ws_templates)}"
             tpl = real(arm, run, ws_templates["root"] / f"tpl-{len(ws_templates)}", specs, clsdd_repo,
-                       repo=repo, harness_dir=hd, specs_dir=specs_dir)
+                       repo=repo, harness_dir=hd, specs_dir=specs_dir, gate_file=gate_file)
             ws_templates[key] = (tpl, workspace._load_map(hd)[workspace._ws_id(tpl)])
         tpl, entry = ws_templates[key]
         ws = Path(runs_root) / f"{workspace.WS_PREFIX}{os.urandom(4).hex()}"
@@ -426,7 +426,7 @@ def test_cli_refuses_dirty_clsdd_repo(tmp_path, monkeypatch):
 def test_run_all_interleaves(n, order, monkeypatch, tmp_path):
     from harness import __main__ as cli
     seen = []
-    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo: None)
+    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo, real_run=True: None)
     monkeypatch.setattr(arms, "run_baseline", lambda run, root, repo, s: seen.append((f"B{run}", root, s)))
     monkeypatch.setattr(arms, "run_clsdd", lambda run, root, repo, s: seen.append((f"C{run}", root, s)))
     cli.main(["run-all", "--n", str(n), "--runs-root", str(tmp_path / "w"),
@@ -438,7 +438,7 @@ def test_run_all_interleaves(n, order, monkeypatch, tmp_path):
 def test_cli_run_defaults(monkeypatch):
     from harness import __main__ as cli
     seen = []
-    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo: None)
+    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo, real_run=True: None)
     monkeypatch.setattr(arms, "run_clsdd", lambda run, root, repo, s: seen.append((run, root, repo, s)))
     cli.main(["run", "--arm", "clsdd", "--run", "2"])
     run, root, repo, s = seen[0]
@@ -453,7 +453,7 @@ def test_cli_run_defaults(monkeypatch):
 def test_cli_run_dry_options(monkeypatch, tmp_path):
     from harness import __main__ as cli
     seen = []
-    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo: None)
+    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo, real_run=True: None)
     monkeypatch.setattr(arms, "run_baseline", lambda run, root, repo, s: seen.append(s))
     cli.main(["run", "--arm", "baseline", "--run", "1", "--specs", "SPEC-000",
               "--specs-dir", str(tmp_path / "specs"), "--records-dir", str(tmp_path / "rec"),
@@ -478,7 +478,9 @@ def test_specs_dir_used_for_workspace_map_and_tier(tmp_path, tmp_path_factory, m
     real = arms.verify_flags
     monkeypatch.setattr(arms, "verify_flags", lambda root, spec, cl: seen.append(Path(root)) or real(root, spec, cl))
     script(tmp_path, monkeypatch, builder=[{"files": "toy"}], verifier=[{"verdict": "Pass"}])
-    s = settings(tmp_path, tmp_path_factory, specs=("SPEC-000",), specs_dir=src)
+    gate = tmp_path / "gate.md"
+    gate.write_text("| SPEC-000 | 1.0 | Approved for test | t | 2026-12-06 |\n", encoding="utf-8")
+    s = settings(tmp_path, tmp_path_factory, specs=("SPEC-000",), specs_dir=src, gate_file=gate)
     arms.run_clsdd(1, tmp_path / "work", showcase, s)
     assert seen == [src.parent]
     rd = tmp_path / "runs" / "clsdd" / "1"
@@ -488,6 +490,7 @@ def test_specs_dir_used_for_workspace_map_and_tier(tmp_path, tmp_path_factory, m
     assert run["specs"] == ["SPEC-000"] and run["specs_dir"] == str(src)
     assert run["map_entry"]["specs_sha256"] == {"SPEC-000": workspace._tree_hash(src / "SPEC-000")}
     assert (rd / "SPEC-000" / "code" / "spec.diff").is_file()
+    assert run["map_entry"]["gate1"]["SPEC-000"]["decision"] == "Approved for test"
     assert not (tmp_path / "work").exists() or not any((tmp_path / "work").iterdir())
 
 
@@ -650,3 +653,56 @@ def test_cl_sdd_output_crlf_normalised(monkeypatch, tmp_path):
     monkeypatch.setattr(arms.subprocess, "run", lambda *a, **k: R())
     code, out = arms._cl_sdd(tmp_path, ["trace", "SPEC-000"], {})
     assert code == 1 and out == "FAIL: no test tagged SPEC-000-AC1\n# Traceability\n"
+
+
+# ---------------------------------------------------------------- harness commit / dirty (ruling 2)
+
+def _git_repo(path):
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    (path / "a.txt").write_text("a")
+    subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@t", "commit",
+                    "-q", "-m", "init"], check=True)
+    return path
+
+
+def test_harness_state_ignores_run_outputs(tmp_path):
+    repo = _git_repo(tmp_path / "h")
+    commit, dirty = arms.harness_state(repo)
+    assert len(commit) == 40 and dirty is False
+    (repo / "runs").mkdir()
+    (repo / "runs" / "x.json").write_text("{}")
+    (repo / ".harness").mkdir()
+    (repo / ".harness" / "runs-map.json").write_text("{}")
+    assert arms.harness_state(repo)[1] is False
+    (repo / "a.txt").write_text("changed")
+    assert arms.harness_state(repo)[1] is True
+    assert arms.harness_state(tmp_path / "nogit") == (None, None)
+
+
+def test_cli_real_run_refuses_dirty_harness(monkeypatch):
+    from harness import __main__ as cli
+    monkeypatch.setattr(arms, "harness_state", lambda repo: ("c" * 40, True))
+    monkeypatch.setattr(arms, "run_baseline", lambda *a, **k: pytest.fail("must not start"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", "--arm", "baseline", "--run", "1"])
+    assert "dirty" in str(e.value) and "harness" in str(e.value)
+
+
+def test_cli_dry_run_may_be_dirty(monkeypatch, tmp_path):
+    from harness import __main__ as cli
+    monkeypatch.setattr(arms, "harness_state", lambda repo: ("c" * 40, True))
+    seen = []
+    monkeypatch.setattr(arms, "run_baseline", lambda run, root, repo, s: seen.append(s))
+    cli.main(["run", "--arm", "baseline", "--run", "1", "--specs", "SPEC-000",
+              "--specs-dir", str(tmp_path / "specs"), "--records-dir", str(tmp_path / "rec")])
+    assert seen
+
+
+def test_run_json_records_harness_state(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    monkeypatch.setattr(arms, "harness_state", lambda repo: ("d" * 40, True))
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy"}])
+    arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    run = json.loads((tmp_path / "runs" / "baseline" / "1" / "run.json").read_text())
+    assert run["harness_commit"] == "d" * 40 and run["harness_dirty"] is True
+    assert run["map_entry"]["harness_dirty"] is True

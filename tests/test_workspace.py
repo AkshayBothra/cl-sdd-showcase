@@ -326,3 +326,64 @@ def test_specs_dir_source(runs, tmp_path):
         workspace.add_spec(ws, "SPEC-001", specs_dir=src.parent)  # not in that source
     workspace.add_spec(ws, "SPEC-001")  # default source still the repo specs
     assert (ws / "specs" / "SPEC-001").is_dir()
+
+
+# ---------------------------------------------------------------- Gate 1 record (controller ruling)
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def _gate_row(spec):
+    for ln in (REPO / "docs" / "gates" / "gate-1.md").read_text(encoding="utf-8").splitlines():
+        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+        if ln.startswith("|") and cells[0] == spec:
+            return cells
+
+
+def test_clsdd_ws_has_gate1_record_from_gate_file(runs):
+    ws = workspace.create("clsdd", 1, runs, ["SPEC-001"], CLSDD)
+    rec = (ws / "specs" / "SPEC-001" / workspace.GATE_H_NAME).read_text(encoding="utf-8")
+    _, version, decision, signer, date = _gate_row("SPEC-001")[:5]
+    sha = version.split("`")[1]
+    g1 = next(ln for ln in rec.splitlines() if "`Gate 1" in ln)
+    for v in (decision, signer, date, sha, "SPEC-001"):
+        assert v in g1, v
+    assert "Pending" not in g1 and "`Gate 2 — Build` | `Pending`" in rec
+    assert "{{" not in rec
+    # the frozen spec files are untouched
+    for f in (REPO / "specs" / "SPEC-001").iterdir():
+        assert (ws / "specs" / "SPEC-001" / f.name).read_bytes() == f.read_bytes()
+    assert map_entry(ws)["gate1"]["SPEC-001"]["decision"] == decision
+    guard(ws)
+    workspace.add_spec(ws, "SPEC-002")  # arm, CL-SDD repo and gate file from the runs map
+    assert (ws / "specs" / "SPEC-002" / workspace.GATE_H_NAME).is_file()
+    assert "SPEC-002" in map_entry(ws)["gate1"]
+    guard(ws)
+
+
+def test_baseline_ws_has_no_gate1_record(runs):
+    ws = ws_baseline(runs)
+    workspace.add_spec(ws, "SPEC-002")
+    assert not list(ws.rglob(workspace.GATE_H_NAME))
+
+
+@pytest.mark.parametrize("table", [
+    "| Spec | Version / sha | Decision | Signer | Date |\n| SPEC-002 | 1.0 | Approved | o | d |\n",
+    "| SPEC-001 | 1.0 | Rejected | o | d |\n",
+    None])
+def test_clsdd_refuses_without_gate1_approval(runs, tmp_path, table):
+    gate = tmp_path / "gate.md"
+    if table is not None:
+        gate.write_text(table, encoding="utf-8")
+    with pytest.raises(workspace.WorkspaceError, match="Gate 1"):
+        workspace.create("clsdd", 1, runs, ["SPEC-001"], CLSDD, gate_file=gate)
+    assert not runs.exists() or not any(runs.iterdir())  # refused before any workspace exists
+
+
+def test_add_spec_refuses_without_gate1_approval(runs, tmp_path):
+    gate = tmp_path / "gate.md"
+    gate.write_text("| SPEC-001 | 1.0 | Approved | o | 2026-12-06 |\n", encoding="utf-8")
+    ws = workspace.create("clsdd", 1, runs, ["SPEC-001"], CLSDD, gate_file=gate)
+    with pytest.raises(workspace.WorkspaceError, match="no Gate 1 approval"):
+        workspace.add_spec(ws, "SPEC-002")
+    assert not (ws / "specs" / "SPEC-002").exists()

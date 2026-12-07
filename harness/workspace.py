@@ -118,15 +118,71 @@ def _clsdd_config(clsdd_repo: Path) -> str:
     return text
 
 
+GATE_H_NAME = "Appendix-H-Traceability-and-Signoff.md"  # as `cl-sdd new-spec` names it
+_GATE1_ROW_RE = re.compile(r"^\|\s*`[^`]*`\s*\|\s*`Gate 1[^`]*`\s*\|.*\|\s*$", re.M)
+
+
+def _gate_file(repo: Path, gate_file: Path | None) -> Path:
+    return Path(gate_file) if gate_file else Path(repo) / "docs" / "gates" / "gate-1.md"
+
+
+def gate1_approval(gate_file: Path, spec_id: str) -> dict[str, str]:
+    """The approval row for spec_id in the owner's Gate 1 table (docs/gates/gate-1.md layout:
+    | Spec | Version / sha | Decision | Signer | Date |). Raise WorkspaceError unless the row's
+    Decision starts with "Approved"."""
+    f = Path(gate_file)
+    if not f.is_file():
+        raise WorkspaceError(f"Gate 1 record {f} not found: no approval for {spec_id}")
+    for line in f.read_text(encoding="utf-8").splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 5 and cells[0].strip("`") == spec_id:
+            row = dict(zip(("spec", "version", "decision", "signer", "date"),
+                           (c.strip() for c in cells[:5])))
+            if not row["decision"].startswith("Approved"):
+                raise WorkspaceError(f"{spec_id}: Gate 1 decision in {f} is {row['decision']!r}, "
+                                     "not Approved; refusing to build it")
+            return row
+    raise WorkspaceError(f"{spec_id}: no Gate 1 approval row in {f}; refusing to build it")
+
+
+def _gate1_record(clsdd_repo: Path, spec_id: str, row: dict[str, str]) -> str:
+    """CL-SDD Appendix H from its template, with the Gate 1 row of H.2 filled from the owner's
+    approval (the other gates stay Pending)."""
+    tpl = (Path(clsdd_repo) / "docs" / "templates" / GATE_H_NAME).read_text(encoding="utf-8")
+    text = tpl.replace("{{SPEC_ID}}", spec_id).replace("{{DATE}}", row["date"])
+    version = row["version"].replace("`", "").strip()
+    signed = (f"| `{spec_id}` | `Gate 1 — Spec` | `{row['decision']}` | `{row['signer']}` | "
+              f"`{row['date']}` | `Spec {version}; App. C` | `N/A (recorded by the product owner)` |")
+    text, n = _GATE1_ROW_RE.subn(lambda _m: signed, text, count=1)
+    if n != 1:
+        raise WorkspaceError("CL-SDD Appendix H template: Gate 1 row not found")
+    return text
+
+
+def _write_gate1(ws: Path, spec_id: str, clsdd_repo: Path, row: dict[str, str]) -> None:
+    dst = ws / "specs" / spec_id / GATE_H_NAME
+    if dst.exists():
+        raise WorkspaceError(f"{spec_id}: spec source already has {GATE_H_NAME}")
+    with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(_gate1_record(clsdd_repo, spec_id, row))
+
+
 def create(arm: Literal["baseline", "clsdd"], run: int, runs_root: Path, specs: list[str],
            clsdd_repo: Path, repo: Path = REPO,
-           harness_dir: Path | None = None, specs_dir: Path | None = None) -> Path:
-    """specs_dir: where spec folders are copied from (default <repo>/specs)."""
+           harness_dir: Path | None = None, specs_dir: Path | None = None,
+           gate_file: Path | None = None) -> Path:
+    """specs_dir: where spec folders are copied from (default <repo>/specs).
+    gate_file: the owner's Gate 1 table (default <repo>/docs/gates/gate-1.md); clsdd only: each
+    spec gets the CL-SDD Gate 1 sign-off record (Appendix H) from its Approved row."""
     if arm not in ("baseline", "clsdd"):
         raise WorkspaceError(f"unknown arm {arm!r}")
     runs_root, clsdd_repo = Path(runs_root), Path(clsdd_repo)
     commit = None
+    gates = {}
     if arm == "clsdd":
+        gates = {s: gate1_approval(_gate_file(repo, gate_file), s) for s in specs}
         if _git(clsdd_repo, "status", "--porcelain").strip():
             raise WorkspaceError(f"clsdd repo {clsdd_repo} is dirty; commit or stash first")
         commit = _git(clsdd_repo, "rev-parse", "HEAD").strip()
@@ -138,6 +194,8 @@ def create(arm: Literal["baseline", "clsdd"], run: int, runs_root: Path, specs: 
     (ws / ".gitignore").write_text(_GITIGNORE, encoding="utf-8")
     for s in specs:
         _copy_spec(ws, s, repo, specs_dir)
+        if s in gates:
+            _write_gate1(ws, s, clsdd_repo, gates[s])
     _git(ws, "init", "-q", "-b", "main")
     if arm == "clsdd":
         r = subprocess.run([git_bash(), str(clsdd_repo / "scripts" / "install-cl-sdd.sh"), str(ws)],
@@ -157,20 +215,39 @@ def create(arm: Literal["baseline", "clsdd"], run: int, runs_root: Path, specs: 
     }
     if specs_dir:
         data[_ws_id(ws)]["specs_dir"] = str(specs_dir)
+    if arm == "clsdd":
+        data[_ws_id(ws)]["gate_file"] = str(_gate_file(repo, gate_file))
+        data[_ws_id(ws)]["gate1"] = gates
     _save_map(harness_dir, data)
     return ws
 
 
 def add_spec(ws: Path, spec_id: str, repo: Path = REPO,
-             harness_dir: Path | None = None, specs_dir: Path | None = None) -> None:
+             harness_dir: Path | None = None, specs_dir: Path | None = None,
+             arm: str | None = None, clsdd_repo: Path | None = None,
+             gate_file: Path | None = None) -> None:
+    """arm / clsdd_repo / gate_file default to the runs-map entry (unknown workspace: baseline)."""
     ws = Path(ws)
+    entry = _load_map(harness_dir).get(_ws_id(ws), {})
+    arm = arm or entry.get("arm") or "baseline"
+    row = None
+    if arm == "clsdd":
+        clsdd_repo = clsdd_repo or (Path(entry["clsdd_repo"]) if entry.get("clsdd_repo") else None)
+        if clsdd_repo is None:
+            raise WorkspaceError(f"{ws}: clsdd workspace without a known CL-SDD repo")
+        gate_file = gate_file or (Path(entry["gate_file"]) if entry.get("gate_file") else None)
+        row = gate1_approval(_gate_file(repo, gate_file), spec_id)
     _copy_spec(ws, spec_id, repo, specs_dir)
+    if row is not None:
+        _write_gate1(ws, spec_id, Path(clsdd_repo), row)
     _git(ws, "add", "-A")
     _git(ws, "commit", "-q", "-m", f"add {spec_id}")
     data = _load_map(harness_dir)
     entry = data.get(_ws_id(ws))
     if entry is not None:
         entry["specs_sha256"][spec_id] = _tree_hash(_specs_dir(repo, specs_dir) / spec_id)
+        if row is not None:
+            entry.setdefault("gate1", {})[spec_id] = row
         _save_map(harness_dir, data)
 
 

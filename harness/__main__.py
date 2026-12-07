@@ -12,8 +12,9 @@ from . import analyze, arms
 from .workspace import DEFAULT_RUNS_ROOT, LeakError
 
 
-def _preflight(clsdd_repo: Path) -> None:
-    """Refuse a real run before any agent session if the token is missing or CL-SDD is dirty."""
+def _preflight(clsdd_repo: Path, real_run: bool = True) -> None:
+    """Refuse a run before any agent session if the token is missing or CL-SDD is dirty; a real
+    run (no dry-run options) also refuses a dirty harness repo (run outputs ignored)."""
     if not os.environ.get("CLSDD_CLAUDE_TOKEN"):
         sys.exit("CLSDD_CLAUDE_TOKEN is not set: run `claude setup-token` and export the token "
                  "as CLSDD_CLAUDE_TOKEN before a real run")
@@ -23,6 +24,11 @@ def _preflight(clsdd_repo: Path) -> None:
         sys.exit(f"CL-SDD repo {clsdd_repo} is not a git repository: {r.stderr.strip()}")
     if r.stdout.strip():
         sys.exit(f"CL-SDD repo {clsdd_repo} is dirty; commit or stash first:\n{r.stdout}")
+    if real_run:
+        commit, dirty = arms.harness_state(arms.REPO)
+        if dirty or commit is None:
+            sys.exit(f"harness repo {arms.REPO} is dirty (or not a git repo); a real run needs a "
+                     "committed harness: commit first (dry-run options may run dirty)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="snapshots and session records (default <repo>/runs)")
     common.add_argument("--harness-dir", default=None,
                         help="dir holding runs-map.json (default <repo>/.harness)")
+    common.add_argument("--gate-file", default=None,
+                        help="Gate 1 approval table (default <repo>/docs/gates/gate-1.md)")
     r = sub.add_parser("run", parents=[common], help="run (or resume) one arm run")
     r.add_argument("--arm", choices=["baseline", "clsdd"], required=True)
     r.add_argument("--run", type=int, required=True)
@@ -62,9 +70,11 @@ def main(argv: list[str] | None = None) -> int:
     opt = (lambda v: Path(v).resolve() if v else None)
     settings = arms.Settings(clsdd_repo=Path(args.clsdd_repo), specs=tuple(args.specs),
                              specs_dir=opt(args.specs_dir), snapshots_root=opt(args.records_dir),
-                             harness_dir=opt(args.harness_dir))
+                             harness_dir=opt(args.harness_dir), gate_file=opt(args.gate_file))
     runs_root = Path(args.runs_root)
-    _preflight(settings.clsdd_repo)
+    real_run = (tuple(args.specs) == arms.SPECS and not any(
+        (args.specs_dir, args.records_dir, args.harness_dir, args.gate_file)))
+    _preflight(settings.clsdd_repo, real_run=real_run)
     try:
         if args.cmd == "run":
             fn = arms.run_baseline if args.arm == "baseline" else arms.run_clsdd
