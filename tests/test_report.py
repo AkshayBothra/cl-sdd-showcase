@@ -17,6 +17,8 @@ HEADERS = {
     "size.csv": "arm,run,spec,app_loc,test_loc,test_count,adversarial_test_count,"
                 "adversarial_test_loc,notes",
     "mutation.csv": "arm,run,total,killed,timeouts,catch_rate,notes",
+    "mutation-green.csv": "arm,run,total,killed,timeouts,catch_rate,excluded_tests,"
+                          "excluded_files,collected_full,collected_scored,notes",
     "adjudication.csv": "arm,run,stage,test_id,spec,ac,outcome,defect_id,classification,"
                         "severity,notes",
     "oob-access.csv": "arm,run,spec,cycle,session,tool,path,classification",
@@ -147,8 +149,11 @@ TABLE_SOURCES = {
     "| Spec | Run | Cycles |": {"verify.csv"},
     "| Spec | Passed first time |": {"verify.csv", "sessions.csv"},
     "| Spec | Runs | Failed ACs caught": {"verify.csv"},
+    "| Arm | Run | Mutants | Killed by a failing test | Killed by timeout |":
+        {"mutation-green.csv"},
     "| Arm | Run | Mutants |": {"mutation.csv"},
-    "| Arm | Runs with a rate |": {"mutation.csv"},
+    "| Arm | Runs with a rate | Catch rate, mean": {"mutation.csv"},
+    "| Arm | Runs with a rate | Catch rate on the green": {"mutation-green.csv"},
     "| Spec | Arm | Runs | App LOC |": {"size.csv"},
     "| Run | Spec | Decision |": {"acceptance.csv"},
     "| Decision | Deliveries |": {"acceptance.csv"},
@@ -390,6 +395,46 @@ def test_mutation_and_size(tmp_path):
     # one CL-SDD SPEC-001 run has no test count: footnoted, not averaged as 0
     assert re.search(r"\| SPEC-001 \| CL-SDD \| 2 \| 120 \[110–130\] \| 310 \[300–320\] \| "
                      r"40 \[40–40\] n/a×1 \|", res)
+
+
+GREEN = ["baseline,1,50,20,2,0.4,0,0,10,10,",
+         "clsdd,1,50,30,5,0.6,--deselect a::b,x.py,40,31,",
+         "clsdd,2,,,,,,,,,no snapshot"]
+
+
+def test_mutation_split_column(tmp_path):
+    res = _section(report.render(make_repo(tmp_path)), "Results")
+    assert "Killed by a failing test" in res and "Killed by timeout (300 s cap)" in res
+    assert "slow suite cannot score by timing out" in res
+    assert re.search(r"\| CL-SDD \| 1 \| 50 \| 40 \| 39 \| 1 \| 0\.8 \|", res)
+    assert re.search(r"\| CL-SDD \| 2 \| n/a \| n/a \| n/a \| n/a \| n/a \|", res)
+
+
+def test_mutation_green_exploratory(tmp_path):
+    md = report.render(make_repo(tmp_path, **{"mutation-green.csv": GREEN}))
+    sec = _section(md, "Mutation catch rate on the green subset (exploratory)")
+    assert "exploratory, not pre-registered" in sec
+    assert re.search(r"\| CL-SDD \| 1 \| 50 \| 25 \| 5 \| 0\.6 \| --deselect a::b \| x\.py "
+                     r"\| 40 → 31 \| 9 \|", sec)
+    assert re.search(r"\| CL-SDD \| 1 \| 0\.60 \[0\.60–0\.60\] \|", sec)
+    assert re.search(r"\| CL-SDD \| 2 \| n/a \| n/a \| n/a \| n/a \| n/a \| n/a "
+                     r"\| n/a → n/a \| n/a \|", sec)
+    assert "1 run without a catch rate" in sec
+    assert "data/mutation-green.csv" in sec
+
+
+def test_mutation_green_missing_does_not_crash(tmp_path):
+    md = report.render(make_repo(tmp_path))
+    assert "data/mutation-green.csv not found: exploratory measure not reported." in md
+
+
+def test_mutation_green_not_in_who_did_better(tmp_path):
+    a = report.render(make_repo(tmp_path / "a"))
+    b = report.render(make_repo(tmp_path / "b", **{"mutation-green.csv": GREEN}))
+    pick = lambda md: re.search(r"### Who did better on quality(.*?)(?=^## |\Z)", md,
+                                re.M | re.S).group(1)
+    assert pick(a) == pick(b)
+    assert "green" not in pick(b).lower()
 
 
 def test_gate4_findings(tmp_path):

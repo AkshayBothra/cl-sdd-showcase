@@ -230,7 +230,8 @@ class Data:
         d = self.repo / "data"
         raw = {n: _read(d, n) for n in ("sessions.csv", "verify.csv", "referee.csv", "size.csv",
                                          "mutation.csv", "adjudication.csv", "oob-access.csv",
-                                         "acceptance.csv", "human-time.csv")}
+                                         "acceptance.csv", "human-time.csv",
+                                         "mutation-green.csv")}
         if raw["sessions.csv"] is None:
             raise ReportError(f"{d / 'sessions.csv'} not found: nothing to report")
         if raw["referee.csv"] is None:
@@ -688,6 +689,50 @@ def _verifier(d: Data) -> list[str]:
     return out
 
 
+def _diff(a, b) -> str:
+    """a - b as a whole number; 'n/a' when either is empty or not a number, never 0."""
+    x, y = _float(a), _float(b)
+    return "n/a" if x is None or y is None else _int(x - y)
+
+
+def _mutation_green(d: Data) -> list[str]:
+    """Exploratory: never feeds the who-did-better rows."""
+    out = ["### Mutation catch rate on the green subset (exploratory)", ""]
+    if "mutation-green.csv" in d.missing:
+        return out + ["data/mutation-green.csv not found: exploratory measure not reported.", ""]
+    g = d.f["mutation-green.csv"]
+    out += ["This measure was added after the runs, because every CL-SDD suite was red on "
+            "unmodified code. One rule applies to all runs: tests failing on unmodified code are "
+            "excluded, then mutation runs on the rest. It is **exploratory, not pre-registered, "
+            "and not used in \"who did better\"**. A suite with many excluded tests is scored on "
+            "a smaller test set. That is shown in the removed-tests column. Method: "
+            "[docs/mutation-green.md](docs/mutation-green.md).", ""]
+    out += _table(["Arm", "Run", "Mutants", "Killed by a failing test", "Killed by timeout",
+                   "Catch rate", "Tests excluded (`--deselect` args)", "Files excluded",
+                   "Tests collected (full → scored)", "Tests actually removed", "Notes"],
+                  [[ARM_NAME.get(r["arm"], r["arm"]), r["run"], r.get("total") or "n/a",
+                    _diff(r.get("killed"), r.get("timeouts")), r.get("timeouts") or "n/a",
+                    r.get("catch_rate") or "n/a", r.get("excluded_tests") or "n/a",
+                    r.get("excluded_files") or "n/a",
+                    f"{r.get('collected_full') or 'n/a'} → {r.get('collected_scored') or 'n/a'}",
+                    _diff(r.get("collected_full"), r.get("collected_scored")),
+                    r.get("notes")] for r in g],
+                  ["mutation-green.csv"])
+    rows, nas = [], []
+    for arm in d.arms:
+        vals = [_float(r.get("catch_rate")) for r in g if r["arm"] == arm]
+        known = [x for x in vals if x is not None]
+        rows.append([ARM_NAME[arm], len(known), _stat(known, _fixed(2)) if known else "n/a"])
+        if len(vals) - len(known):
+            nas.append(f"{ARM_NAME[arm]}: {_plural(len(vals) - len(known), 'run')} without a "
+                       "catch rate")
+    out += _table(["Arm", "Runs with a rate", "Catch rate on the green subset, mean [min–max]"],
+                  rows, ["mutation-green.csv"])
+    if nas:
+        out += [f"- Left out of the mean, not counted as 0: {'; '.join(nas)}.", ""]
+    return out
+
+
 def _mutation(d: Data) -> tuple[list[str], list[list]]:
     m = d.f["mutation.csv"]
     out = ["### Mutation catch rate", "",
@@ -695,9 +740,13 @@ def _mutation(d: Data) -> tuple[list[str], list[list]]:
            "share of mutants its tests kill.", ""]
     if "mutation.csv" in d.missing:
         return out + ["data/mutation.csv not found: measure not reported.", ""], []
-    out += _table(["Arm", "Run", "Mutants", "Killed", "Timeouts", "Catch rate", "Notes"],
+    out += ["`cl-sdd mutate` counts a mutant whose suite exceeds the 300 s per-mutant cap as "
+            "killed. The split is shown so that a slow suite cannot score by timing out.", ""]
+    out += _table(["Arm", "Run", "Mutants", "Killed", "Killed by a failing test",
+                   "Killed by timeout (300 s cap)", "Catch rate", "Notes"],
                   [[ARM_NAME.get(r["arm"], r["arm"]), r["run"], r.get("total") or "n/a",
-                    r.get("killed") or "n/a", r.get("timeouts") or "n/a",
+                    r.get("killed") or "n/a", _diff(r.get("killed"), r.get("timeouts")),
+                    r.get("timeouts") or "n/a",
                     r.get("catch_rate") or "n/a", r.get("notes")] for r in m],
                   ["mutation.csv"])
     rows, means, nas = [], {}, []
@@ -865,6 +914,7 @@ def render(repo: Path) -> str:
     out += _verifier(d)
     mut, v2 = _mutation(d)
     out += mut
+    out += _mutation_green(d)
     out += _size(d)
     out += _gate4(d)
     if v1 or v2:
