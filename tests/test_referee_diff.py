@@ -122,7 +122,7 @@ def test_import_change_blocks(tmp_path):
 
 
 def test_rebinding_an_existing_name_blocks(tmp_path):
-    assert "rebinds" in blocking(run(tmp_path, t1=T1 + "\ndef helper(x):\n    return 0\n"))
+    assert "'helper'" in blocking(run(tmp_path, t1=T1 + "\ndef helper(x):\n    return 0\n"))
 
 
 def test_other_module_level_statement_blocks(tmp_path):
@@ -156,3 +156,30 @@ def test_main_exit_code_and_report(tmp_path):
     assert "0 changed or removed" in out.read_text() and "test_new" in out.read_text()
     shutil.copy(a / "test_x.py", a / "test_x.py.bak")
     assert rd.main([str(b), str(a)]) == 1
+
+
+def test_appended_duplicate_test_def_blocks_and_is_not_listed_as_added(tmp_path):
+    r = run(tmp_path, t1=T1 + "\ndef test_b(api):\n    pass\n")
+    assert "'test_b'" in blocking(r) and r["added_tests"] == []
+
+
+def test_lambda_assignment_shadowing_a_def_blocks(tmp_path):
+    assert "'helper'" in blocking(run(tmp_path, t1=T1 + "\nhelper = lambda *a, **k: None\n"))
+    assert "'assert_error'" in blocking(run(tmp_path, conf=CONF + "\nassert_error = lambda *a: None\n"))
+
+
+def test_import_and_other_binders_shadowing_a_def_block(tmp_path):
+    assert "'helper'" in blocking(run(tmp_path, t1=T1 + "\nimport helper\n"))
+    assert "'helper'" in blocking(run(tmp_path, t1=T1 + "\nfrom os import path as helper\n"))
+    assert "'api'" in blocking(run(tmp_path, conf=CONF + "\nfor api in []:\n    pass\n"))
+    assert "'helper'" in blocking(run(tmp_path, t1=T1 + "\nwith open('x') as helper:\n    pass\n"))
+    assert "'helper'" in blocking(run(tmp_path, t1=T1 + "\nif (helper := 1):\n    pass\n"))
+
+
+def test_star_import_added_blocks(tmp_path):
+    assert "star import" in blocking(run(tmp_path, t1=T1 + "\nfrom os.path import *\n"))
+
+
+def test_new_names_of_any_kind_stay_non_blocking(tmp_path):
+    t1 = T1 + "\nimport json\nNEWC = 1\nfor loopvar in []:\n    pass\nlam = lambda: 1\n"
+    assert run(tmp_path, t1=t1)["blocking"] == []

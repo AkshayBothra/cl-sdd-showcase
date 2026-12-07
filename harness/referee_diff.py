@@ -13,8 +13,9 @@ Every file under both directories is compared (recursively; __pycache__ ignored)
     from conftest.py `assert_error` (F2), and the docstring (only) of each test named with
     --allow-docstring (F5).
   * New test functions are listed as added. New helpers, constants and imports are listed (they
-    cannot change an existing node), but one that rebinds a name the BEFORE file already bound
-    is BLOCKING.
+    cannot change an existing node). Names are compared across all binding kinds (def, class,
+    assignment, import, for/with target, walrus): any name the BEFORE file bound must be bound
+    exactly as often in the AFTER file, and an added `from x import *` is BLOCKING.
 When an existing helper, fixture or constant is blocking, the existing tests that reach it are listed.
 Not proven: that a new helper is correct, or what the new tests assert.
 """
@@ -25,6 +26,7 @@ import ast
 import difflib
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 EXACT_KEYS = 'set(body.keys()) == {"error"}'
@@ -89,6 +91,90 @@ def units(tree: ast.Module) -> dict[str, ast.AST]:
         else:
             put(f"stmt {type(n).__name__}: {ast.unparse(n)[:80]}", n)
     return out
+
+
+class _Binder(ast.NodeVisitor):
+    """Names bound at module scope, of any kind (def, class, assignment, import, for/with target,
+    walrus). Does not descend into function, lambda or class bodies, which have their own scope."""
+
+    def __init__(self):
+        self.names: list[str] = []
+        self.stars = 0
+
+    def _target(self, t):
+        for x in ast.walk(t):
+            if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store):
+                self.names.append(x.id)
+
+    def visit_FunctionDef(self, n):
+        self.names.append(n.name)
+        for d in n.decorator_list + n.args.defaults:
+            self.visit(d)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, n):
+        self.names.append(n.name)
+        for d in n.decorator_list + n.bases:
+            self.visit(d)
+
+    def visit_Lambda(self, n):
+        pass
+
+    def visit_Assign(self, n):
+        for t in n.targets:
+            self._target(t)
+        self.visit(n.value)
+
+    def visit_AnnAssign(self, n):
+        self._target(n.target)
+        if n.value:
+            self.visit(n.value)
+
+    def visit_AugAssign(self, n):
+        self._target(n.target)
+        self.visit(n.value)
+
+    def visit_NamedExpr(self, n):
+        self._target(n.target)
+        self.visit(n.value)
+
+    def visit_For(self, n):
+        self._target(n.target)
+        self.generic_visit(n)
+
+    visit_AsyncFor = visit_For
+
+    def visit_With(self, n):
+        for i in n.items:
+            if i.optional_vars is not None:
+                self._target(i.optional_vars)
+        self.generic_visit(n)
+
+    visit_AsyncWith = visit_With
+
+    def visit_Import(self, n):
+        for a in n.names:
+            self.names.append(a.asname or a.name.split(".")[0])
+
+    def visit_ImportFrom(self, n):
+        for a in n.names:
+            if a.name == "*":
+                self.stars += 1
+            else:
+                self.names.append(a.asname or a.name)
+
+    def visit_ExceptHandler(self, n):
+        if n.name:
+            self.names.append(n.name)
+        self.generic_visit(n)
+
+
+def bindings(tree: ast.Module) -> tuple[Counter, int]:
+    b = _Binder()
+    for n in tree.body:
+        b.visit(n)
+    return Counter(b.names), b.stars
 
 
 def _is_test_key(key: str) -> bool:
@@ -194,14 +280,24 @@ def compare(before: Path, after: Path, allow_doc: set[str]) -> dict:
                     res["callers_of_changed"][f"{name}: {key}"] = _callers(
                         names, {Path(p.name): ast.parse(bf[p].read_text(encoding="utf-8"))
                                 for p in bf if p.suffix == ".py"}, Path(rel.name))
-        bound_before = set(bu)
+        bbind, bstars = bindings(bt)
+        abind, astars = bindings(at)
+        for nm, c in sorted(bbind.items()):
+            if abind[nm] != c:
+                res["blocking"].append(
+                    f"{name}: name {nm!r} is bound {abind[nm]}x after, {c}x before "
+                    "(rebound, shadowed or removed)")
+        if astars > bstars:
+            res["blocking"].append(f"{name}: star import added")
         for key, an in au.items():
             if key in bu:
                 continue
-            if _is_test_key(key):
-                res["added_tests"].append({"id": f"{name}::{key[4:]}", **_markers(an, _aliases(at))})
-            elif "#" in key and key.split("#")[0] in bound_before:
-                res["blocking"].append(f"{name}: {key} rebinds a name the file already bound")
+            nm = key.split("#")[0].split(" ", 1)[-1].split(",")[0].rstrip("+=")
+            if nm in bbind and ("#" in key or not key.startswith("assign")):
+                continue  # a name that already existed: blocked above, never listed as added
+            if _is_test_key(key.split("#")[0]):
+                res["added_tests"].append({"id": f"{name}::{key[4:].split('#')[0]}",
+                                           **_markers(an, _aliases(at))})
             else:
                 res["added_nodes"].append(f"{name}: {key}")
     return res
