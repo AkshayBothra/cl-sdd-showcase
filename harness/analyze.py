@@ -38,7 +38,7 @@ COLUMNS = {
     "sessions.csv": ["arm", "run", "spec", "role", "cycle", "ok", "infra_retry", "cost_usd",
                      "duration_s", "num_turns", "session_id",
                      "counted", "superseded", "verifier_retry", "interrupted",
-                     "contaminated", "audited"],
+                     "contaminated", "audited", "secret_redacted"],
     "verify.csv": ["arm", "run", "spec", "cycle", "mode", "verdict", "agent_verdict", "failed_acs",
                    "deliverable_hash", "failed_acs_count", "unverified_acs", "notes",
                    "contaminated"],
@@ -137,7 +137,8 @@ def sessions_rows(runs_root: Path) -> list[dict]:
                     "interrupted": bool(r.get("interrupted")),
                     "contaminated": bool(r.get("contaminated")),
                     # absent in records made before the audit existed: an empty cell
-                    "audited": r.get("audited")})
+                    "audited": r.get("audited"),
+                    "secret_redacted": bool(r.get("secret_redacted"))})
     return rows
 
 

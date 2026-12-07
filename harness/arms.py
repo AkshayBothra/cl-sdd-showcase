@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import audit as oob
-from . import claude_run, isolation, secrets_scan, workspace
+from . import claude_run, isolation, workspace
 from .claude_run import CONFIG_ROOT
 from .env import ARM_VENV, ensure_venv
 from .workspace import LeakError
@@ -318,6 +318,8 @@ def _audit(ctx: _Ctx, archive: Path, manifest: dict, cfg: Path) -> tuple[dict, l
               "transcript_found": bool(manifest.get("session_found")),
               "transcript_note": manifest.get("note"),
               "audited": bool(files),  # False: no transcript, nothing could be audited
+              # a real-shape token was replaced by [REDACTED:<pattern>] in the archive
+              "secret_redacted": bool(manifest.get("secret_redacted")),
               "contaminated": any(a.classification == "contaminated" for a in accesses),
               "oob_outside": sum(a.classification == "outside" for a in accesses),
               "isolation_problems": isolation.remote_settings_problems(cfg)}
@@ -380,15 +382,9 @@ def _agent_step(ctx: _Ctx, spec_dir: Path, step: str, role: str, cycle: int, pro
         workspace.guard(ctx.ws, prompt, env=env, **ctx.guard_kw())
         tdir = spec_dir / "cycles" / str(cycle) / "transcripts"
         _check_ancestors(_tmp(ctx), ctx.s.guard_stop_at)
-        try:
-            res = claude_run.run(prompt, ctx.ws, ctx.s.model, ctx.s.budget, ctx.s.timeout_s,
-                                 spec_dir / "logs", repo=ctx.repo,
-                                 config_root=ctx.s.config_root, venv=ctx.s.venv,
-                                 transcript_dir=tdir, tmp_dir=_tmp(ctx))
-        except secrets_scan.SecretFound as e:
-            _event(spec_dir, "harness-error", step=step, reason="secret in transcript",
-                   detail=str(e))
-            raise HarnessError(f"{spec_dir.name} {step}: {e}") from None
+        res = claude_run.run(prompt, ctx.ws, ctx.s.model, ctx.s.budget, ctx.s.timeout_s,
+                             spec_dir / "logs", repo=ctx.repo, config_root=ctx.s.config_root,
+                             venv=ctx.s.venv, transcript_dir=tdir, tmp_dir=_tmp(ctx))
         archive = tdir / res.raw_path.name[:-len("-raw.json")]
         fields, accesses = _audit(ctx, archive, res.transcripts, res.cfg_dir)
         fields["transcripts"] = archive.relative_to(spec_dir).as_posix()
@@ -504,12 +500,7 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
         archive = cdir / "transcripts" / out_name[:-len(".txt")]
         if archive.exists():
             _preserve(archive)
-        try:
-            manifest = claude_run.archive_transcripts(cfg, archive, vsid, redact=_token())
-        except secrets_scan.SecretFound as e:
-            _event(spec_dir, "harness-error", step=step, reason="secret in transcript",
-                   detail=str(e))
-            raise HarnessError(f"{spec} {step}: {e}") from None
+        manifest = claude_run.archive_transcripts(cfg, archive, vsid, redact=_token())
         vfields, vaccesses = _audit(ctx, archive, manifest, cfg)
         vfields["transcripts"] = archive.relative_to(spec_dir).as_posix()
         if code == 2 and "--black-box" in flags and app_start_failure(out):

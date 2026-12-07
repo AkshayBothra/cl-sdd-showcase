@@ -212,7 +212,7 @@ def test_transcript_archived_before_next_session(tmp_path, monkeypatch):
     m = r.transcripts
     assert m["session_found"] and m["note"] is None and len(m["files"]) == 1
     f = tmp_path / "tr" / "session-001" / m["files"][0]
-    assert f.name == "sess-1.jsonl" and "[REDACTED]" in f.read_text() and TOKEN not in f.read_text()
+    assert f.name == "sess-1.jsonl" and "[REDACTED:" in f.read_text() and TOKEN not in f.read_text()
     assert json.loads((tmp_path / "tr" / "session-001" / "transcripts.json").read_text()) == m
     r2 = _run(tmp_path, transcript_dir=tmp_path / "tr")  # recreates the config dir
     assert r2.transcripts["session_found"] and f.is_file(), "first archive survives"
@@ -254,32 +254,71 @@ def test_session_gets_arm_temp(tmp_path):
     assert r.ok and (tmp_path / "armtmp").is_dir()
 
 
-@pytest.mark.parametrize("cmd,pattern", [
-    ("export GH_TOKEN=ghp_" + "A" * 30, "github-token"),
-    ("echo github_pat_" + "B" * 30, "github-pat"),
-    ("set MY_API_KEY=abcdef123456", "token-or-key-assignment"),
-    ("DB_PASSWORD=hunter2hunter2 python x", "password-assignment"),
-    ("AWS_SECRET_ACCESS_KEY=abcdefgh12345678", "secret-assignment"),
-    ("echo s" + "k-ant-oat01-xyz", "anthropic-token"),
+# ---------------------------------------------------------------- fix round 2 (secret scan)
+
+ORDINARY_CODE = [
+    'SECRET_KEY = os.environ.get("SECRET_KEY","dev")',
+    "CSRF_TOKEN = secrets.token_hex(16)",
+    "SORT_KEY = operator.itemgetter(0)",
+    "DB_PASSWORD = config.db_password",
+    "export SECRET_KEY=testing123",
+    "MAX_KEY = 12345678",
+]
+
+
+@pytest.mark.parametrize("line", ORDINARY_CODE)
+def test_ordinary_code_is_not_redacted(tmp_path, monkeypatch, capsys, line):
+    from harness import secrets_scan
+    assert secrets_scan.scan_bytes(line.encode()) == []
+    monkeypatch.setenv("FAKE_CLAUDE_TOOLS", json.dumps([
+        ["Write", {"file_path": "app/config.py", "content": line + "\n"}],
+        ["Bash", {"command": line}]]))
+    r = _run(tmp_path, transcript_dir=tmp_path / "tr")
+    assert r.ok and r.transcripts["secret_redacted"] is False
+    data = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "tr").rglob("*.jsonl"))
+    assert "REDACTED" not in data and json.dumps(line)[1:-1] in data
+    assert "secret" not in capsys.readouterr().err.lower()
+
+
+_GHP = "ghp_" + "A" * 30
+_PAT = "github_pat_" + "B" * 30
+_ANT = "s" + "k-ant-oat01-" + "xyzXYZ_-123"
+_LONG_TOKEN = "tok" + "x" * 40
+
+
+@pytest.mark.parametrize("secret,pattern", [
+    (_GHP, "github-token"),
+    ("gho_" + "q" * 36, "github-token"),
+    (_PAT, "github-pat"),
+    (_ANT, "anthropic-token"),
+    (_LONG_TOKEN[:25], "harness-token-prefix"),
+    ("svcPAT-value-9876", "operator-env-credential"),
 ])
-def test_secret_in_transcript_fails_and_keeps_nothing(tmp_path, monkeypatch, cmd, pattern):
-    from harness.secrets_scan import SecretFound
-    monkeypatch.setenv("FAKE_CLAUDE_TOOLS", json.dumps([["Bash", {"command": cmd}]]))
-    with pytest.raises(SecretFound) as e:
-        _run(tmp_path, transcript_dir=tmp_path / "tr")
-    assert pattern in str(e.value)
-    secret = cmd.split("=", 1)[-1].split()[-1]
-    assert secret not in str(e.value), "the match is never reported"
-    assert not (tmp_path / "tr" / "session-001").exists()
+def test_real_shape_secret_redacted_and_session_kept(tmp_path, monkeypatch, capsys, secret,
+                                                     pattern):
+    monkeypatch.setenv("CLSDD_CLAUDE_TOKEN", _LONG_TOKEN)
+    monkeypatch.setenv("MY_SERVICE_PAT", "svcPAT-value-9876")
+    monkeypatch.setenv("FAKE_CLAUDE_TOOLS", json.dumps([["Bash", {"command": "echo " + secret}]]))
+    r = _run(tmp_path, transcript_dir=tmp_path / "tr")
+    assert r.ok and r.transcripts["secret_redacted"] is True
+    assert r.transcripts["files"], "the archive is kept"
+    data = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "tr").rglob("*.jsonl"))
+    assert secret not in data and f"[REDACTED:{pattern}]" in data
+    err = capsys.readouterr().err
+    assert pattern in err and secret not in err and "SECRET" in err.upper()
 
 
-def test_token_prefix_in_transcript_fails(tmp_path, monkeypatch):
-    from harness.secrets_scan import SecretFound
-    long = "tok" + "x" * 40
-    monkeypatch.setenv("CLSDD_CLAUDE_TOKEN", long)
-    monkeypatch.setenv("FAKE_CLAUDE_TOOLS", json.dumps([["Bash", {"command": "echo " + long[:25]}]]))
-    with pytest.raises(SecretFound, match="harness-token-prefix"):
-        _run(tmp_path, transcript_dir=tmp_path / "tr")
+def test_short_github_token_and_path_vars_are_not_secrets(tmp_path, monkeypatch):
+    from harness import secrets_scan
+    assert secrets_scan.scan_bytes(b"ghp_" + b"A" * 29) == []
+    monkeypatch.setenv("PATH", r"C:\Windows\System32;C:\tools")
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT")
+    monkeypatch.setenv("SHORT_TOKEN", "abc1234")  # under 8 characters
+    data = rb"C:\Windows\System32;C:\tools .COM;.EXE;.BAT abc1234"
+    assert secrets_scan.scan_bytes(data, env=os.environ) == []
+    monkeypatch.setenv("NPM_TOKEN", "npm-value-12345")
+    assert secrets_scan.scan_bytes(b"x npm-value-12345 y", env=os.environ) == [
+        "operator-env-credential"]
 
 
 def test_scan_secrets_cli(tmp_path, capsys):
@@ -287,10 +326,46 @@ def test_scan_secrets_cli(tmp_path, capsys):
     d = tmp_path / "runs"
     (d / "a").mkdir(parents=True)
     (d / "a" / "t.jsonl").write_text("x github_pat_" + "C" * 30 + "\n")
-    (d / "ok.txt").write_text("REFEREE_BASE_URL=http://x CLSDD_CLAUDE_TOKEN=\"$(powershell ...)\"\n")
+    (d / "ok.txt").write_text("REFEREE_BASE_URL=http://x CLSDD_CLAUDE_TOKEN=\"$(powershell ...)\"\n"
+                              + "\n".join(ORDINARY_CODE) + "\n")
     assert cli.main(["scan-secrets", str(d)]) == 1
     out = capsys.readouterr().out
     assert "a/t.jsonl: github-pat" in out and "C" * 30 not in out and "ok.txt" not in out
     (d / "a" / "t.jsonl").unlink()
     assert cli.main(["scan-secrets", str(d)]) == 0
+    assert "ok.txt" not in capsys.readouterr().out
+    # --strict: the generic assignment patterns are warnings only, never a nonzero exit
+    assert cli.main(["scan-secrets", "--strict", str(d)]) == 0
+    out = capsys.readouterr().out
+    assert "warning" in out and "ok.txt: secret-assignment" in out and "testing123" not in out
     assert cli.main(["scan-secrets", str(tmp_path / "nope")]) == 2
+
+
+# ---------------------------------------------------------------- fix round 2 (env allowlist)
+
+NET_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS")
+
+
+def test_proxy_and_ca_vars_pass_through_when_set(monkeypatch, tmp_path):
+    for k in NET_VARS:
+        monkeypatch.setenv(k, f"v-{k}")
+    e = claude_run.build_env(claude_run.REPO, "t", tmp_path / "cfg", tmp_path / "v")
+    got = {k.upper(): v for k, v in e.items()}
+    for k in NET_VARS:
+        assert got[k] == f"v-{k}"
+
+
+@pytest.mark.parametrize("k", ["https_proxy", "http_proxy", "no_proxy"])
+def test_lowercase_proxy_vars_pass_through(monkeypatch, tmp_path, k):
+    monkeypatch.setenv(k, "http://proxy:8080")
+    e = claude_run.build_env(claude_run.REPO, "t", tmp_path / "cfg", tmp_path / "v")
+    assert {kk.lower(): v for kk, v in e.items()}[k] == "http://proxy:8080"
+    assert k.upper() in claude_run.ENV_ALLOW
+
+
+def test_unset_proxy_vars_are_not_invented(monkeypatch, tmp_path):
+    for k in NET_VARS + ("https_proxy", "http_proxy", "no_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    e = claude_run.build_env(claude_run.REPO, "t", tmp_path / "cfg", tmp_path / "v")
+    assert not {k.upper() for k in e} & set(NET_VARS)

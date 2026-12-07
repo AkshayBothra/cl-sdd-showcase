@@ -120,31 +120,33 @@ def _fresh_config_dir(config_root: Path, run_id: str) -> Path:
 
 def archive_transcripts(cfg: Path, dest: Path, session_id: str | None = None,
                         redact: str | None = None) -> dict:
-    """Copy every transcript jsonl under <cfg>/projects into dest (relative layout kept, `redact`
-    replaced by [REDACTED]) and write dest/transcripts.json. Call it before the config dir is
-    recreated or deleted. Returns the manifest: files (relative to dest), session_found
-    (a file named <session_id>.jsonl was among them) and a note when nothing was found."""
+    """Copy every transcript jsonl under <cfg>/projects into dest (relative layout kept) and
+    write dest/transcripts.json. Call it before the config dir is recreated or deleted.
+
+    Real token shapes (secrets_scan: Anthropic / GitHub tokens, a prefix of `redact`, the
+    operator's own credential values) are replaced by [REDACTED:<pattern>] in the copies; the
+    session is kept and the manifest says secret_redacted=true. A loud warning names the
+    pattern, never the match. Returns the manifest: files (relative to dest), session_found
+    (a file named <session_id>.jsonl was among them), secret_redacted, redactions and a note
+    when nothing was found."""
     src = Path(cfg) / "projects"
     dest = Path(dest)
     files = sorted(src.rglob("*.jsonl")) if src.is_dir() else []
-    # secret scan first: a hit fails the session and nothing of it is kept (names only logged)
-    hits = [(f.relative_to(src).as_posix(), name) for f in files
-            for name in secrets_scan.scan_bytes(f.read_bytes(), redact)]
-    if hits:
-        shutil.rmtree(dest, ignore_errors=True)
-        raise secrets_scan.SecretFound(
-            "secret pattern(s) in the session transcript; archive not kept: "
-            + "; ".join(f"{f}: {n}" for f, n in hits))
-    copied = []
+    copied, redactions = [], []
     for f in files:
         rel = f.relative_to(src)
         out = dest / rel
         out.parent.mkdir(parents=True, exist_ok=True)
-        data = f.read_bytes()
-        if redact:
-            data = data.replace(redact.encode("utf-8"), b"[REDACTED]")
+        data, names = secrets_scan.redact_bytes(f.read_bytes(), redact, os.environ)
+        redactions += [{"file": rel.as_posix(), "pattern": n} for n in names]
         out.write_bytes(data)
         copied.append(rel.as_posix())
+    if redactions:
+        bar = "!" * 78
+        lines = [bar, f"SECRET REDACTED from the archived transcript(s) in {dest}:"]
+        lines += [f"  {r['file']}: {r['pattern']}" for r in redactions]
+        lines += ["the session is kept and recorded with secret_redacted=true", bar]
+        print("\n".join(lines), file=sys.stderr)
     found = bool(session_id) and any(Path(c).name == f"{session_id}.jsonl" for c in copied)
     note = None
     if not copied:
@@ -152,7 +154,8 @@ def archive_transcripts(cfg: Path, dest: Path, session_id: str | None = None,
     elif session_id and not found:
         note = f"no {session_id}.jsonl among the transcripts under {src}"
     manifest = {"source": str(src), "files": copied, "session_id": session_id,
-                "session_found": found, "note": note}
+                "session_found": found, "note": note, "secret_redacted": bool(redactions),
+                "redactions": redactions}
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "transcripts.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
@@ -166,7 +169,11 @@ ENV_ALLOW = frozenset({
     "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "USERNAME",
     "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
     "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "ALLUSERSPROFILE", "PUBLIC", "PSMODULEPATH",
-    "NUMBER_OF_PROCESSORS", "OS", "PYTHONUTF8", "PYTHONIOENCODING", "LANG", "LC_ALL", "TERM"})
+    "NUMBER_OF_PROCESSORS", "OS", "PYTHONUTF8", "PYTHONIOENCODING", "LANG", "LC_ALL", "TERM",
+    # network: proxy and CA settings, passed through only when set (lowercase variants too,
+    # since names are compared upper-cased)
+    "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS"})
 ENV_ALLOW_PREFIXES = ("PROCESSOR_",)
 EXTRA_ENV_PREFIXES: tuple[str, ...] = ()  # test hook (tests/conftest.py adds FAKE_CLAUDE_)
 

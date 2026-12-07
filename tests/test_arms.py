@@ -873,16 +873,39 @@ def test_contaminated_run_workspace_cleaned(tmp_path, tmp_path_factory, monkeypa
                                      settings(tmp_path, tmp_path_factory)) is not None
 
 
-def test_secret_in_session_transcript_stops_run(tmp_path, tmp_path_factory, monkeypatch, showcase):
+def test_real_token_redacted_and_session_recorded(tmp_path, tmp_path_factory, monkeypatch,
+                                                  showcase, capsys):
+    """Fix round 2: a real-shape token is redacted in the archive; the session is recorded
+    normally with secret_redacted=true and the run goes on."""
+    from harness import analyze
     script(tmp_path, monkeypatch, baseline=[{"files": "toy", "tools": [
         ["Bash", {"command": "echo ghp_" + "Z" * 30}]]}])
-    with pytest.raises(arms.HarnessError, match="github-token") as e:
-        arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
-    assert "Z" * 30 not in str(e.value)
+    arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
     d = tmp_path / "runs" / "baseline" / "1" / "SPEC-001"
-    assert not (d / "cycles" / "1" / "transcripts" / "session-001").exists()
-    ev = (d / "events.jsonl").read_text()
-    assert "secret in transcript" in ev and "Z" * 30 not in ev
+    rec = sessions(d)[0][1]
+    assert rec["ok"] is True and rec["secret_redacted"] is True and rec["audited"] is True
+    data = "".join(p.read_text(encoding="utf-8")
+                   for p in (d / "cycles" / "1" / "transcripts").rglob("*.jsonl"))
+    assert "Z" * 30 not in data and "[REDACTED:github-token]" in data
+    err = capsys.readouterr().err
+    assert "github-token" in err and "Z" * 30 not in err
+    rows = analyze.sessions_rows(tmp_path / "runs")
+    assert [r["secret_redacted"] for r in rows] == [True]
+    assert "secret_redacted" in analyze.COLUMNS["sessions.csv"]
+
+
+@pytest.mark.parametrize("line", [
+    'SECRET_KEY = os.environ.get("SECRET_KEY","dev")', "CSRF_TOKEN = secrets.token_hex(16)",
+    "SORT_KEY = operator.itemgetter(0)", "DB_PASSWORD = config.db_password",
+    "export SECRET_KEY=testing123", "MAX_KEY = 12345678"])
+def test_ordinary_code_session_not_redacted(tmp_path, tmp_path_factory, monkeypatch, showcase,
+                                            line):
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy", "tools": [
+        ["Write", {"file_path": "app/settings.py", "content": line + "\n"}],
+        ["Bash", {"command": line}]]}])
+    arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    rec = sessions(tmp_path / "runs" / "baseline" / "1" / "SPEC-001")[0][1]
+    assert rec["ok"] is True and rec["secret_redacted"] is False
 
 
 def test_config_error_session_is_audited(tmp_path, tmp_path_factory, monkeypatch, showcase):

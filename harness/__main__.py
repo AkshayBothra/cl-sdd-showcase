@@ -93,11 +93,14 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--no-smoke", action="store_true",
                    help="skip the smoke session (recorded as a failed check)")
     sc = sub.add_parser("scan-secrets", help="scan a dir for secrets before a commit (exit 1 on a hit)")
+    sc.add_argument("--strict", action="store_true",
+                    help="also print the generic *_TOKEN= / *_KEY= / *SECRET*= / *PASSWORD*= "
+                         "assignments, as warnings only")
     sc.add_argument("dir")
     args = p.parse_args(argv)
     if args.cmd == "scan-secrets":
         from . import secrets_scan
-        return secrets_scan.main([args.dir])
+        return secrets_scan.main((["--strict"] if args.strict else []) + [args.dir])
     if args.cmd == "analyze":
         return _analyze(args)
     if args.cmd == "preconditions":
