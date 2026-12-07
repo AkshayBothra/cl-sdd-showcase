@@ -65,3 +65,33 @@ under each; so a spec's row can sum to more than its file's test count):
 
 Review the tests (`referee/`), edit as needed, then the freeze step writes `referee/SHA256SUMS`
 and commits `test: frozen referee tests`. This must precede every real arm run.
+
+
+## Session 3: follow-up per the owner's C2 decisions (not frozen)
+
+After the owner's review (`docs/referee-authoring/review-aid.md`; spec amendment A1, commits
+ce1fb43 and 42b5f94), one follow-up session edited the suite in place. Prompt
+`harness/prompts/referee-followup.md` (sha256 `ab60a082f09f665782c7a38588945f01557b97b855c2406440798f9d768df22c`) states decisions F2, F1, F4,
+F7 and F5 verbatim. Model `claude-opus-5-5`, budget 10.0 USD, timeout 3600 s, CLI 2.1.337 (Claude Code).
+Session id 19197dc8-239a-4191-ab94-b1e7d092b53b; cost 1.3573 USD; 180.15 s; 31 turns.
+Logs: `docs/referee-authoring/followup/`. Fresh workspace `C:\work-ref\62cd401e` holding only the
+current `specs/`, `contracts/` (api.md and both deltas), `seed/org.json` and `referee_out/` (a copy of
+`referee/`). Total cost of the authoring sessions: 3.88 USD.
+
+Mechanical check (`harness.referee_check`): ok = True, problems = [], tests collected =
+357 (was 328; 29 more collected test ids from 13 new test functions). Superseded marks: still 9
+(unchanged). Per spec and AC:
+
+| Spec | AC1 | AC2 | AC3 | AC4 | AC5 | AC6 | AC7 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SPEC-001 | 25 | 21 | 38 | 30 | 3 | 15 | 11 |
+| SPEC-002 | 14 | 9 | 14 | 33 | 37 | 35 | 19 |
+| SPEC-004 | 14 | 10 | 4 | 7 | 15 | 5 | 7 |
+
+`harness.referee_diff` (scripted AST comparison, tests in `tests/test_referee_diff.py`) found 0
+changed or removed pre-existing test functions. The only edits it allowed were the F2 line in
+`conftest.assert_error` and the F5 docstring. It also lists changed helpers: `assert_event` in the
+SPEC-002 and SPEC-004 files now also checks the `at` format of non-submission events (a stricter
+check used by existing tests; signature unchanged), plus new helpers and constants. Full diff, list of added
+tests and the confirmation: `docs/referee-authoring/followup-diff.md`. `referee/SHA256SUMS` is still
+NOT written.

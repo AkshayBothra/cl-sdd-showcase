@@ -14,6 +14,9 @@ Seed (seed/org.json): two_level_threshold_usd "1000.00"; EUR 1.0800, GBP 1.2700,
           u-emp-04, u-emp-05
 """
 
+import re
+from datetime import datetime, timedelta
+
 import pytest
 
 
@@ -42,6 +45,34 @@ def assert_event(ev, *, seq, event, actor, from_status, to_status, assigned_to, 
     assert ev["to_status"] == to_status
     assert ev["assigned_to"] == assigned_to
     assert ev["reason"] == reason
+    if ev["event"] != "submitted":
+        assert_event_time(ev)
+
+
+# api §6.4: `YYYY-MM-DDTHH:MM:SS`, optional fraction of up to six digits, ending in `Z`.
+AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z")
+
+
+def parse_at(value):
+    """Parse an api §6.4 timestamp into a naive UTC datetime (for ordering)."""
+    base, _, frac = value[:-1].partition(".")
+    return (datetime.strptime(base, "%Y-%m-%dT%H:%M:%S")
+            + timedelta(microseconds=int(frac.ljust(6, "0"))))
+
+
+def assert_event_time(ev):
+    """api §6.4: the event's `at` is a timestamp string in the contract's format."""
+    at = ev["at"]
+    assert isinstance(at, str) and AT_RE.fullmatch(at), ev
+    parse_at(at)  # a real calendar date and time
+
+
+def assert_history_times(events):
+    """api §6.4 and §9: every event after the `submitted` one has a well-formed `at`, never earlier
+    than the `at` of the previous event."""
+    for prev, ev in zip(events, events[1:]):
+        assert_event_time(ev)
+        assert parse_at(prev["at"]) <= parse_at(ev["at"]), (prev, ev)
 
 
 def assert_unchanged(api, eid, viewer, before):
@@ -488,3 +519,99 @@ def test_single_approval_after_escalation_lists_only_approver(api):
     assert body["approvals"] == [MGR_ENG]
     assert [ev["event"] for ev in api.events(e["id"], EMP6)] == [
         "submitted", "escalated", "approved"]
+
+
+# ---------------------------------------------------------------------------
+# History timestamps of the events after submission (api §6.4, §9)
+# ---------------------------------------------------------------------------
+
+@spec
+@pytest.mark.ac("AC2")
+@pytest.mark.ac("AC3")
+@pytest.mark.ac("AC4")
+def test_two_level_history_has_ordered_timestamps(api):
+    """AC4: "... and an `escalated` event is appended ..."; AC2: "... and a `first_approval` event
+    is appended ..."; AC3: "... and an `approved` event is appended ..." (api §6.4: each `at` is a
+    UTC timestamp in the contract format; api §9: never earlier than the `at` of the previous
+    event). 1000.00 USD: u-mgr-zero escalates, u-mgr-eng gives the first approval, u-vp-ops the
+    second."""
+    e = api.submit_ok(EMP6, amount="1000.00")
+    ok(api.approve(e["id"], MGR_ZERO))
+    ok(api.approve(e["id"], MGR_ENG))
+    ok(api.approve(e["id"], VP))
+    events = api.events(e["id"], EMP6)
+    assert [ev["event"] for ev in events] == [
+        "submitted", "escalated", "first_approval", "approved"]
+    assert_history_times(events)
+
+
+@spec
+@pytest.mark.ac("AC5")
+def test_reject_after_first_approval_has_ordered_timestamps(api):
+    """AC5: "... When the current approver calls reject with a valid reason, Then the response is
+    `200` with `status` `"rejected"` ..." (api §6.4: each `at` after submission is a UTC timestamp
+    in the contract format; api §9: never earlier than the `at` of the previous event)."""
+    e = api.submit_ok(EMP1, amount="1500.00")
+    ok(api.approve(e["id"], MGR_ENG))
+    ok(api.reject(e["id"], VP, "Over budget"))
+    events = api.events(e["id"], EMP1)
+    assert [ev["event"] for ev in events] == ["submitted", "first_approval", "rejected"]
+    assert_history_times(events)
+
+
+# ---------------------------------------------------------------------------
+# Further reject and boundary cases
+# ---------------------------------------------------------------------------
+
+@spec
+@pytest.mark.ac("AC5")
+def test_reject_two_approval_expense_before_any_approval_keeps_empty_approvals(api):
+    """AC5: "... When the current approver calls reject with a valid reason, Then the response is
+    `200` with `status` `"rejected"` and `approvals` still holding the first approver." Applied
+    before any approval (§E4: "the current approver may reject at any point, before or after the
+    first approval"; §E3: `approvals` is `[]` until the first approval and kept unchanged when the
+    expense is rejected), so `approvals` stays `[]`."""
+    e = api.submit_ok(EMP1, amount="1500.00")
+    assert e["approvals_required"] == 2
+    body = ok(api.reject(e["id"], MGR_ENG, "Not justified"))
+    assert body["status"] == "rejected"
+    assert body["approvals"] == []
+    assert body["current_approver_id"] is None
+    assert body["rejection_reason"] == "Not justified"
+    assert api.get(e["id"], EMP1).json() == body
+
+
+@spec
+@pytest.mark.ac("AC5")
+@pytest.mark.parametrize("raw,json_body", [(None, {"reason": ""}), (b"not json", None)],
+                         ids=["empty-reason", "not-json"])
+def test_first_approver_reject_with_invalid_reason_is_403_not_422(api, raw, json_body):
+    """AC5: "Given a two-approval expense after its first approval, When the first approver calls
+    approve or reject, Then the response is `403` `forbidden` with no change ..." (§D6 check order:
+    step 5, the caller is not the current approver, precedes step 6, reason validation)."""
+    e = api.submit_ok(EMP1, amount="1500.00")
+    ok(api.approve(e["id"], MGR_ENG))
+    before = api.snapshot(e["id"], EMP1)
+    r = api.post_raw(f"/expenses/{e['id']}/reject", MGR_ENG, content=raw, json=json_body)
+    api.err(r, 403, "forbidden", None)
+    assert_unchanged(api, e["id"], EMP1, before)
+
+
+@spec
+@pytest.mark.ac("AC2")
+def test_first_approval_at_converted_limit_boundary(api):
+    """AC2: "Given a pending two-approval expense with no approvals whose current approver is within
+    limit and has a manager M, When that approver calls approve, Then the response is `200` with
+    `status` `"pending"`, `approvals` `[<approver>]` and `current_approver_id` M, and a
+    `first_approval` event is appended ..." (`"4629.62"` EUR, exact 4999.9896: at or above the
+    1000.00 threshold and within u-mgr-eng's 5000.00 limit)."""
+    e = api.submit_ok(EMP1, amount="4629.62", currency="EUR")
+    assert e["approvals_required"] == 2
+    body = ok(api.approve(e["id"], MGR_ENG))
+    assert body["status"] == "pending"
+    assert body["approvals"] == [MGR_ENG]
+    assert body["current_approver_id"] == VP
+    events = api.events(e["id"], EMP1)
+    assert len(events) == 2
+    assert_event(events[1], seq=2, event="first_approval", actor=MGR_ENG, from_status="pending",
+                 to_status="pending", assigned_to=VP)

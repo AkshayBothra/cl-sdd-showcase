@@ -18,6 +18,9 @@ above the seed's two_level_threshold_usd (1000.00) are marked superseded_by("SPE
 SPEC-004 turns that approval into a first approval.
 """
 
+import re
+from datetime import datetime, timedelta
+
 import pytest
 
 
@@ -48,6 +51,34 @@ def assert_event(ev, *, seq, event, actor, from_status, to_status, assigned_to, 
     assert ev["to_status"] == to_status
     assert ev["assigned_to"] == assigned_to
     assert ev["reason"] == reason
+    if ev["event"] != "submitted":
+        assert_event_time(ev)
+
+
+# api §6.4: `YYYY-MM-DDTHH:MM:SS`, optional fraction of up to six digits, ending in `Z`.
+AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z")
+
+
+def parse_at(value):
+    """Parse an api §6.4 timestamp into a naive UTC datetime (for ordering)."""
+    base, _, frac = value[:-1].partition(".")
+    return (datetime.strptime(base, "%Y-%m-%dT%H:%M:%S")
+            + timedelta(microseconds=int(frac.ljust(6, "0"))))
+
+
+def assert_event_time(ev):
+    """api §6.4: the event's `at` is a timestamp string in the contract's format."""
+    at = ev["at"]
+    assert isinstance(at, str) and AT_RE.fullmatch(at), ev
+    parse_at(at)  # a real calendar date and time
+
+
+def assert_history_times(events):
+    """api §6.4 and §9: every event after the `submitted` one has a well-formed `at`, never earlier
+    than the `at` of the previous event."""
+    for prev, ev in zip(events, events[1:]):
+        assert_event_time(ev)
+        assert parse_at(prev["at"]) <= parse_at(ev["at"]), (prev, ev)
 
 
 def ok(resp):
@@ -650,7 +681,10 @@ def test_lower_chain_member_after_escalation_cannot_act(api):
 def test_expense_with_null_approver_cannot_be_acted_on(api, action):
     """AC5: "... or by a user who can see it, on an expense whose `current_approver_id` is `null`,
     Then the response is `403` with `error.code` `"forbidden"` and `field` `null`, with no change."
-    (u-ceo has no manager; only u-ceo can see their own expense)."""
+    (u-ceo has no manager and submits it, so only u-ceo can see it. Note: because the only user
+    who can see it is its submitter, it is §D6 step 3 (the caller is the submitter) that decides
+    the `403` here, not step 5 (the caller is not the current approver / `current_approver_id` is
+    `null`); this test checks that the outcome is `403 forbidden` with no change.)"""
     e = api.submit_ok(CEO, amount="50.00")
     assert e["current_approver_id"] is None
     before = api.snapshot(e["id"], CEO)
@@ -850,3 +884,149 @@ def test_reject_final_expense_with_invalid_reason_is_409_not_422(api, final):
     r = api.post_raw(f"/expenses/{e['id']}/reject", MGR_ENG, content=b"")
     api.err(r, 409, "invalid_state", None)
     assert_unchanged(api, e["id"], EMP1, before)
+
+
+# ---------------------------------------------------------------------------
+# 401 unauthenticated on approve, reject and GET /approvals (§D6 step 1, api §4)
+#
+# Marked AC5: of AC5 and AC6, AC5 is the criterion whose text is about authorization, i.e. which
+# callers may perform approve or reject at all (everyone else gets `403 forbidden`). AC6 is about
+# visibility (which seeded users may see an expense, `404 not_found`). A caller with no valid
+# identity is the first case of "may not act" (§D6 check order: 401 precedes every other check).
+# ---------------------------------------------------------------------------
+
+BAD_IDENTITIES = [
+    pytest.param(None, id="missing"),
+    pytest.param("", id="empty"),
+    pytest.param("u-nobody", id="unknown"),
+    pytest.param("U-MGR-ENG", id="wrong-case"),
+]
+
+
+@spec
+@pytest.mark.ac("AC5")
+@pytest.mark.parametrize("user", BAD_IDENTITIES)
+def test_approve_bad_identity_is_401(api, user):
+    """AC5: "Given a pending expense, When approve or reject is called by ... Then the response is
+    `403` ..." — marked AC5 because AC5 is the authorization criterion (who may approve or reject),
+    whereas AC6 covers visibility (`404`). §D6 step 1 / api §4: with `X-User-Id` missing, empty,
+    unknown or in the wrong case, approve gets `401` `unauthenticated` with `field` `null`, with no
+    change."""
+    e = api.submit_ok(EMP1, amount="90.00")
+    before = api.snapshot(e["id"], EMP1)
+    api.err(api.approve(e["id"], user), 401, "unauthenticated", None)
+    assert_unchanged(api, e["id"], EMP1, before)
+
+
+@spec
+@pytest.mark.ac("AC5")
+@pytest.mark.parametrize("user", BAD_IDENTITIES)
+def test_reject_bad_identity_is_401(api, user):
+    """AC5: "Given a pending expense, When approve or reject is called by ... Then the response is
+    `403` ..." — marked AC5 because AC5 is the authorization criterion (who may approve or reject),
+    whereas AC6 covers visibility (`404`). §D6 step 1 / api §4: reject with a valid reason and a
+    missing, empty, unknown or wrong-case `X-User-Id` gets `401` `unauthenticated` with `field`
+    `null`, with no change."""
+    e = api.submit_ok(EMP1, amount="91.00")
+    before = api.snapshot(e["id"], EMP1)
+    api.err(api.reject(e["id"], user, "valid reason"), 401, "unauthenticated", None)
+    assert_unchanged(api, e["id"], EMP1, before)
+
+
+@spec
+@pytest.mark.ac("AC5")
+@pytest.mark.parametrize("user", BAD_IDENTITIES)
+def test_reject_bad_identity_and_invalid_body_is_401(api, user):
+    """AC5: "Given a pending expense, When approve or reject is called by ... Then the response is
+    `403` ..." — marked AC5 because AC5 is the authorization criterion (who may approve or reject),
+    whereas AC6 covers visibility (`404`). §D6 check order: identity (step 1, `401`) comes before
+    reason validation (step 6, `422`), so a bad identity with an invalid body gets `401`
+    `unauthenticated`, with no change."""
+    e = api.submit_ok(EMP1, amount="92.00")
+    before = api.snapshot(e["id"], EMP1)
+    path = f"/expenses/{e['id']}/reject"
+    api.err(api.post_raw(path, user, content=b"not json"), 401, "unauthenticated", None)
+    api.err(api.post_raw(path, user, json={"reason": ""}), 401, "unauthenticated", None)
+    assert_unchanged(api, e["id"], EMP1, before)
+
+
+@spec
+@pytest.mark.ac("AC5")
+@pytest.mark.parametrize("user", BAD_IDENTITIES)
+def test_reject_bad_identity_on_nonexistent_id_is_401_not_404(api, user):
+    """AC5: "Given a pending expense, When approve or reject is called by ... Then the response is
+    `403` ..." — marked AC5 because AC5 is the authorization criterion (who may approve or reject),
+    whereas AC6 covers visibility (`404`). §D6 check order / api §4: identity (step 1) comes before
+    existence (step 2), so reject of an id that does not exist with a bad `X-User-Id` gets `401`
+    `unauthenticated`, never `404`."""
+    e = api.submit_ok(EMP1, amount="93.00")
+    for path_id in (e["id"] + 1_000_000, "abc"):
+        api.err(api.reject(path_id, user, "valid reason"), 401, "unauthenticated", None)
+
+
+@spec
+@pytest.mark.ac("AC5")
+@pytest.mark.parametrize("user", BAD_IDENTITIES)
+def test_approvals_bad_identity_is_401(api, user):
+    """AC5: "... When approve or reject is called by ... Then the response is `403` ..." — marked
+    AC5 because AC5 is the authorization criterion of SPEC-002 (who may act on an expense), whereas
+    AC6 covers visibility (`404`); `GET /approvals` is the queue of those actions. api §4: every
+    endpoint except `GET /health` answers a missing, empty, unknown or wrong-case `X-User-Id` with
+    `401` `unauthenticated` and `field` `null`."""
+    api.submit_ok(EMP1, amount="94.00")  # u-mgr-eng's queue is not empty
+    api.err(api.approvals(user), 401, "unauthenticated", None)
+
+
+# ---------------------------------------------------------------------------
+# History timestamps of the events after submission (api §6.4, §9)
+# ---------------------------------------------------------------------------
+
+@spec
+@pytest.mark.ac("AC2")
+@pytest.mark.ac("AC3")
+def test_escalated_and_approved_events_have_ordered_timestamps(api):
+    """AC2: "... and an `approved` event is appended ..."; AC3: "... and an `escalated` event is
+    appended ..." (api §6.4: each `at` is a UTC timestamp in the contract format; api §9: never
+    earlier than the `at` of the previous event). 50.00 USD: u-mgr-zero escalates, u-mgr-eng
+    approves."""
+    e = api.submit_ok(EMP6, amount="50.00")
+    ok(api.approve(e["id"], MGR_ZERO))
+    ok(api.approve(e["id"], MGR_ENG))
+    events = api.events(e["id"], EMP6)
+    assert [ev["event"] for ev in events] == ["submitted", "escalated", "approved"]
+    assert_history_times(events)
+
+
+@spec
+@pytest.mark.ac("AC4")
+def test_rejected_event_has_ordered_timestamp(api):
+    """AC4: "... and a `rejected` event with that `reason` is appended ..." (api §6.4: each `at` is a
+    UTC timestamp in the contract format; api §9: never earlier than the `at` of the previous
+    event). 7000.00 USD: u-mgr-eng escalates, u-vp-ops rejects."""
+    e = api.submit_ok(EMP1, amount="7000.00")
+    ok(api.approve(e["id"], MGR_ENG))
+    ok(api.reject(e["id"], VP, "too expensive"))
+    events = api.events(e["id"], EMP1)
+    assert [ev["event"] for ev in events] == ["submitted", "escalated", "rejected"]
+    assert_history_times(events)
+
+
+# ---------------------------------------------------------------------------
+# Reject body with a non-JSON Content-Type (§D6: Content-Type is not checked)
+# ---------------------------------------------------------------------------
+
+@spec
+@pytest.mark.ac("AC4")
+def test_reject_valid_body_with_non_json_content_type_succeeds(api):
+    """AC4: "Given a pending expense, When its current approver calls `POST /expenses/{id}/reject`
+    with a valid `reason`, Then the response is `200` with `status` `"rejected"`,
+    `current_approver_id` `null` and `rejection_reason` equal to the reason sent ..." (§D6:
+    `Content-Type` is not checked; the body is parsed as JSON)."""
+    e = api.submit_ok(EMP1, amount="95.00")
+    headers = {**api.h(MGR_ENG), "Content-Type": "text/plain"}
+    r = api.client.post(f"/expenses/{e['id']}/reject", content=b'{"reason": "Missing receipt"}',
+                        headers=headers)
+    body = ok(r)
+    assert body["status"] == "rejected"
+    assert body["current_approver_id"] is None
+    assert body["rejection_reason"] == "Missing receipt"

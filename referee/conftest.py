@@ -101,7 +101,6 @@ class Api:
 def assert_error(resp, status, code, field=None):
     assert resp.status_code == status, resp.text
     body = resp.json()
-    assert set(body.keys()) == {"error"}, body
     err = body["error"]
     assert err["code"] == code, body
     assert isinstance(err["message"], str), body

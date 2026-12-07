@@ -1,0 +1,134 @@
+{
+  "duration_api_ms": 172904,
+  "stop_reason": "end_turn",
+  "session_id": "19197dc8-239a-4191-ab94-b1e7d092b53b",
+  "total_cost_usd": 1.3572516,
+  "usage": {
+    "input_tokens": 38,
+    "cache_creation_input_tokens": 80902,
+    "cache_read_input_tokens": 1378918,
+    "output_tokens": 21705,
+    "output_tokens_details": {
+      "thinking_tokens": 6582
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 80902,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 1302,
+        "cache_read_input_tokens": 98150,
+        "cache_creation_input_tokens": 340,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 340
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 38,
+      "outputTokens": 21705,
+      "cacheReadInputTokens": 1378918,
+      "cacheCreationInputTokens": 80902,
+      "webSearchRequests": 0,
+      "costUSD": 1.3572516,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 6582,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 80902,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_016GiQjm6irEbixrg2tYTbkX",
+      "tool_input": {
+        "command": "ls -R referee_out specs contracts seed && wc -l referee_out/* specs/* contracts/* seed/*",
+        "description": "List project files and sizes"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01Xj5hykWNLi14kFRUgFvkBv",
+      "tool_input": {
+        "command": "cat >> /c/work-ref/62cd401e/referee_out/test_spec002_approvals.py <<'EOF'\n\n\n# ---------------------------------------------------------------------------\n# 401 unauthenticated on approve, reject and GET /approvals (\u00a7D6 step 1, api \u00a74)\n#\n# Marked AC5: of AC5 and AC6, AC5 is the criterion whose text is about authorization, i.e. which\n# callers may perform approve or reject at all (everyone else gets `403 forbidden`). AC6 is about\n# visibility (which seeded users may see an expense, `404 not_found`). A caller with no valid\n# identity is the first case of \"may not act\" (\u00a7D6 check order: 401 precedes every other check).\n# ---------------------------------------------------------------------------\n\nBAD_IDENTITIES = [\n    pytest.param(None, id=\"missing\"),\n    pytest.param(\"\", id=\"empty\"),\n    pytest.param(\"u-nobody\", id=\"unknown\"),\n    pytest.param(\"U-MGR-ENG\", id=\"wrong-case\"),\n]\n\n\n@spec\n@pytest.mark.ac(\"AC5\")\n@pytest.mark.parametrize(\"user\", BAD_IDENTITIES)\ndef test_approve_bad_identity_is_401(api, user):\n    \"\"\"AC5: \"Given a pending expense, When approve or reject is called by ... Then the response is\n    `403` ...\" \u2014 AC5 is the authorization criterion for approve/reject (see the section note: chosen\n    over AC6, which covers visibility). \u00a7D6 step 1 / api \u00a74: with `X-User-Id` missing, empty,\n    unknown or in the wrong case, approve gets `401` `unauthenticated` with `field` `null`, with no\n    change.\"\"\"\n    e = api.submit_ok(EMP1, amount=\"90.00\")\n    before = api.snapshot(e[\"id\"], EMP1)\n    api.err(api.approve(e[\"id\"], user), 401, \"unauthenticated\", None)\n    assert_unchanged(api, e[\"id\"], EMP1, before)\n\n\n@spec\n@pytest.mark.ac(\"AC5\")\n@pytest.mark.parametrize(\"user\", BAD_IDENTITIES)\ndef test_reject_bad_identity_is_401(api, user):\n    \"\"\"AC5: \"Given a pending expense, When approve or reject is called by ... Then the response is\n    `403` ...\" \u2014 AC5 is the authorization criterion for approve/reject (chosen over AC6, which covers\n    visibility). \u00a7D6 step 1 / api \u00a74: reject with a valid reason and a missing, empty, unknown or\n    wrong-case `X-User-Id` gets `401` `unauthenticated` with `field` `null`, with no change.\"\"\"\n    e = api.submit_ok(EMP1, amount=\"91.00\")\n    before = api.snapshot(e[\"id\"], EMP1)\n    api.err(api.reject(e[\"id\"], user, \"valid reason\"), 401, \"unauthenticated\", None)\n    assert_unchanged(api, e[\"id\"], EMP1, before)\n\n\n@spec\n@pytest.mark.ac(\"AC5\")\n@pytest.mark.parametrize(\"user\", BAD_IDENTITIES)\ndef test_reject_bad_identity_and_invalid_body_is_401(api, user):\n    \"\"\"AC5: \"Given a pending expense, When approve or reject is called by ... Then the response is\n    `403` ...\" \u2014 AC5 is the authorization criterion for approve/reject (chosen over AC6, which covers\n    visibility). \u00a7D6 check order: the identity check (step 1, `401`) comes before reason validation\n    (step 6, `422`), so a bad identity with an invalid body gets `401` `unauthenticated`, with no\n    change.\"\"\"\n    e = api.submit_ok(EMP1, amount=\"92.00\")\n    before = api.snapshot(e[\"id\"], EMP1)\n    path = f\"/expenses/{e['id']}/reject\"\n    api.err(api.post_raw(path, user, content=b\"not json\"), 401, \"unauthenticated\", None)\n    api.err(api.post_raw(path, user, json={\"reason\": \"\"}), 401, \"unauthenticated\", None)\n    assert_unchanged(api, e[\"id\"], EMP1, before)\n\n\n@spec\n@pytest.mark.ac(\"AC5\")\n@pytest.mark.parametrize(\"user\", BAD_IDENTITIES)\ndef test_reject_bad_identity_on_nonexistent_id_is_401_not_404(api, user):\n    \"\"\"AC5: \"Given a pending expense, When approve or reject is called by ... Then the response is\n    `403` ...\" \u2014 AC5 is the authorization criterion for approve/reject (chosen over AC6, which covers\n    visibility). \u00a7D6 check order / api \u00a74: the identity check (step 1) comes before the existence\n    check (step 2), so reject of an id that does not exist with a bad `X-User-Id` gets `401`\n    `unauthenticated`, never `404`.\"\"\"\n    e = api.submit_ok(EMP1, amount=\"93.00\")\n    for path_id in (e[\"id\"] + 1_000_000, \"abc\"):\n        api.err(api.reject(path_id, user, \"valid reason\"), 401, \"unauthenticated\", None)\n\n\n@spec\n@pytest.mark.ac(\"AC5\")\n@pytest.mark.parametrize(\"user\", BAD_IDENTITIES)\ndef test_approvals_bad_identity_is_401(api, user):\n    \"\"\"AC5: \"... When approve or reject is called by ... Then the response is `403` ...\" \u2014 AC5 is\n    the authorization criterion of SPEC-002 (chosen over AC6, which covers visibility); `GET\n    /approvals` is the approver's queue for those actions. api \u00a74: every endpoint except `GET\n    /health` answers a missing, empty, unknown or wrong-case `X-User-Id` with `401`\n    `unauthenticated` and `field` `null`.\"\"\"\n    api.submit_ok(EMP1, amount=\"94.00\")  # MGR_ENG's queue is not empty\n    api.err(api.approvals(user), 401, \"unauthenticated\", None)\n\n\n# ---------------------------------------------------------------------------\n# History timestamps of the events after submission (api \u00a76.4, \u00a79)\n# ---------------------------------------------------------------------------\n\n@spec\n@pytest.mark.ac(\"AC2\")\n@pytest.mark.ac(\"AC3\")\ndef test_escalated_and_approved_events_have_ordered_timestamps(api):\n    \"\"\"AC2: \"... and an `approved` event is appended ...\"; AC3: \"... and an `escalated` event is\n    appended ...\" (api \u00a76.4: each `at` is a UTC timestamp in the contract format; api \u00a79: never\n    earlier than the `at` of the previous event). 50.00 USD: u-mgr-zero escalates, u-mgr-eng\n    approves.\"\"\"\n    e = api.submit_ok(EMP6, amount=\"50.00\")\n    ok(api.approve(e[\"id\"], MGR_ZERO))\n    ok(api.approve(e[\"id\"], MGR_ENG))\n    events = api.events(e[\"id\"], EMP6)\n    assert [ev[\"event\"] for ev in events] == [\"submitted\", \"escalated\", \"approved\"]\n    assert_history_times(events)\n\n\n@spec\n@pytest.mark.ac(\"AC4\")\ndef test_rejected_event_has_ordered_timestamp(api):\n    \"\"\"AC4: \"... and a `rejected` event with that `reason` is appended ...\" (api \u00a76.4: each `at` is a\n    UTC timestamp in the contract format; api \u00a79: never earlier than the `at` of the previous\n    event). 7000.00 USD: u-mgr-eng escalates, u-vp-ops rejects.\"\"\"\n    e = api.submit_ok(EMP1, amount=\"7000.00\")\n    ok(api.approve(e[\"id\"], MGR_ENG))\n    ok(api.reject(e[\"id\"], VP, \"too expensive\"))\n    events = api.events(e[\"id\"], EMP1)\n    assert [ev[\"event\"] for ev in events] == [\"submitted\", \"escalated\", \"rejected\"]\n    assert_history_times(events)\n\n\n# ---------------------------------------------------------------------------\n# Reject body with a non-JSON Content-Type (\u00a7D6: Content-Type is not checked)\n# ---------------------------------------------------------------------------\n\n@spec\n@pytest.mark.ac(\"AC4\")\ndef test_reject_valid_body_with_non_json_content_type_succeeds(api):\n    \"\"\"AC4: \"Given a pending expense, When its current approver calls `POST /expenses/{id}/reject`\n    with a valid `reason`, Then the response is `200` with `status` `\"rejected\"`,\n    `current_approver_id` `null` and `rejection_reason` equal to the reason sent ...\" (\u00a7D6:\n    `Content-Type` is not checked; the body is parsed as JSON).\"\"\"\n    e = api.submit_ok(EMP1, amount=\"95.00\")\n    headers = {**api.h(MGR_ENG), \"Content-Type\": \"text/plain\"}\n    r = api.client.post(f\"/expenses/{e['id']}/reject\", content=b'{\"reason\": \"Missing receipt\"}',\n                        headers=headers)\n    body = ok(r)\n    assert body[\"status\"] == \"rejected\"\n    assert body[\"current_approver_id\"] is None\n    assert body[\"rejection_reason\"] == \"Missing receipt\"\nEOF",
+        "description": "Append new SPEC-002 tests"
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_01EFaiQ6Y7Rk1ZS76aPfR3RB",
+      "tool_input": {
+        "command": "python -m pytest referee_out --collect-only -q | Select-Object -Last 5; python -c \"import sys; sys.path.insert(0,'referee_out'); import test_spec004_two_level as t; print(t.parse_at('2026-12-06T10:15:30.123Z'), t.parse_at('2026-12-06T10:15:30Z')); t.assert_event_time({'at':'2026-12-06T10:15:30.123456Z'}); t.assert_history_times([{'at':'2026-12-06T10:15:30Z'},{'at':'2026-12-06T10:15:30.000001Z'}]); print('ok')\"",
+        "description": "Collect tests and sanity-check timestamp helpers"
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_011AwvjshaLKtyfpsj9EWzDt",
+      "tool_input": {
+        "command": "python -m pytest referee_out --collect-only -q",
+        "description": "Collect tests"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 31,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "I've applied all six owner decisions in place in `referee_out/`. The suite now collects 357 tests with `python -m pytest referee_out --collect-only -q`. None of the tests have been run, since there's no app to run them against.\n\n**F2 (`conftest.py`):** I removed only the `set(body.keys()) == {\"error\"}` line from `assert_error`. It still requires the `error` object with `code`, a string `message`, and `field` (always present, with the expected value).\n\n**F1 (SPEC-002, added at the end of the file):** the bad identities are missing, empty, `u-nobody` (unknown) and `U-MGR-ENG` (wrong case). There are five new tests:\n- approve\n- reject with a valid reason\n- reject with an invalid body (not JSON, and `{\"reason\": \"\"}`)\n- reject on a nonexistent id (`+1000000` and `abc`), expecting 401 and never 404\n- `GET /approvals`\n\nThe approve and reject tests also check that nothing changed. All are marked `spec(\"SPEC-002\")` and `ac(\"AC5\")`. The docstrings say why: AC5 is the criterion about who may approve or reject (403 `forbidden`), while AC6 is about who can see an expense (404).\n\n**F4 (SPEC-002 and SPEC-004):**\n- **`at` format:** `assert_event` keeps its signature and existing checks. It now also checks the `at` format for every event that isn't `submitted`, so the existing history assertions get this check too. The format check also confirms the value is a real date and time.\n- **Order:** `assert_event` only sees one event, so it can't check order. A new helper, `assert_history_times`, checks that each event's `at` is not earlier than the previous one's. Only new tests use it: two in SPEC-002 (escalate then approve, escalate then reject) and two in SPEC-004 (escalate, first approval, approve; first approval then reject).\n\n**F7:**\n- **(a)** SPEC-004, AC5: rejecting a 1500.00 two-approval expense before any approval leaves `approvals == []`.\n- **(b)** SPEC-004, AC5: after a first approval, the first approver rejecting with `{\"reason\": \"\"}` or a non-JSON body gets 403, not 422, and nothing changes.\n- **(c)** SPEC-002, AC4: a valid reject body sent with `Content-Type: text/plain` returns 200 `rejected`.\n- **(d)** SPEC-004, AC2: approving `\"4629.62\"` EUR (exact 4999.9896) gives a `first_approval`, with `approvals == [u-mgr-eng]`, `u-vp-ops` as the next approver, and the matching event.\n\nNone of the new tests needed `superseded_by`, because SPEC-004 doesn't change any of their expected results.\n\n**F5:** only the docstring of `test_expense_with_null_approver_cannot_be_acted_on` changed. It now says step 3 (the caller is the submitter) decides the 403, not step 5.\n\nThings to know:\n- **No before/after code comparison:** `referee_out/` isn't committed in git, so I had nothing to compare the existing tests against. The edits were limited to the conftest line, that one docstring, new imports and helpers, the `assert_event` addition, and tests added at the end of the SPEC-002 and SPEC-004 files. The SPEC-001 file is unchanged.\n- **Cleanup:** checking collection created a `__pycache__` folder in `referee_out/`, which breaks the no-sub-directories rule, so I deleted it. Running pytest there again will recreate it.",
+  "ttft_ms": 1338,
+  "type": "result",
+  "duration_ms": 178713,
+  "uuid": "f766d41b-e263-492f-af4f-9a8afbd6777f",
+  "ttft_stream_ms": 1045,
+  "time_to_request_ms": 590,
+  "first_content_frame_ms": 1046,
+  "queued_turn_count": 0,
+  "result_index": 0
+}
