@@ -1,5 +1,6 @@
 """python -m harness run --arm baseline|clsdd --run N | run-all --n N  (resumable: rerun to resume)
-| analyze [--runs runs] [--out data] [--skip-referee]  (referee stages, then data/*.csv)."""
+| analyze [--runs runs] [--out data] [--skip-referee]  (referee stages, then data/*.csv)
+| preconditions [--no-smoke]  (plan Task 8 Step 1: runs/preconditions.json; exit 1 on a failure)."""
 from __future__ import annotations
 
 import argparse
@@ -8,13 +9,33 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import analyze, arms
+from . import analyze, arms, isolation
 from .workspace import DEFAULT_RUNS_ROOT, LeakError
 
 
+def _inside(p: Path, root: Path) -> bool:
+    p, root = Path(os.path.normcase(str(p))), Path(os.path.normcase(str(root)))
+    return p == root or root in p.parents
+
+
+def dirty_exempt(records_dir: str | None, harness_dir: str | None, repo: Path = arms.REPO) -> bool:
+    """A dirty harness tree is allowed only for a dry run: --records-dir AND --harness-dir both
+    given and both resolving outside <repo>/runs and <repo>/.harness (where real runs record)."""
+    if not records_dir or not harness_dir:
+        return False
+    repo = Path(repo).resolve()
+    real = [repo / d for d in arms.HARNESS_OUTPUTS]
+    return not any(_inside(Path(d).resolve(), r) for d in (records_dir, harness_dir) for r in real)
+
+
 def _preflight(clsdd_repo: Path, real_run: bool = True) -> None:
-    """Refuse a run before any agent session if the token is missing or CL-SDD is dirty; a real
-    run (no dry-run options) also refuses a dirty harness repo (run outputs ignored)."""
+    """Refuse a run before any agent session if the token is missing, CL-SDD is dirty or a machine
+    managed-settings file exists; unless the run is dirty-exempt (dirty_exempt), also refuse a
+    dirty harness repo (run outputs ignored)."""
+    managed = isolation.managed_settings_problems()
+    if managed:
+        sys.exit("isolation: " + "; ".join(managed) + " (hooks or user config would reach every "
+                 "session); remove it before any run")
     if not os.environ.get("CLSDD_CLAUDE_TOKEN"):
         sys.exit("CLSDD_CLAUDE_TOKEN is not set: run `claude setup-token` and export the token "
                  "as CLSDD_CLAUDE_TOKEN before a real run")
@@ -28,7 +49,8 @@ def _preflight(clsdd_repo: Path, real_run: bool = True) -> None:
         commit, dirty = arms.harness_state(arms.REPO)
         if dirty or commit is None:
             sys.exit(f"harness repo {arms.REPO} is dirty (or not a git repo); a real run needs a "
-                     "committed harness: commit first (dry-run options may run dirty)")
+                     "committed harness: commit first (only a dry run with --records-dir and "
+                     "--harness-dir outside <repo>/runs and <repo>/.harness may run dirty)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -63,18 +85,28 @@ def main(argv: list[str] | None = None) -> int:
                    help="CL-SDD source repo for mutation (default %(default)s)")
     z.add_argument("--referee-dir", default=None,
                    help="referee suite with its SHA256SUMS (default <repo>/referee)")
+    q = sub.add_parser("preconditions", help="plan Task 8 Step 1 checks + a fresh smoke run")
+    q.add_argument("--clsdd-repo", default=str(arms.DEFAULT_CLSDD_REPO),
+                   help="CL-SDD source repo (default %(default)s)")
+    q.add_argument("--out", default=str(arms.REPO / "runs"),
+                   help="where preconditions.json, env-freeze.txt and the smoke go (default %(default)s)")
+    q.add_argument("--no-smoke", action="store_true",
+                   help="skip the smoke session (recorded as a failed check)")
     args = p.parse_args(argv)
     if args.cmd == "analyze":
         return _analyze(args)
+    if args.cmd == "preconditions":
+        from . import preconditions
+        return preconditions.main(arms.REPO, Path(args.clsdd_repo), Path(args.out),
+                                  smoke=not args.no_smoke)
 
     opt = (lambda v: Path(v).resolve() if v else None)
     settings = arms.Settings(clsdd_repo=Path(args.clsdd_repo), specs=tuple(args.specs),
                              specs_dir=opt(args.specs_dir), snapshots_root=opt(args.records_dir),
                              harness_dir=opt(args.harness_dir), gate_file=opt(args.gate_file))
     runs_root = Path(args.runs_root)
-    real_run = (tuple(args.specs) == arms.SPECS and not any(
-        (args.specs_dir, args.records_dir, args.harness_dir, args.gate_file)))
-    _preflight(settings.clsdd_repo, real_run=real_run)
+    _preflight(settings.clsdd_repo,
+               real_run=not dirty_exempt(args.records_dir, args.harness_dir, arms.REPO))
     try:
         if args.cmd == "run":
             fn = arms.run_baseline if args.arm == "baseline" else arms.run_clsdd

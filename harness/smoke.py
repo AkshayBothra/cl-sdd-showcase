@@ -5,8 +5,10 @@ fresh per-run config dir, --strict-mcp-config with an empty server map, the same
 with `--output-format stream-json --verbose`, in a fresh neutral directory. It then checks the
 `system`/`init` event: no plugins, no MCP servers, no slash command / skill / agent that comes
 from the user's own Claude config (~/.claude) or a plugin, and no memory (CLAUDE.md) file
-reported. The full init event (token redacted) is written to <out>/init-event.json and the
-verdict to <out>/smoke.json. Exit 0 = isolated, 1 = contamination found, 2 = no init event.
+reported; the isolated config dir's remote-settings.json is `{}` or absent, and no machine
+managed-settings.json exists (harness.isolation). The full init event (token redacted) is written
+to <out>/init-event.json and the verdict to <out>/smoke.json. Exit 0 = isolated, 1 = contamination
+found, 2 = no init event.
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import claude_run
+from . import claude_run, isolation
 from .env import ARM_VENV
 
 PROMPT = "Reply with the word READY."
@@ -179,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
             problems.append(f"rule files in ancestors of the session cwd: {ancestors}")
         if any(Path(f).name.upper() == "CLAUDE.MD" for f in cfg_files):
             problems.append(f"CLAUDE.md in the fresh config dir: {cfg_files}")
+        problems += isolation.remote_settings_problems(cfg)
+        problems += isolation.managed_settings_problems()
         verdict = {
             "isolated": not problems, "problems": problems, "exit_code": r.returncode,
             "claude_version": claude_run.cli_version(),
@@ -217,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
             probe_problems.append(f"memory probe did not answer NONE: {ptext[:300]!r}")
         if any(ln in ptext for ln in user_lines):
             probe_problems.append("memory probe quoted the user's ~/.claude/CLAUDE.md")
+        probe_problems += isolation.remote_settings_problems(cfg)
         verdict["probe"] = {"prompt": PROBE, "exit_code": pr.returncode, "result_text": ptext,
                             "cost_usd": pres.get("total_cost_usd"),
                             "num_turns": pres.get("num_turns"), "problems": probe_problems}
