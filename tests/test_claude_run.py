@@ -128,7 +128,8 @@ def test_missing_token_exits_clearly(tmp_path, monkeypatch):
     assert "CLSDD_CLAUDE_TOKEN" in str(e.value)
 
 
-def test_config_dir_clean(tmp_path):
+def test_config_dir_clean(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_NO_TRANSCRIPT", "1")  # the session's own transcript is not stale
     cfg = tmp_path / "cfg" / "ws"
     cfg.mkdir(parents=True, exist_ok=True)
     (cfg / "stale.json").write_text("x")
@@ -178,3 +179,52 @@ def test_child_env_has_no_repo_path_even_with_pwd(monkeypatch):
     e = claude_run.build_env(claude_run.REPO, "t", Path("C:/cfg/x"), Path("C:/armvenv"))
     for v in e.values():
         assert str(claude_run.REPO).lower() not in v.lower()
+
+
+def test_cli_version_cached_per_process_including_failure(monkeypatch):
+    calls = []
+
+    class R:
+        returncode, stdout = 1, ""
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return R()
+    monkeypatch.setattr(claude_run, "_VERSIONS", {})
+    monkeypatch.setenv("HARNESS_CLAUDE_CMD", json.dumps(["no-such-claude"]))
+    monkeypatch.setattr(claude_run.subprocess, "run", fake_run)
+    assert claude_run.cli_version() is None and claude_run.cli_version() is None
+    assert len(calls) == 1, "a failed version read is cached, not retried per session"
+
+    def boom(cmd, **kw):
+        calls.append(cmd)
+        raise OSError("gone")
+    monkeypatch.setattr(claude_run.subprocess, "run", boom)
+    monkeypatch.setenv("HARNESS_CLAUDE_CMD", json.dumps(["other-claude"]))
+    assert claude_run.cli_version() is None and claude_run.cli_version() is None
+    assert len(calls) == 2
+
+
+def test_transcript_archived_before_next_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_TOOLS", json.dumps(
+        [["Bash", {"command": "echo " + TOKEN}], ["Read", {"file_path": "app/main.py"}]]))
+    r = _run(tmp_path, transcript_dir=tmp_path / "tr")
+    m = r.transcripts
+    assert m["session_found"] and m["note"] is None and len(m["files"]) == 1
+    f = tmp_path / "tr" / "session-001" / m["files"][0]
+    assert f.name == "sess-1.jsonl" and "[REDACTED]" in f.read_text() and TOKEN not in f.read_text()
+    assert json.loads((tmp_path / "tr" / "session-001" / "transcripts.json").read_text()) == m
+    r2 = _run(tmp_path, transcript_dir=tmp_path / "tr")  # recreates the config dir
+    assert r2.transcripts["session_found"] and f.is_file(), "first archive survives"
+    assert (tmp_path / "tr" / "session-002" / r2.transcripts["files"][0]).is_file()
+
+
+def test_transcript_missing_is_said_not_guessed(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_NO_TRANSCRIPT", "1")
+    r = _run(tmp_path, transcript_dir=tmp_path / "tr")
+    assert r.transcripts["files"] == [] and not r.transcripts["session_found"]
+    assert "no transcript jsonl" in r.transcripts["note"]
+
+
+def test_no_archive_without_transcript_dir(tmp_path):
+    assert _run(tmp_path).transcripts is None

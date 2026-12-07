@@ -123,7 +123,9 @@ def test_baseline_one_session_per_spec(tmp_path, tmp_path_factory, monkeypatch, 
         assert (d / "code" / "app" / "__main__.py").is_file()
         assert (d / "code" / "tests" / "fast").is_dir()
         assert (d / ".done" / "session").is_file() and (d / ".done" / "snapshot").is_file()
-        assert not (d / "cycles").exists()
+        # no trace/verify cycles: cycles/1 holds only the archived baseline transcript (8-prep d)
+        assert [p.relative_to(d).as_posix() for p in (d / "cycles").iterdir()] == ["cycles/1"]
+        assert [p.name for p in (d / "cycles" / "1").iterdir()] == ["transcripts"]
         slug = spec.lower().replace("-", "_")
         assert f"test_{slug}.py" in (d / "code" / "spec.diff").read_text()
     # SPEC-001's diff holds the app; later specs only their own change
@@ -707,8 +709,49 @@ def test_cli_dry_run_may_be_dirty(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(arms, "run_baseline", lambda run, root, repo, s: seen.append(s))
     cli.main(["run", "--arm", "baseline", "--run", "1", "--specs", "SPEC-000",
-              "--specs-dir", str(tmp_path / "specs"), "--records-dir", str(tmp_path / "rec")])
+              "--specs-dir", str(tmp_path / "specs"), "--records-dir", str(tmp_path / "rec"),
+              "--harness-dir", str(tmp_path / "hd")])
     assert seen
+
+
+@pytest.mark.parametrize("extra", [
+    [],                                                         # real run
+    ["--records-dir", "REC"],                                   # harness dir missing
+    ["--harness-dir", "HD"],                                    # records dir missing
+    ["--records-dir", "REPO/runs/dry", "--harness-dir", "HD"],  # records inside <repo>/runs
+    ["--records-dir", "REC", "--harness-dir", "REPO/.harness"],
+    ["--records-dir", "REPO/RUNS", "--harness-dir", "REPO/.harness/x"],
+])
+def test_cli_dirty_harness_fails_closed_unless_both_dirs_outside(monkeypatch, tmp_path, extra):
+    from harness import __main__ as cli
+    monkeypatch.setattr(arms, "harness_state", lambda repo: ("c" * 40, True))
+    monkeypatch.setattr(arms, "run_baseline", lambda *a, **k: pytest.fail("must not start"))
+    sub = {"REC": str(tmp_path / "rec"), "HD": str(tmp_path / "hd")}
+    args = [str(arms.REPO) + a[4:] if a.startswith("REPO") else sub.get(a, a) for a in extra]
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", "--arm", "baseline", "--run", "1", "--specs", "SPEC-000",
+                  "--specs-dir", str(tmp_path / "specs"), *args])
+    assert "dirty" in str(e.value) and "harness" in str(e.value)
+
+
+def test_dirty_exempt_rule(tmp_path):
+    from harness.__main__ import dirty_exempt
+    r = arms.REPO
+    assert dirty_exempt(str(tmp_path / "a"), str(tmp_path / "b"))
+    assert dirty_exempt(str(r / "docs" / "dryrun" / "runs"), str(r / "docs" / "dryrun" / "state"))
+    assert not dirty_exempt(str(r / "runs"), str(tmp_path / "b"))
+    assert not dirty_exempt(str(tmp_path / "a"), str(r / ".harness" / "sub"))
+    assert not dirty_exempt(None, str(tmp_path / "b")) and not dirty_exempt(str(tmp_path), None)
+
+
+def test_cli_refuses_machine_managed_settings(monkeypatch):
+    from harness import __main__ as cli
+    monkeypatch.setattr(cli.isolation, "managed_settings_problems",
+                        lambda *a, **k: ["machine managed settings present: C:/x.json"])
+    monkeypatch.setattr(arms, "run_baseline", lambda *a, **k: pytest.fail("must not start"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", "--arm", "baseline", "--run", "1"])
+    assert "managed settings" in str(e.value)
 
 
 def test_run_json_records_harness_state(tmp_path, tmp_path_factory, monkeypatch, showcase):
@@ -718,3 +761,100 @@ def test_run_json_records_harness_state(tmp_path, tmp_path_factory, monkeypatch,
     run = json.loads((tmp_path / "runs" / "baseline" / "1" / "run.json").read_text())
     assert run["harness_commit"] == "d" * 40 and run["harness_dirty"] is True
     assert run["map_entry"]["harness_dirty"] is True
+
+
+# ---------------------------------------------------------------- transcripts and audit (8-prep d/e)
+
+def _oob(tmp_path):
+    import csv
+    f = tmp_path / "data" / "oob-access.csv"
+    return list(csv.DictReader(open(f, encoding="utf-8"))) if f.is_file() else []
+
+
+def test_transcripts_archived_for_every_session(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], fix=[{}],
+           verifier=[{"verdict": "Fail"}])
+    arms.run_clsdd(1, tmp_path / "work", showcase,
+                   settings(tmp_path, tmp_path_factory, specs=("SPEC-002",)))
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-002"
+    ss = sessions(d)
+    assert [r["role"] for _, r in ss] == ["builder", "verifier", "fix", "verifier"]
+    for name, r in ss:
+        arch = d / r["transcripts"]
+        m = json.loads((arch / "transcripts.json").read_text())
+        assert r["transcript_found"] is True and m["session_found"], name
+        assert any(Path(f).name == f"{r['session_id']}.jsonl" for f in m["files"]), name
+        a = json.loads((arch / "audit.json").read_text())
+        assert a["session"] == name and a["accesses"] == [] and r["contaminated"] is False
+        assert r["oob_outside"] == 0 and r["isolation_problems"] == []
+    want = ["cycles/1/transcripts/session-001", "cycles/1/transcripts/verify-1",
+            "cycles/2/transcripts/session-002", "cycles/2/transcripts/verify-1"]
+    assert [r["transcripts"] for _, r in ss] == want
+    # the verifier's transcript came from its own blind workspace under the temp root
+    v = json.loads((d / want[1] / "transcripts.json").read_text())
+    assert "cl-sdd-verify" in v["files"][0]
+    assert _oob(tmp_path) == []
+    assert not (tmp_path / "cfg").exists() or not any((tmp_path / "cfg").iterdir())
+
+
+def test_contaminated_session_aborts_run(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    bad = str(showcase / "referee" / "test_spec001_expenses.py")
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy", "tools": [
+        ["Read", {"file_path": "app/__main__.py"}], ["Read", {"file_path": bad}],
+        ["Bash", {"command": "ls ~/.claude"}]]}])
+    s = settings(tmp_path, tmp_path_factory, specs=("SPEC-001", "SPEC-002"))
+    with pytest.raises(arms.ContaminationError, match="contaminated"):
+        arms.run_baseline(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "baseline" / "1" / "SPEC-001"
+    (name, rec), = sessions(d)
+    assert rec["contaminated"] is True and rec["oob_outside"] == 1
+    assert not (d / ".done" / "session").exists(), "a contaminated session is never a delivery"
+    rows = _oob(tmp_path)
+    assert {(r["path"], r["classification"]) for r in rows} == {(bad, "contaminated"),
+                                                               ("~/.claude", "outside")}
+    assert all((r["arm"], r["run"], r["spec"], r["cycle"], r["session"], r["tool"][:1]) in
+               {("baseline", "1", "SPEC-001", "1", name, "R"), ("baseline", "1", "SPEC-001", "1",
+                                                              name, "B")} for r in rows)
+    assert (tmp_path / "runs" / "baseline" / "1" / "CONTAMINATED.json").is_file()
+    n = len(calls(tmp_path))
+    with pytest.raises(arms.ContaminationError, match="never resumed"):
+        arms.run_baseline(1, tmp_path / "work", showcase, s)
+    assert len(calls(tmp_path)) == n, "no agent call on a contaminated run"
+
+
+def test_outside_access_only_tabulated(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy", "tools": [
+        ["PowerShell", {"command": r"Get-Content C:\Users\someone\notes.txt"}]]}])
+    arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    rows = _oob(tmp_path)
+    assert [(r["tool"], r["path"], r["classification"]) for r in rows] == [
+        ("PowerShell", r"C:\Users\someone\notes.txt", "outside")]
+    assert (tmp_path / "runs" / "baseline" / "1" / ".done" / "run").is_file()
+
+
+def test_verifier_contamination_aborts(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], verifier=[{"verdict": "Pass", "tools": [
+        ["Bash", {"command": "cat /c/Workspaces/cl-sdd-showcase/referee/conftest.py"}]]}])
+    with pytest.raises(arms.ContaminationError):
+        arms.run_clsdd(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    assert [r["role"] for _, r in sessions(d)] == ["builder", "verifier"]
+    assert sessions(d)[1][1]["contaminated"] is True
+    assert not (d / ".done" / "c1-verify").exists()
+
+
+def test_completed_session_without_transcript_stops(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}],
+           verifier=[{"verdict": "Pass", "no_transcript": True}])
+    with pytest.raises(arms.HarnessError, match="transcript"):
+        arms.run_clsdd(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    d = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    rec = sessions(d)[1][1]
+    assert rec["role"] == "verifier" and rec["transcript_found"] is False
+    assert "no transcript jsonl" in rec["transcript_note"]
+
+
+def test_remote_settings_not_empty_stops(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy", "remote_settings": {"hooks": {}}}])
+    with pytest.raises(arms.HarnessError, match="remote-settings"):
+        arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))

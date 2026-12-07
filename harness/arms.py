@@ -9,6 +9,12 @@ Snapshot layout (under <snapshots_root>/<arm>/<run>/, default <repo>/runs):
   <ID>/sessions/<k>-<role>.json   one record per agent session attempt (infra retries included)
   <ID>/logs/                      claude_run prompt / raw JSON / session.json per session
   <ID>/cycles/<c>/                CL-SDD only: trace.txt, verify-<a>.txt, verification/, cycle.json
+  <ID>/cycles/<c>/transcripts/    every session's transcript jsonl, archived before the config
+                                  dir is recreated: session-NNN/ (builder, fix, baseline; cycle 1
+                                  for baseline) and verify-<a>/ (the verifier inside cl-sdd
+                                  verify), each with transcripts.json and audit.json
+  CONTAMINATED.json               the out-of-bounds audit found a contaminated session: the run
+                                  is aborted and never resumed
   <ID>/code/                      app/, tests/ and spec.diff (git diff <spec start>..HEAD)
   <ID>/final.json                 outcome of the spec (sessions, cycles, verdict)
   <ID>/events.jsonl               append-only log: rollbacks, discarded partial steps, harness errors
@@ -31,7 +37,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import claude_run, workspace
+from . import audit as oob
+from . import claude_run, isolation, workspace
 from .claude_run import CONFIG_ROOT
 from .env import ARM_VENV, ensure_venv
 from .workspace import LeakError
@@ -60,6 +67,10 @@ class InfraExhausted(HarnessError):
     pass
 
 
+class ContaminationError(HarnessError):
+    """A session touched the showcase repo or a referee path: the arm run is aborted."""
+
+
 @dataclass(frozen=True)
 class Settings:
     specs: tuple[str, ...] = SPECS
@@ -74,6 +85,7 @@ class Settings:
     specs_dir: Path | None = None         # spec source, a dir named `specs`; default <repo>/specs
     gate_file: Path | None = None         # owner's Gate 1 table; default <repo>/docs/gates/gate-1.md
     tmp_root: Path = TMP_ROOT
+    data_dir: Path | None = None          # oob-access.csv; default <snapshots_root>/../data
     max_infra_retries: int = 5
     # test-only hooks; production leaves both None
     guard_stop_at: Path | None = None     # limit guard's ancestor search (pytest tmp lives in ~)
@@ -96,6 +108,13 @@ class _Ctx:
     @property
     def specs_dir(self) -> Path:
         return Path(self.s.specs_dir) if self.s.specs_dir else self.repo / "specs"
+
+    @property
+    def data_dir(self) -> Path:
+        if self.s.data_dir:
+            return Path(self.s.data_dir)
+        return Path(self.s.snapshots_root).parent / "data" if self.s.snapshots_root \
+            else self.repo / "data"
 
     def guard_kw(self) -> dict:
         return {"repo": self.repo, "stop_at": self.s.guard_stop_at, "arm": self.arm,
@@ -281,26 +300,96 @@ def _record(spec_dir: Path, role: str, cycle: int, **fields) -> str:
     return name
 
 
+# ------------------------------------------------------------------ transcript audit
+
+def _audit(ctx: _Ctx, archive: Path, manifest: dict, cfg: Path) -> tuple[dict, list]:
+    """Audit an archived transcript; (session-record fields, accesses)."""
+    files = [archive / f for f in manifest["files"]]
+    allowed = [ctx.ws, Path(ctx.s.venv), Path(ctx.s.tmp_root), Path(cfg)]
+    accesses = oob.audit_files(files, ctx.repo, allowed, ctx.ws)
+    fields = {"transcripts": archive.as_posix(), "transcript_files": len(files),
+              "transcript_found": bool(manifest.get("session_found")),
+              "transcript_note": manifest.get("note"),
+              "contaminated": any(a.classification == "contaminated" for a in accesses),
+              "oob_outside": sum(a.classification == "outside" for a in accesses),
+              "isolation_problems": isolation.remote_settings_problems(cfg)}
+    return fields, accesses
+
+
+def _append_oob(path: Path, rows: list[dict]) -> None:
+    import csv
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = not path.is_file()
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=oob.COLUMNS, lineterminator="\n")
+        if new:
+            w.writeheader()
+        w.writerows(rows)
+
+
+def _after_audit(ctx: _Ctx, spec_dir: Path, step: str, cycle: int, name: str, archive: Path,
+                 fields: dict, accesses: list, completed: bool) -> None:
+    """Write audit.json and the oob-access.csv rows for a recorded session; then fail closed:
+    contamination aborts the run (CONTAMINATED.json blocks any resume), a non-empty
+    remote-settings.json or a completed session without its transcript stops it."""
+    rows = [{"arm": ctx.arm, "run": ctx.run, "spec": spec_dir.name, "cycle": cycle,
+             "session": name, "tool": a.tool, "path": a.path,
+             "classification": a.classification} for a in accesses]
+    (archive / "audit.json").write_text(json.dumps({
+        "session": name, "cycle": cycle, "step": step, "cwd": str(ctx.ws),
+        "allowed": [str(ctx.ws), str(ctx.s.venv), str(ctx.s.tmp_root),
+                    str(Path(ctx.s.config_root) / ctx.ws.name)],
+        "accesses": rows}, indent=2), encoding="utf-8")
+    if rows:
+        _append_oob(ctx.data_dir / "oob-access.csv", rows)
+    if fields["contaminated"]:
+        bad = [r["path"] for r in rows if r["classification"] == "contaminated"]
+        _event(spec_dir, "contaminated", step=step, session=name, paths=bad[:20])
+        ctx.run_dir.mkdir(parents=True, exist_ok=True)
+        (ctx.run_dir / "CONTAMINATED.json").write_text(json.dumps({
+            "at": _now(), "spec": spec_dir.name, "step": step, "session": name,
+            "paths": bad}, indent=2), encoding="utf-8")
+        raise ContaminationError(f"{ctx.arm} run {ctx.run} {spec_dir.name} {step}: session {name} "
+                                 f"accessed the showcase repo or a referee path ({bad[:3]}); the "
+                                 "run is aborted and marked contaminated (data/oob-access.csv)")
+    if fields["isolation_problems"]:
+        _event(spec_dir, "harness-error", step=step, reason="isolation",
+               problems=fields["isolation_problems"])
+        raise HarnessError(f"{spec_dir.name} {step}: isolation broken after session {name}: "
+                           f"{fields['isolation_problems']}")
+    if completed and not fields["transcript_found"]:
+        _event(spec_dir, "harness-error", step=step, reason="transcript missing",
+               note=fields["transcript_note"])
+        raise HarnessError(f"{spec_dir.name} {step}: session {name} completed but its transcript "
+                           f"was not found ({fields['transcript_note']}); it cannot be audited")
+
+
 def _agent_step(ctx: _Ctx, spec_dir: Path, step: str, role: str, cycle: int, prompt: str) -> dict:
     base = _ensure_clean(ctx, spec_dir, step)
     sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     for attempt in range(1, ctx.s.max_infra_retries + 2):
         env = _session_env(ctx)
         workspace.guard(ctx.ws, prompt, env=env, **ctx.guard_kw())
+        tdir = spec_dir / "cycles" / str(cycle) / "transcripts"
         res = claude_run.run(prompt, ctx.ws, ctx.s.model, ctx.s.budget, ctx.s.timeout_s,
                              spec_dir / "logs", repo=ctx.repo, config_root=ctx.s.config_root,
-                             venv=ctx.s.venv)
+                             venv=ctx.s.venv, transcript_dir=tdir)
         if res.config_error:  # not a delivery or a cycle: no session row, an event only
             _event(spec_dir, "harness-error", step=step, reason="config error",
                    result=res.result_text[:300])
             raise HarnessError(f"{spec_dir.name} {step}: the CLI cannot run this session "
                                f"(config error, not retried): {res.result_text[:300]}")
+        archive = tdir / res.raw_path.name[:-len("-raw.json")]
+        fields, accesses = _audit(ctx, archive, res.transcripts, res.cfg_dir)
+        fields["transcripts"] = archive.relative_to(spec_dir).as_posix()
         name = _record(spec_dir, role, cycle, ok=res.ok, exit_code=res.exit_code,
                        infra_error=res.infra_error, infra_retry=res.infra_error,
                        cost_usd=res.cost_usd, duration_s=round(res.duration_s, 2),
                        num_turns=res.num_turns, session_id=res.session_id, prompt_sha256=sha,
                        model=ctx.s.model, raw_log=res.raw_path.relative_to(spec_dir).as_posix(),
-                       attempt=attempt)
+                       attempt=attempt, **fields)
+        _after_audit(ctx, spec_dir, step, cycle, name, archive, fields, accesses,
+                     completed=res.ok)
         if res.infra_error:
             _event(spec_dir, "infra-rollback", step=step, session=name, attempt=attempt,
                    reset_to=base, result=res.result_text[:300])
@@ -389,8 +478,23 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
         code, out = _cl_sdd(ctx.ws, ["verify", spec, *flags], env)
         out_name = f"verify-{len(list(cdir.glob('verify-*.txt'))) + 1}.txt"
         _write_new(cdir / out_name, out)
+        # the verifier session ran inside cl-sdd verify with this env: its transcript is under
+        # <CLAUDE_CONFIG_DIR>/projects/<slug of its blind workspace in tmp_root>/<session>.jsonl
+        new_bytes = mpath.read_bytes() if mpath.is_file() else None
+        fresh = new_bytes is not None and new_bytes != old
+        vsid = json.loads(new_bytes.decode("utf-8")).get("session_id") if fresh else None
+        cfg = Path(env["CLAUDE_CONFIG_DIR"])
+        archive = cdir / "transcripts" / out_name[:-len(".txt")]
+        if archive.exists():
+            _preserve(archive)
+        manifest = claude_run.archive_transcripts(cfg, archive, vsid, redact=_token())
+        vfields, vaccesses = _audit(ctx, archive, manifest, cfg)
+        vfields["transcripts"] = archive.relative_to(spec_dir).as_posix()
         if code == 2 and "--black-box" in flags and app_start_failure(out):
             # Controller ruling R1: the delivered app did not start -> a failed cycle, not infra.
+            # No verifier session ran; anything archived is still audited.
+            _after_audit(ctx, spec_dir, step, c, "(no verifier session)", archive, vfields,
+                         vaccesses, completed=False)
             _event(spec_dir, "app-start-failure", step=step, output=out_name)
             commit = _commit(ctx.ws)
             return _mark(spec_dir, step, {"exit": code, "verdict": "Fail", "agent_verdict": None,
@@ -398,12 +502,13 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
                                           "reason": "app-start-failure", "output": out_name,
                                           "session": None, "commit": commit})
         if code not in (0, 1):
+            _after_audit(ctx, spec_dir, step, c, "(no session record)", archive, vfields,
+                         vaccesses, completed=False)
             _event(spec_dir, "harness-error", step=step, exit=code, output=out_name)
             raise HarnessError(f"cl-sdd verify {spec} exit {code} (usage/config/app error); output "
                                f"in {cdir / out_name}; fix and rerun to resume")
-        new = mpath.read_bytes() if mpath.is_file() else None
-        if new is not None and new != old:  # a fresh manifest: the verifier completed
-            m = json.loads(new.decode("utf-8"))
+        if fresh:  # a fresh manifest: the verifier completed
+            m = json.loads(new_bytes.decode("utf-8"))
             _preserve(cdir / "verification")
             shutil.copytree(vdir, cdir / "verification")
             name = _record(spec_dir, "verifier", c, ok=True, exit_code=code, infra_error=False,
@@ -412,18 +517,23 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
                            session_id=m.get("session_id"), prompt_sha256=m.get("prompt_sha256"),
                            model=m.get("model"), raw_log=f"cycles/{c}/{out_name}",
                            mode=m.get("mode"), verdict=m.get("verdict"),
-                           agent_verdict=m.get("agent_verdict"), attempt=attempt)
+                           agent_verdict=m.get("agent_verdict"), attempt=attempt, **vfields)
+            _after_audit(ctx, spec_dir, step, c, name, archive, vfields, vaccesses, completed=True)
             commit = _commit(ctx.ws)
             return _mark(spec_dir, step, {"exit": code, "verdict": m.get("verdict"),
                                           "agent_verdict": m.get("agent_verdict"),
                                           "mode": m.get("mode"), "output": out_name,
                                           "session": name, "commit": commit})
         if code == 0:
+            _after_audit(ctx, spec_dir, step, c, "(no session record)", archive, vfields,
+                         vaccesses, completed=False)
             _event(spec_dir, "harness-error", step=step, reason="exit 0 without a fresh manifest")
             raise HarnessError(f"cl-sdd verify {spec} exit 0 but wrote no fresh manifest.json")
         # exit 1 and no fresh manifest: the verifier session itself failed
         failed = [ln for ln in out.splitlines() if "verifier agent failed" in ln]
         if any(claude_run.CONFIG_RE.search(ln) for ln in failed):
+            _after_audit(ctx, spec_dir, step, c, "(no session record)", archive, vfields,
+                         vaccesses, completed=False)
             _event(spec_dir, "harness-error", step=step, reason="config error",
                    result="\n".join(failed)[:300])
             raise HarnessError(f"{spec} {step}: the verifier session cannot run (config error, "
@@ -433,7 +543,8 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
                        infra_retry=infra, verifier_retry=not infra, cost_usd=None,
                        duration_s=None, num_turns=None, session_id=None, prompt_sha256=None,
                        model=ctx.s.model, raw_log=f"cycles/{c}/{out_name}", mode=None,
-                       verdict=None, agent_verdict=None, attempt=attempt)
+                       verdict=None, agent_verdict=None, attempt=attempt, **vfields)
+        _after_audit(ctx, spec_dir, step, c, name, archive, vfields, vaccesses, completed=False)
         _salvage_verification(ctx, spec_dir, spec, c, f"before rollback after {out_name}")
         if infra:
             infra_n += 1
@@ -646,6 +757,9 @@ def _run_arm(arm: str, run: int, runs_root: Path, repo: Path, s: Settings | None
     snaps = Path(s.snapshots_root) if s.snapshots_root else repo / "runs"
     run_dir = snaps / arm / str(run)
     ctx = _Ctx(arm, run, repo, s, Path(), run_dir)
+    if (run_dir / "CONTAMINATED.json").is_file():
+        raise ContaminationError(f"{arm} run {run} is marked contaminated ({run_dir / 'CONTAMINATED.json'}); "
+                                 "it is never resumed")
     if (run_dir / ".done" / "run").is_file():
         for e in _map_entries(arm, run, runs_root, ctx.harness_dir):  # finish an interrupted cleanup
             if Path(e["workspace"]).exists():

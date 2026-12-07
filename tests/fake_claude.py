@@ -64,6 +64,27 @@ def _write_files(kind: str, spec_id: str) -> None:
     (integ / f"test_{slug}_int.py").write_text("def test_starts():\n    assert True\n")
 
 
+def _transcript(session_id: str, prompt: str, tools) -> None:
+    """Write a Claude Code-style transcript to <CLAUDE_CONFIG_DIR>/projects/<cwd slug>/<id>.jsonl.
+    tools: [[name, input], ...]; default one Read inside the cwd."""
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not cfg:
+        return
+    cwd = os.getcwd()
+    d = Path(cfg) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    d.mkdir(parents=True, exist_ok=True)
+    if tools is None:
+        tools = [["Read", {"file_path": str(Path(cwd) / "README.md")}]]
+    lines = [{"type": "user", "cwd": cwd, "sessionId": session_id,
+              "message": {"role": "user", "content": prompt[:200]}}]
+    for name, inp in tools:
+        lines.append({"type": "assistant", "cwd": cwd, "sessionId": session_id,
+                      "message": {"role": "assistant", "content": [
+                          {"type": "tool_use", "id": "toolu_fake", "name": name, "input": inp}]}})
+    with open(d / f"{session_id}.jsonl", "a", encoding="utf-8") as f:
+        f.write("".join(json.dumps(x) + "\n" for x in lines))
+
+
 def _script(prompt: str) -> dict:
     """Scripted mode: FAKE_CLAUDE_SCRIPT is JSON {role: [action, ...]}; call n of a role uses
     action n (the last one repeats). Every call is appended to <FAKE_CLAUDE_STATE>/calls.jsonl."""
@@ -106,6 +127,11 @@ def _script(prompt: str) -> dict:
         out.update(is_error=True, result="Claude AI usage limit reached|1700000000", num_turns=1)
     if act.get("result") == "unsupported_model":
         out.update(is_error=True, num_turns=1, result=UNSUPPORTED)
+    out["_tools"] = act.get("tools")
+    out["_no_transcript"] = bool(act.get("no_transcript"))
+    if act.get("remote_settings") is not None and os.environ.get("CLAUDE_CONFIG_DIR"):
+        (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "remote-settings.json").write_text(
+            json.dumps(act["remote_settings"]))
     return out
 
 
@@ -146,6 +172,13 @@ elif mode == "budget":
     base.update(is_error=True, subtype="error_max_budget_usd", result="", num_turns=9)
 elif mode == "script":
     base.update(_script(prompt))
+
+tools = base.pop("_tools", None)
+no_transcript = base.pop("_no_transcript", False)
+if tools is None and os.environ.get("FAKE_CLAUDE_TOOLS"):
+    tools = json.loads(os.environ["FAKE_CLAUDE_TOOLS"])
+if os.environ.get("FAKE_CLAUDE_NO_TRANSCRIPT") != "1" and not no_transcript:
+    _transcript(base["session_id"], prompt, tools)
 
 base["diag"] = {
     "argv": sys.argv[1:],
