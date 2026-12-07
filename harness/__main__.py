@@ -98,7 +98,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="also print the generic *_TOKEN= / *_KEY= / *SECRET*= / *PASSWORD*= "
                          "assignments, as warnings only")
     sc.add_argument("dir")
-    sv = sub.add_parser("serve", help="run a delivered snapshot's app for owner acceptance (Ctrl+C stops)")
+    sv = sub.add_parser("serve", help="run a delivered snapshot's app for owner acceptance (Ctrl+C stops; closing the "
+                        "console is handled via SIGBREAK, but a hard kill of this process can leave the app "
+                        "and its temp dir behind: no Job Object)")
     sv.add_argument("--arm", choices=["baseline", "clsdd"], required=True)
     sv.add_argument("--run", type=int, required=True)
     sv.add_argument("--spec", required=True, metavar="SPEC-###")

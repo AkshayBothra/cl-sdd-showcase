@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import secrets
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -71,52 +72,97 @@ def serve(runs: Path, arm: str, run: int, spec: str, *, port: int | None = None,
     if not (code / "app").is_dir():
         out(f"no app/ in the snapshot {code}")
         return 2
-    seed = Path(seed) if seed else (code / "seed" / "org.json" if (code / "seed" / "org.json").is_file()
-                                    else REPO / "skeleton" / "seed" / "org.json")
+    seed = Path(seed) if seed else REPO / "skeleton" / "seed" / "org.json"
+    if (code / "seed" / "org.json").is_file():
+        out(f"warning: ignoring the snapshot's own {code / 'seed' / 'org.json'}; "
+            "serving with the referee seed")
     python = Path(python) if python else _venv_python(ARM_VENV)
     port = port or _free_port()
     work = Path(tempfile.mkdtemp(prefix=f"serve-{secrets.token_hex(3)}-", dir=tmp_root))
     proc = None
+    old = _install_handlers()
     try:
-        shutil.copytree(code / "app", work / "app", ignore=_IGNORE)
-        (work / "seed").mkdir()
-        shutil.copyfile(seed, work / "seed" / "org.json")
-        (work / "data").mkdir()
-        db = work / "data" / "serve.db"
-        env = {k: v for k, v in _base_env().items() if k != "PYTHONPATH"}
-        log = work / "app.log"
-        with open(log, "wb") as f:
-            proc = subprocess.Popen([str(python), "-m", "app", "--port", str(port), "--db", str(db),
-                                     "--seed", "seed/org.json"], cwd=str(work), env=env,
-                                    stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
-                                    **_popen_kw())
-            why = _wait_healthy(proc, port, health_timeout)
-            if why is not None:
-                _stop(proc)
-        if why is not None:
-            out(f"app did not become healthy: {why}\n--- app output (tail) ---\n{_tail(log)}")
-            return 1
-        out(f"Serving {arm} run {run} {spec} at http://127.0.0.1:{port}")
-        script = acceptance_script(runs, arm, run, spec)
-        out(f"Acceptance script: {script if script else '(none found)'}")
-        out(f"Identity header: {IDENTITY_HEADER}: <user id>  (every endpoint except GET /health)")
-        out("Seed users:")
-        for line in describe_users(seed):
-            out(line)
-        out("Ctrl+C to stop.")
         try:
+            shutil.copytree(code / "app", work / "app", ignore=_IGNORE)
+            (work / "seed").mkdir()
+            shutil.copyfile(seed, work / "seed" / "org.json")
+            (work / "data").mkdir()
+            db = work / "data" / "serve.db"
+            env = {k: v for k, v in _base_env().items() if k != "PYTHONPATH"}
+            log = work / "app.log"
+            with open(log, "wb") as f:
+                proc = subprocess.Popen([str(python), "-m", "app", "--port", str(port), "--db",
+                                         str(db), "--seed", "seed/org.json"], cwd=str(work),
+                                        env=env, stdin=subprocess.DEVNULL, stdout=f,
+                                        stderr=subprocess.STDOUT, **_popen_kw())
+                why = _wait_healthy(proc, port, health_timeout)
+                if why is not None:
+                    _safe_stop(proc, out)
+            if why is not None:
+                out(f"app did not become healthy: {why}\n--- app output (tail) ---\n{_tail(log)}")
+                return 1
+            out(f"Serving {arm} run {run} {spec} at http://127.0.0.1:{port}")
+            script = acceptance_script(runs, arm, run, spec)
+            out(f"Acceptance script: {script if script else '(none found)'}")
+            out(f"Seed in use: {seed}")
+            out(f"Identity header: {IDENTITY_HEADER}: <user id>  (every endpoint except GET /health)")
+            out("Seed users:")
+            for line in describe_users(seed):
+                out(line)
+            out("Ctrl+C to stop.")
             wait()
+            return 0
         except KeyboardInterrupt:
-            pass
-        return 0
+            out("interrupted; stopping the app")
+            return 0
     finally:
-        if proc is not None and proc.poll() is None:
+        try:
+            if proc is not None:
+                _safe_stop(proc, out)
+        finally:
+            remove_tree(work)
+            _restore_handlers(old)
+
+
+def _safe_stop(proc, out) -> None:
+    try:
+        if proc.poll() is None:
             _stop(proc)
-        remove_tree(work)
+    except BaseException as e:  # never let a failed kill skip the temp-dir cleanup
+        out(f"warning: could not stop the app (pid {proc.pid}): {e}")
+
+
+def _raise_interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+def _install_handlers() -> dict:
+    """SIGBREAK (console close / Ctrl+Break on Windows) and SIGTERM act like Ctrl+C."""
+    old = {}
+    for name in ("SIGBREAK", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            old[sig] = signal.signal(sig, _raise_interrupt)
+        except (ValueError, OSError):  # not the main thread
+            pass
+    return old
+
+
+def _restore_handlers(old: dict) -> None:
+    for sig, h in old.items():
+        try:
+            signal.signal(sig, h)
+        except (ValueError, OSError):
+            pass
 
 
 def serve_command(runs: Path, arm: str, run: int, spec: str) -> str:
-    return f"python -m harness serve --arm {arm} --run {run} --spec {spec}"
+    cmd = f"python -m harness serve --arm {arm} --run {run} --spec {spec}"
+    if Path(runs).resolve() != (REPO / "runs").resolve():
+        cmd += f' --runs "{Path(runs)}"'
+    return cmd
 
 
 def gate4(runs: Path, data: Path, out=print) -> int:

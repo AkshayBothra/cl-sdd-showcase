@@ -78,3 +78,39 @@ def test_gate4_lists_nine_and_never_overwrites(tmp_path):
     assert text.count("final_verdict=Pass passed=True") == 9
     assert (data / "acceptance.csv").read_text() == "keep me\n"
     assert (data / "human-time.csv").read_text() == "date,task,spec,run,minutes\n"
+
+
+def test_interrupt_stops_app_and_cleans_up(tmp_path):
+    import socket
+    runs, wtmp = tmp_path / "runs", tmp_path / "wtmp"
+    wtmp.mkdir()
+    make_snapshot(runs)
+    lines = []
+
+    def wait():
+        raise KeyboardInterrupt
+
+    port = referee._free_port()
+    rc = serve.serve(runs, "clsdd", 1, "SPEC-001", port=port, python=PY, seed=SEED,
+                     tmp_root=wtmp, health_timeout=20, wait=wait, out=lines.append)
+    assert rc == 0 and any("Serving" in l for l in lines)
+    assert not any(wtmp.iterdir())
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        assert s.connect_ex(("127.0.0.1", port)) != 0, "app port is free"
+
+
+def test_snapshot_seed_ignored_with_warning_and_gate4_runs_flag(tmp_path):
+    runs, wtmp = tmp_path / "runs", tmp_path / "wtmp"
+    wtmp.mkdir()
+    sd = make_snapshot(runs)
+    (sd / "code" / "seed").mkdir()
+    (sd / "code" / "seed" / "org.json").write_text('{"users": []}')
+    lines = []
+    serve.serve(runs, "clsdd", 1, "SPEC-001", python=PY, tmp_root=wtmp, health_timeout=20,
+                wait=lambda: None, out=lines.append)
+    text = "\n".join(lines)
+    assert "warning: ignoring" in text and "u-mgr-eng" in text
+    assert f"Seed in use: {referee.REPO / 'skeleton' / 'seed' / 'org.json'}" in text
+    assert "--runs" in serve.serve_command(runs, "clsdd", 1, "SPEC-001")
+    assert "--runs" not in serve.serve_command(referee.REPO / "runs", "clsdd", 1, "SPEC-001")
