@@ -1,0 +1,264 @@
+"""Exploratory "green-subset" mutation measure (NOT pre-registered; see docs/mutation-green.md).
+
+`cl-sdd mutate` refuses to score a run whose test command is red on the unmutated code. The
+pre-registered result (data/mutation.csv) keeps that refusal. This module applies ONE rule to every
+run: run the pre-registered test command without -x, deselect/ignore what is red (at most
+MAX_REPEATS reruns), and score the remaining green subset with the same `cl-sdd mutate SPEC-004`.
+Nothing here touches data/mutation.csv, data/mutation/ or the primary code path."""
+from __future__ import annotations
+
+import csv
+import re
+import secrets
+import shlex
+import subprocess
+from pathlib import Path
+from typing import Callable
+
+from . import analyze, arms
+from .env import ARM_VENV, ensure_venv
+from .referee import TMP_ROOT, remove_tree
+
+BASE_ARGS = ["python", "-m", "pytest", "tests"]
+EXPLORE_FLAGS = ["-q", "-p", "no:cacheprovider", "-rfE"]  # the pre-registered -x is dropped
+FINAL_FLAGS = ["-x", "-q"]                                 # as pre-registered
+MAX_REPEATS = 3  # reruns after the first (unexcluded) run: at most 4 pytest runs per test run
+REUSE_NOTE = "pre-registered command green; primary result reused"
+NOT_RUN_NOTE = "not run"
+_TEST_CMD_LINE = re.compile(r'^test_command = .*$', re.M)
+_STATUS_RE = re.compile(r"^(FAILED|ERROR) (.+)$")
+
+# runner(copy, env, args) -> (exit code, combined output); args[0] == "python"
+PytestRunner = Callable[[Path, dict, list], "tuple[int, str]"]
+
+
+def _split_nodeid(rest: str) -> str:
+    """The node id at the start of `rest` (the text after FAILED/ERROR): ends at the first ' - '
+    outside [...] (parameter ids may themselves contain ' - ')."""
+    depth = 0
+    for i, ch in enumerate(rest):
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth:
+            depth -= 1
+        elif depth == 0 and rest.startswith(" - ", i):
+            return rest[:i].strip()
+    return rest.strip()
+
+
+def _norm_path(p: str) -> str:
+    p = p.replace("\\", "/")
+    return p[2:] if p.startswith("./") else p
+
+
+def parse_exclusions(output: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """(deselects, ignores) from a `-rfE` short summary, each a list of (target, reason line).
+    FAILED <nodeid> and ERROR <nodeid> (fixture/setup error, has '::') -> deselect;
+    ERROR <path> (collection error, no '::') -> ignore the file. Backslash paths are normalised
+    to '/'; only the file part of a node id is touched, never its [parameters]."""
+    des: dict[str, str] = {}
+    ign: dict[str, str] = {}
+    for raw in output.splitlines():
+        line = raw.strip()
+        m = _STATUS_RE.match(line)
+        if not m:
+            continue
+        status, rest = m.groups()
+        target = _split_nodeid(rest)
+        if not target or target.startswith("collecting "):
+            continue
+        if "::" in target:
+            path, sep, tail = target.partition("::")
+            des.setdefault(_norm_path(path) + sep + tail, line)
+        elif status == "ERROR":
+            ign.setdefault(_norm_path(target), line)
+        # a bare `FAILED <path>` has no node id to deselect: left red, caught by no-progress
+    return list(des.items()), list(ign.items())
+
+
+def _args(deselects: list[str], ignores: list[str], flags: list[str]) -> list[str]:
+    out = list(BASE_ARGS)
+    for d in deselects:
+        out += ["--deselect", d]
+    for i in ignores:
+        out += ["--ignore", i]
+    return out + flags
+
+
+def test_command(deselects: list[str], ignores: list[str]) -> str:
+    """The [mutate].test_command to score with: the pre-registered command plus the exclusions."""
+    return " ".join(shlex.quote(a) if i >= len(BASE_ARGS) else a
+                    for i, a in enumerate(_args(deselects, ignores, FINAL_FLAGS)))
+
+
+def _nothing_collected(code: int, output: str) -> bool:
+    return code == 5 or bool(re.search(r"no tests ran|collected 0 items", output))
+
+
+def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str]) -> dict:
+    """Iterate the exclusion rule. Returns {green, deselects, ignores, note, command}.
+    `log` receives every pass, every exclusion and its reason line."""
+    des: dict[str, str] = {}
+    ign: dict[str, str] = {}
+    for n in range(MAX_REPEATS + 1):
+        args = _args(list(des), list(ign), EXPLORE_FLAGS)
+        code, output = run(copy, env, args)
+        log.append(f"== pass {n + 1}: {' '.join(args)}\nexit {code}")
+        if code == 0:
+            log.append("green")
+            return {"green": True, "deselects": list(des), "ignores": list(ign), "note": "",
+                    "command": test_command(list(des), list(ign))}
+        if _nothing_collected(code, output):
+            log.append("nothing collected")
+            return {"green": False, "deselects": list(des), "ignores": list(ign),
+                    "note": "nothing remains collected after exclusions", "command": None}
+        new_d, new_i = parse_exclusions(output)
+        new_d = [(t, r) for t, r in new_d if t not in des]
+        new_i = [(t, r) for t, r in new_i if t not in ign]
+        if not new_d and not new_i:
+            tail = " | ".join(output.strip().splitlines()[-3:])
+            log.append(f"red, nothing new to exclude: {tail}")
+            return {"green": False, "deselects": list(des), "ignores": list(ign),
+                    "note": f"still red after exclusions: no new FAILED/ERROR to exclude (exit {code})",
+                    "command": None}
+        if n == MAX_REPEATS:
+            log.append(f"red after {MAX_REPEATS} reruns; unapplied: "
+                       + "; ".join(r for _, r in new_d + new_i))
+            return {"green": False, "deselects": list(des), "ignores": list(ign),
+                    "note": f"still red after {MAX_REPEATS} exclusion rounds", "command": None}
+        for t, r in new_d:
+            des[t] = r
+            log.append(f"deselect {t}\n    reason: {r}")
+        for t, r in new_i:
+            ign[t] = r
+            log.append(f"ignore {t}\n    reason: {r}")
+    raise AssertionError("unreachable")
+
+
+def _default_runner(python: Path) -> PytestRunner:
+    def run(copy: Path, env: dict, args: list) -> tuple[int, str]:
+        r = subprocess.run([str(python), *args[1:]], cwd=str(copy), env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return r.returncode, r.stdout.decode("utf-8", errors="replace")
+    return run
+
+
+def run_mutation_green(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: Path,
+                       tmp_root: Path = TMP_ROOT, log: Path | None = None,
+                       pytest_runner: PytestRunner | None = None) -> dict:
+    """Green-subset mutation of one final snapshot, in the same sandbox as analyze.run_mutation.
+    Returns total/killed/timeouts/excluded_tests/excluded_files/notes (scores None when there is
+    no green subset or `cl-sdd mutate` fails)."""
+    runner = pytest_runner or _default_runner(Path(python))
+    base = Path(tmp_root) / f"mutate-green-{secrets.token_hex(4)}"
+    res = {"total": None, "killed": None, "timeouts": None, "excluded_tests": None,
+           "excluded_files": None}
+    lines: list[str] = []
+
+    def flush() -> None:
+        if log is not None:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    try:
+        try:
+            copy, env = analyze._build_sandbox(code_dir, repo=repo, clsdd_repo=clsdd_repo,
+                                               python=python, base=base)
+        except analyze.MutationSetupError as e:
+            lines.append(f"CL-SDD install failed: {e}")
+            flush()
+            return {**res, "notes": f"CL-SDD install failed: {e}"}
+        found = find_green_command(runner, copy, env, lines)
+        res["excluded_tests"] = len(found["deselects"])
+        res["excluded_files"] = len(found["ignores"])
+        if not found["green"]:
+            flush()
+            return {**res, "notes": found["note"]}
+        lines.append(f"[mutate].test_command = {found['command']}")
+        flush()
+        cfg = copy / "cl-sdd.config.toml"
+        text = cfg.read_text(encoding="utf-8")
+        text, n = _TEST_CMD_LINE.subn(
+            lambda _m: "test_command = " + _toml_str(found["command"]), text)
+        assert n == 1, f"config: test_command matched {n}x, expected 1"
+        cfg.write_text(text, encoding="utf-8")
+        scored = analyze._mutate_and_score(copy, env, log, log_prefix="\n== cl-sdd mutate SPEC-004\n")
+        return {**res, **scored}
+    finally:
+        remove_tree(base)
+
+
+def _toml_str(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+# ------------------------------------------------------------------ rows
+
+
+def _read_primary(path: Path) -> dict[tuple[str, str], dict]:
+    if not Path(path).is_file():
+        return {}
+    with open(path, newline="", encoding="utf-8") as f:
+        return {(r["arm"], str(r["run"])): r for r in csv.DictReader(f)}
+
+
+def _was_green(row: dict | None) -> bool:
+    """Pre-registered command green: the primary row has a score and no note."""
+    if not row or (row.get("notes") or "").strip():
+        return False
+    return all((row.get(k) or "").strip() != "" for k in ("total", "killed", "timeouts"))
+
+
+def mutation_green_rows(runs_root: Path, primary_csv: Path, runner: Callable[[str, int, Path], dict],
+                        only: list[str] | None = None) -> list[dict]:
+    """One row per run. `only` (['clsdd-1', ...]) restricts which runs are executed; the others
+    reuse a green primary row (0 exclusions) or get an empty `not run` row."""
+    primary = _read_primary(primary_csv)
+    chosen = None if not only else {o.strip() for o in only}
+    rows = []
+    for arm, run, rd in analyze._runs(runs_root):
+        row: dict = {"arm": arm, "run": run}
+        if chosen is not None and f"{arm}-{run}" not in chosen:
+            p = primary.get((arm, str(run)))
+            if _was_green(p):
+                row.update({k: p[k] for k in ("total", "killed", "timeouts", "catch_rate")},
+                           excluded_tests=0, excluded_files=0, notes=REUSE_NOTE)
+            else:
+                row["notes"] = NOT_RUN_NOTE
+            rows.append(row)
+            continue
+        final = rd / analyze.FINAL_SPEC
+        if not analyze._has_snapshot(final):
+            row["notes"] = f"no {analyze.FINAL_SPEC} code snapshot (run incomplete): mutation not run"
+            rows.append(row)
+            continue
+        res = runner(arm, run, final / "code")
+        row.update(total=res.get("total"), killed=res.get("killed"), timeouts=res.get("timeouts"),
+                   excluded_tests=res.get("excluded_tests"),
+                   excluded_files=res.get("excluded_files"), notes=res.get("notes") or "")
+        if isinstance(row["total"], int) and isinstance(row["killed"], int):
+            if row["total"] > 0:
+                row["catch_rate"] = round(row["killed"] / row["total"], 4)
+            else:
+                row["notes"] = "; ".join(filter(None, [row["notes"], "no mutants: rate undefined"]))
+        rows.append(row)
+    return rows
+
+
+def run(repo: Path = arms.REPO, runs: Path | None = None, out: Path | None = None, *,
+        clsdd_repo: Path = arms.DEFAULT_CLSDD_REPO, only: list[str] | None = None,
+        python: Path | None = None, tmp_root: Path = TMP_ROOT,
+        runner: Callable[[str, int, Path], dict] | None = None) -> list[dict]:
+    repo = Path(repo)
+    runs = Path(runs) if runs else repo / "runs"
+    out = Path(out) if out else repo / "data"
+    if runner is None:
+        py = Path(python) if python else ensure_venv(repo, ARM_VENV)
+
+        def runner(arm: str, run_: int, code_dir: Path) -> dict:
+            return run_mutation_green(code_dir, repo=repo, clsdd_repo=Path(clsdd_repo), python=py,
+                                      tmp_root=tmp_root,
+                                      log=out / "mutation-green" / f"{arm}-{run_}.txt")
+    rows = mutation_green_rows(runs, out / "mutation.csv", runner, only)
+    analyze._write_csv(out / "mutation-green.csv", "mutation-green.csv", rows)
+    return rows

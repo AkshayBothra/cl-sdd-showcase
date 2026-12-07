@@ -1,0 +1,30 @@
+# Green-subset mutation (exploratory)
+
+`data/mutation.csv` is the pre-registered mutation result. `cl-sdd mutate` refuses to score a run
+whose test command is red on the unmutated code, so the three CL-SDD runs have no score there.
+That result is unchanged.
+
+`python -m harness mutation-green [--runs] [--out] [--clsdd-repo] [--only ARM-RUN ...]` adds a
+second, **exploratory, not pre-registered** measure, written to `data/mutation-green.csv`
+(`arm,run,total,killed,timeouts,catch_rate,excluded_tests,excluded_files,notes`). It must be
+reported as exploratory and never replace the primary figure.
+
+One rule, the same for every run and both arms:
+
+1. In the same sandbox as the primary path, run `python -m pytest tests -q -p no:cacheprovider -rfE`
+   (the pre-registered command without `-x`) on the unmutated code.
+2. `FAILED <nodeid>` and `ERROR <nodeid>` (fixture or setup error) add `--deselect <nodeid>`;
+   `ERROR <path>` (collection error) adds `--ignore <path>`.
+3. Rerun, at most 3 times after the first run, until green. Still red, or nothing left to
+   collect: a note and no score.
+4. Score with `cl-sdd mutate SPEC-004` using `[mutate].test_command = python -m pytest tests -x -q`
+   plus the exclusions.
+
+`excluded_tests` and `excluded_files` count the exclusions; an already-green run has 0 and 0.
+Per-run logs in `data/mutation-green/<arm>-<run>.txt` list every pass, every exclusion and its
+reason line. A score from the green subset measures only the tests that remain, so its catch rate
+is not comparable with a run scored on its full suite without stating the exclusions.
+
+`--only` runs just the named runs. Others reuse their `mutation.csv` row when the pre-registered
+command was green (a score and no note), with 0 exclusions and the note
+`pre-registered command green; primary result reused`; any other gets empty values and `not run`.

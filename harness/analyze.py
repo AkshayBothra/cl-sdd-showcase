@@ -50,6 +50,8 @@ COLUMNS = {
     "size.csv": ["arm", "run", "spec", "app_loc", "test_loc", "test_count",
                  "adversarial_test_count", "adversarial_test_loc", "notes"],
     "mutation.csv": ["arm", "run", "total", "killed", "timeouts", "catch_rate", "notes"],
+    "mutation-green.csv": ["arm", "run", "total", "killed", "timeouts", "catch_rate",
+                           "excluded_tests", "excluded_files", "notes"],
     "adjudication.csv": ["arm", "run", "stage", "test_id", "spec", "ac", "outcome", "defect_id",
                          "classification", "severity", "notes"],
     "oob-access.csv": OOB_COLUMNS,
@@ -547,6 +549,53 @@ def _invoke_mutate(copy: Path, env: dict[str, str]) -> tuple[int, str]:
     return r.returncode, r.stdout.decode("utf-8", errors="replace")
 
 
+def _build_sandbox(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: Path,
+                   base: Path) -> tuple[Path, dict[str, str]]:
+    """The analysis copy under `base` (skeleton, the snapshot's app/ and tests/, repo specs and
+    contract deltas, a fresh CL-SDD install, the standard config) and its env. Raises
+    MutationSetupError when the CL-SDD install fails."""
+    repo, code_dir = Path(repo), Path(code_dir)
+    copy, tmp = base / "repo", base / "tmp"
+    tmp.mkdir(parents=True)
+    shutil.copytree(repo / "skeleton", copy, ignore=_IGNORE)
+    shutil.rmtree(copy / "app")
+    shutil.copytree(code_dir / "app", copy / "app", ignore=_IGNORE)
+    if (code_dir / "tests").is_dir():
+        shutil.copytree(code_dir / "tests", copy / "tests", ignore=_IGNORE)
+    for spec in sorted(p.name for p in (repo / "specs").iterdir()
+                       if p.is_dir() and _SPEC_DIR_RE.fullmatch(p.name)):
+        workspace._copy_spec(copy, spec, repo)
+    _install_clsdd(copy, clsdd_repo)
+    (copy / "cl-sdd.config.toml").write_text(workspace._clsdd_config(Path(clsdd_repo)),
+                                             encoding="utf-8")
+    env = _base_env()
+    env["PATH"] = str(Path(python).parent) + os.pathsep + env.get("PATH", "")
+    env.update(TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp))
+    return copy, env
+
+
+def _mutate_and_score(copy: Path, env: dict[str, str], log: Path | None,
+                      log_prefix: str = "") -> dict:
+    """Run `cl-sdd mutate SPEC-004` in the copy and read mutation.json."""
+    empty = {"total": None, "killed": None, "timeouts": None}
+    code, output = _invoke_mutate(copy, env)
+    if log is not None:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a" if log_prefix else "w", encoding="utf-8") as f:
+            f.write(f"{log_prefix}exit {code}\n{output}")
+    tail = " | ".join(output.strip().splitlines()[-3:])
+    if code != 0:
+        return {**empty, "notes": f"cl-sdd mutate exit {code}: {tail}"}
+    mj = copy / "specs" / FINAL_SPEC / "verification" / "mutation.json"
+    if not mj.is_file():
+        return {**empty, "notes": "cl-sdd mutate exit 0 but no mutation.json"}
+    data = _json(mj)
+    vals = {k: data.get(k) for k in ("total", "killed", "timeouts")}
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in vals.values()):
+        return {**empty, "notes": f"mutation.json lacks integer total/killed/timeouts: {vals}"}
+    return {**vals, "notes": ""}
+
+
 def run_mutation(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: Path,
                  tmp_root: Path = TMP_ROOT, log: Path | None = None) -> dict:
     """`cl-sdd mutate SPEC-004` on an analysis copy of a final snapshot. The copy holds the
@@ -554,44 +603,15 @@ def run_mutation(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: Path,
     CL-SDD install whose [mutate].test_command is `python -m pytest tests -x -q` with the arm
     venv first on PATH: identical for both arms. Returns total/killed/timeouts (None when
     unavailable) and notes."""
-    repo, code_dir = Path(repo), Path(code_dir)
     base = Path(tmp_root) / f"mutate-{secrets.token_hex(4)}"
-    copy, tmp = base / "repo", base / "tmp"
     empty = {"total": None, "killed": None, "timeouts": None}
     try:
-        tmp.mkdir(parents=True)
-        shutil.copytree(repo / "skeleton", copy, ignore=_IGNORE)
-        shutil.rmtree(copy / "app")
-        shutil.copytree(code_dir / "app", copy / "app", ignore=_IGNORE)
-        if (code_dir / "tests").is_dir():
-            shutil.copytree(code_dir / "tests", copy / "tests", ignore=_IGNORE)
-        for spec in sorted(p.name for p in (repo / "specs").iterdir()
-                           if p.is_dir() and _SPEC_DIR_RE.fullmatch(p.name)):
-            workspace._copy_spec(copy, spec, repo)
         try:
-            _install_clsdd(copy, clsdd_repo)
+            copy, env = _build_sandbox(code_dir, repo=repo, clsdd_repo=clsdd_repo,
+                                       python=python, base=base)
         except MutationSetupError as e:
             return {**empty, "notes": f"CL-SDD install failed: {e}"}
-        (copy / "cl-sdd.config.toml").write_text(workspace._clsdd_config(Path(clsdd_repo)),
-                                                 encoding="utf-8")
-        env = _base_env()
-        env["PATH"] = str(Path(python).parent) + os.pathsep + env.get("PATH", "")
-        env.update(TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp))
-        code, output = _invoke_mutate(copy, env)
-        if log is not None:
-            log.parent.mkdir(parents=True, exist_ok=True)
-            log.write_text(f"exit {code}\n{output}", encoding="utf-8")
-        tail = " | ".join(output.strip().splitlines()[-3:])
-        if code != 0:
-            return {**empty, "notes": f"cl-sdd mutate exit {code}: {tail}"}
-        mj = copy / "specs" / FINAL_SPEC / "verification" / "mutation.json"
-        if not mj.is_file():
-            return {**empty, "notes": "cl-sdd mutate exit 0 but no mutation.json"}
-        data = _json(mj)
-        vals = {k: data.get(k) for k in ("total", "killed", "timeouts")}
-        if not all(isinstance(v, int) and not isinstance(v, bool) for v in vals.values()):
-            return {**empty, "notes": f"mutation.json lacks integer total/killed/timeouts: {vals}"}
-        return {**vals, "notes": ""}
+        return _mutate_and_score(copy, env, log)
     finally:
         remove_tree(base)
 
