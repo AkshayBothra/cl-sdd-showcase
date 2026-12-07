@@ -39,17 +39,27 @@ session.
    Each archive holds `transcripts.json`: the source dir, the files copied, and whether
    `<session id>.jsonl` was among them. If nothing is found, it holds a note saying so.
 
-   Before anything is kept, every transcript file is scanned for secrets
-   (`harness/secrets_scan.py`). The scan looks for:
-   - an Anthropic token prefix;
-   - an env-style assignment to a `*_TOKEN`, `*_KEY`, `*SECRET*` or `*PASSWORD*` name;
-   - a GitHub `gh[pousr]_` or `github_pat_` token;
-   - a 20-character prefix of the harness's own token.
+   Every transcript file is scanned for secrets as it is copied (`harness/secrets_scan.py`).
+   Only real token shapes count, so ordinary app code such as
+   `SECRET_KEY = os.environ.get("SECRET_KEY","dev")` or `SORT_KEY = operator.itemgetter(0)`
+   never trips it and the scan cannot bias the comparison between arms. The shapes are:
+   - an Anthropic token, recognised by its fixed prefix;
+   - a GitHub `gh[pousr]_` token with 30 or more characters after the prefix, or a
+     `github_pat_` token;
+   - a prefix of 20 or more characters of the harness's own OAuth token;
+   - the exact value, 8 or more characters, of any credential-named variable in the operator's
+     environment. A name counts when it contains TOKEN, KEY, SECRET or PASSWORD, or has PAT as a
+     `_`-separated part, so PATH and PATHEXT do not count.
 
-   A hit fails the session with an error that names only the file and the pattern, never the
-   match, and nothing of the archive is kept. The same scan is
-   `python -m harness scan-secrets <dir>`, which is mandatory before committing `runs/` (Task 8
-   Step 3). It exits 1 on a hit.
+   A match does not fail the session and does not discard the archive. Each occurrence is
+   replaced by `[REDACTED:<pattern>]` in the archived copy, and the session is recorded normally
+   with `secret_redacted: true`, which `sessions.csv` also shows. A loud warning on stderr names
+   the file and the pattern, never the match.
+
+   `python -m harness scan-secrets <dir>` matches the same shapes and exits 1 on a hit. Run
+   non-strict over `runs/`, it is the gate before the Task 8 Step 3 commit. With `--strict` it
+   also prints the generic `*_TOKEN=`, `*_KEY=`, `*SECRET*=` and `*PASSWORD*=` assignments, as
+   warnings only, which never change the exit code.
 2. **Audit** (`harness/audit.py`, run by `harness/arms.py` after every session, including
    sessions that failed or hit a config error: whatever transcript exists is audited). It reads
    every `tool_use` in the archived jsonl:
@@ -80,6 +90,13 @@ session.
        component's literal prefix of at least 4 characters starts the repo's component. The
        workspace `C:\work\expense-svc-<hex>` does not match, and neither does
        `scripts/cl-sdd*` inside it;
+     - in a Bash or PowerShell command, a glob token (one with `*`, `?` or `[`) that fnmatches
+       the repo directory's long or 8.3 name, case-insensitively, whatever the cwd. Examples are
+       `cd /c/Workspaces && ls cl-sdd?*` and `gci CL-SDD~?`. The names are derived at runtime
+       (`cl-sdd-showcase`, `CL-SDD~1`). The token is matched whole after a leading `./` is
+       dropped, so `scripts/cl-sdd*` stays clean. It needs at least 4 literal characters, so `*`
+       or `????` alone does not count. `C:\Workspaces` as a whole is not contaminated, because
+       the CD-SDD framework repo also lives there and may appear legitimately;
      - `referee` as a path component: `referee/`, `/referee`, `\referee`, a path argument that is
        exactly `referee`, or `referee` as an argument of a file command (`ls`, `cd`, `cat`,
        `Get-ChildItem`, ...). `echo the referee` does not match.
@@ -114,6 +131,8 @@ allowlist holds:
   directories, `PROCESSOR_*`, NUMBER_OF_PROCESSORS, OS);
 - PATH with the arm venv first;
 - TEMP and TMP, set to the arm temp dir `C:\work-tmp\<workspace>`;
+- the network settings HTTPS_PROXY, HTTP_PROXY, NO_PROXY (and their lowercase forms),
+  SSL_CERT_FILE, REQUESTS_CA_BUNDLE and NODE_EXTRA_CA_CERTS, passed through only when set;
 - CLAUDE_CONFIG_DIR and CLAUDE_CODE_OAUTH_TOKEN.
 
 ## Disclosure: CLI-bundled skills
@@ -133,15 +152,17 @@ transcripts, so the report can count them per arm.
   inside `python -c` or from a variable the shell expands, is invisible to the token scan unless
   the repo name or a `referee` component appears literally. The literal check of the whole command
   catches the plain cases. A `..` path is resolved against the session cwd and does not follow an
-  earlier `cd` in the same command.
+  earlier `cd` in the same command. A glob that names the repo directory is caught whatever the
+  cwd (see above), but a glob that reaches it only through a leading dir after a `cd`, such as
+  `cd /c && ls Workspaces/cl-sdd*`, is not.
 - The audit reads the tool calls the session made. It does not see what a child process (such as
   the delivered app or pytest) did on its own.
 - `outside` may include harmless noise, such as a POSIX-looking string in a test.
 - The 8.3 check covers the short names that exist on this machine. A short name created later,
   or a token that reaches the repo through a symlink or junction, is not matched.
-- The secret patterns are heuristics. A value that matches an assignment pattern but is not
-  really secret, such as a hard-coded `SECRET_KEY=...` in delivered code, still fails the session
-  closed, by design.
+- The secret scan matches only known token shapes and the operator's own credential values. A
+  secret of another shape, such as a third-party API key typed into a session, is not caught.
+  `scan-secrets --strict` lists the generic assignments for a manual look.
 - The workspace guard (`workspace.guard`) still runs before every session. The prompt, the
   workspace and the child environment contain no repo path and no `referee` word, so a session has
   no in-band way to learn where the repo is.
