@@ -1,6 +1,8 @@
 """harness.smoke: the init-event checks (the real session is run by hand, see docs/dryrun)."""
 from pathlib import Path
 
+import pytest
+
 from harness import smoke
 
 USER = {"skills": {"powerslide", "deep-research"}, "commands": {"create-architecture-documentation"},
@@ -41,3 +43,44 @@ def test_argv_is_claude_run_tail_with_stream_json():
     a = smoke.smoke_argv("m", 1.0)
     assert a[a.index("--output-format") + 1] == "stream-json" and a[-1] == "--verbose"
     assert "--strict-mcp-config" in a and '{"mcpServers":{}}' in a
+
+
+PLUGINS = ["cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy",
+           "cc-plugin-plugin-authoring", "cc-plugin-verbs"]
+
+
+def plug(name, path="builtin", source=None):
+    return {"name": name, "path": path, "source": source or f"{name}@builtin"}
+
+
+@pytest.mark.parametrize("name", PLUGINS)
+def test_builtin_plugin_passes_on_2_1_337(tmp_path, name):
+    ev = init(claude_code_version="2.1.337", plugins=[plug(name)])
+    assert smoke.check_init(ev, USER, tmp_path) == []
+
+
+def test_all_five_builtin_plugins_pass_together(tmp_path):
+    ev = init(claude_code_version="2.1.337", plugins=[plug(n) for n in PLUGINS])
+    assert smoke.check_init(ev, USER, tmp_path) == []
+
+
+@pytest.mark.parametrize("bad", [
+    plug("cc-plugin-verbs", path="/home/u/.claude/plugins/x"),
+    plug("cc-plugin-verbs", source="cc-plugin-verbs@market"),
+    plug("cc-plugin-unknown"),
+    plug("superpowers", path="builtin"),
+])
+def test_non_exempt_plugin_fails_on_2_1_337(tmp_path, bad):
+    p = smoke.check_init(init(claude_code_version="2.1.337", plugins=[bad]), USER, tmp_path)
+    assert any("plugins loaded" in x for x in p)
+
+
+@pytest.mark.parametrize("version", ["2.1.263", "2.1.338", "9.9.9"])
+def test_builtin_plugin_fails_on_other_versions(tmp_path, version):
+    p = smoke.check_init(init(claude_code_version=version, plugins=[plug("cc-plugin-verbs")]),
+                         USER, tmp_path)
+    assert any("plugins loaded" in x for x in p)
+
+
+def test_deep_research_pinned_for_2_1_337(tmp_path):
+    assert smoke.check_init(init(claude_code_version="2.1.337"), USER, tmp_path) == []

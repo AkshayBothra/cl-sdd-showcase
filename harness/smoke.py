@@ -34,7 +34,16 @@ _MEMORY_KEYS = ("memory", "claude_md", "claudemd")
 # (`var i="deep-research"` with description "Deep research harness - fan-out web searches...",
 # and the "Disables Claude Code's bundled skills and workflows (deep-research and similar)"
 # setting). Any other version re-flags the name until re-verified.
-BUNDLED_SAME_NAME = {"2.1.263": {"deep-research"}}
+# Re-verified for 2.1.337 (docs/dryrun/smoke-2.1.337): `var e="deep-research"` is in claude.exe, the
+# name shows up in a fresh empty config dir's own init event, and the user's copy lives under
+# ~/.claude/skills/synced (a claude.ai account skill).
+BUNDLED_SAME_NAME = {"2.1.263": {"deep-research"}, "2.1.337": {"deep-research"}}
+# Plugins the CLI binary itself ships (owner decision). 2.1.337 reports five `cc-plugin-*` plugins
+# with path "builtin" and source "<name>@builtin" in a fresh, empty config dir; each name is a
+# literal in claude.exe and the user's installed_plugins.json lists none of them. Exempt only when
+# the version, the exact name, path == "builtin" and source == "<name>@builtin" all match.
+BUNDLED_PLUGINS = {"2.1.337": {"cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy",
+                               "cc-plugin-plugin-authoring", "cc-plugin-verbs"}}
 # Config-dir files the CLI writes itself in a fresh dir and that may carry account settings;
 # copied (token-free) next to the init event as evidence.
 _EVIDENCE_FILES = ("remote-settings.json", "policy-limits.json", "settings.json")
@@ -76,8 +85,13 @@ def check_init(init: dict, user: dict[str, set[str]], cfg: Path | None = None) -
     """Problems found in the init event (empty list = isolated). `cfg` is the session's fresh
     config dir: a memory path inside it is the session's own (empty) auto-memory location."""
     problems: list[str] = []
-    if _names(init.get("plugins")):
-        problems.append(f"plugins loaded: {_names(init.get('plugins'))}")
+    allowed = BUNDLED_PLUGINS.get(str(init.get("claude_code_version")), set())
+    foreign = [str(x.get("name") if isinstance(x, dict) else x) for x in init.get("plugins") or []
+               if not (isinstance(x, dict) and x.get("name") in allowed
+                       and x.get("path") == "builtin"
+                       and x.get("source") == f"{x.get('name')}@builtin")]
+    if foreign:
+        problems.append(f"plugins loaded: {foreign}")
     if _names(init.get("mcp_servers")):
         problems.append(f"MCP servers loaded: {_names(init.get('mcp_servers'))}")
     tools = _names(init.get("tools"))
@@ -167,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
             problems.append(f"CLAUDE.md in the fresh config dir: {cfg_files}")
         verdict = {
             "isolated": not problems, "problems": problems, "exit_code": r.returncode,
+            "claude_version": claude_run.cli_version(),
+            "builtin_plugins_seen": _names(init.get("plugins")) if init else None,
             "duration_s": round(duration, 2), "argv_tail": smoke_argv(args.model, args.budget),
             "assistant_models": models,
             "result_text": result and result.get("result"),
