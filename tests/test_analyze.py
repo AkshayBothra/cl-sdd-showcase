@@ -502,3 +502,35 @@ def test_parse_criteria_ac_cell_with_description():
             "| AC10x | not an AC id | Pass |\n")
     crit = analyze.parse_criteria(text)
     assert {k: v[0] for k, v in crit.items()} == {"AC1": "pass", "AC2": "fail"}
+
+
+def test_oob_access_csv_from_audits(tree):
+    c = tree["runs"] / "clsdd" / "1" / "SPEC-001"
+    row = {"arm": "clsdd", "run": 1, "spec": "SPEC-001", "cycle": 2, "session": "6-verifier.json",
+           "tool": "Bash", "path": "/c/Workspaces/cl-sdd-showcase/referee",
+           "classification": "contaminated"}
+    wjson(c / "cycles" / "2" / "transcripts" / "verify-1" / "audit.json", {"accesses": [row]})
+    wjson(c / "cycles" / "1" / "transcripts" / "session-001" / "audit.json", {"accesses": [
+        {**row, "cycle": 1, "session": "1-builder.json", "tool": "Read",
+         "path": "C:/Users/x", "classification": "outside"}]})
+    wjson(c / "cycles" / "1" / "transcripts" / "verify-1" / "audit.json", {"accesses": []})
+    extract(tree)
+    assert (tree["out"] / "oob-access.csv").read_text(encoding="utf-8").splitlines()[0] == \
+        "arm,run,spec,cycle,session,tool,path,classification"
+    got = read(tree["out"], "oob-access.csv")
+    assert [(r["cycle"], r["session"], r["classification"]) for r in got] == [
+        ("1", "1-builder.json", "outside"), ("2", "6-verifier.json", "contaminated")]
+
+
+def test_restart_row_evidence_names_the_harness_check(tree):
+    raw = tree["out"] / "referee-raw" / "baseline" / "1" / "SPEC-001" / "rows.json"
+    rows = json.loads(raw.read_text(encoding="utf-8"))
+    rows.append({"stage": "SPEC-001", "test_id": "harness::restart_persistence", "file": "harness",
+                 "spec": "SPEC-001", "ac": "", "outcome": "fail", "stage_kind": "spec",
+                 "notes": "expense not found after the restart", "message": "404", "details": ""})
+    wjson(raw, rows)
+    extract(tree)
+    ref = [r for r in read(tree["out"], "referee.csv") if r["test_id"] == "harness::restart_persistence"]
+    assert [(r["spec"], r["ac"], r["outcome"]) for r in ref] == [("SPEC-001", "", "fail")]
+    ev = [p for p in (tree["out"] / "evidence").glob("*restart_persistence*.md")]
+    assert len(ev) == 1 and "harness/restart.py" in ev[0].read_text(encoding="utf-8")

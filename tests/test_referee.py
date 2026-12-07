@@ -345,7 +345,11 @@ def test_run_referee_all_then_csv(tmp_path, env):
     assert [(r["stage"], r.get("test_id"), r.get("outcome")) for r in rows] == [
         ("SPEC-001", "test_a.py::test_old_rule", "pass"),
         ("SPEC-001", "test_a.py::test_plain_001", "pass"),
+        # 8-prep (g): the harness's restart-persistence row; the toy app has no POST /expenses
+        ("SPEC-001", "harness::restart_persistence", "fail"),
         ("SPEC-002", None, None)]
+    rp = rows[2]
+    assert (rp["spec"], rp["ac"], rp["stage_kind"]) == ("SPEC-001", "", "spec")
     assert "no code snapshot" in rows[-1]["notes"]
     # tampered suite: refused before any app starts, earlier results untouched
     (ref / "test_a.py").write_text("tampered", encoding="utf-8")

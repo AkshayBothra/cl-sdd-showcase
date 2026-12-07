@@ -20,7 +20,10 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Iterable
 
-from . import arms, workspace
+from dataclasses import asdict
+
+from . import arms, restart, workspace
+from .audit import COLUMNS as OOB_COLUMNS
 from .env import ARM_VENV, ensure_venv
 from .referee import (REGRESSION_STAGES, TMP_ROOT, RefereeError, _base_env, remove_tree,
                       run_captured, run_stage, verify_sums)
@@ -44,6 +47,7 @@ COLUMNS = {
     "mutation.csv": ["arm", "run", "total", "killed", "timeouts", "catch_rate", "notes"],
     "adjudication.csv": ["arm", "run", "stage", "test_id", "spec", "ac", "outcome", "defect_id",
                          "classification", "severity", "notes"],
+    "oob-access.csv": OOB_COLUMNS,
 }
 
 
@@ -311,6 +315,20 @@ def verify_rows(runs_root: Path, repo: Path, clsdd_repo: Path) -> list[dict]:
 
 # ------------------------------------------------------------------ referee.csv
 
+def oob_rows(runs_root: Path) -> list[dict]:
+    """data/oob-access.csv: every out-of-bounds access the per-session audits recorded
+    (<spec>/cycles/<c>/transcripts/<session>/audit.json, written by harness/arms.py)."""
+    rows = []
+    for _arm, _run, rd in _runs(runs_root):
+        for sd in _specs(rd):
+            files = sorted(sd.glob("cycles/*/transcripts/*/audit.json"),
+                           key=lambda f: (int(f.parts[-4]) if f.parts[-4].isdigit() else 0,
+                                          f.parent.name))
+            for f in files:
+                rows += _json(f).get("accesses") or []
+    return rows
+
+
 def _raw_dir(out: Path, arm: str, run: int, stage: str) -> Path:
     return Path(out) / "referee-raw" / arm / str(run) / stage
 
@@ -363,6 +381,12 @@ def run_referee_all(repo: Path, runs: Path | None = None, out: Path | None = Non
                 shutil.rmtree(dest)
             rows = run_stage(sd / "code", sd.name, dest, repo=repo, referee_dir=referee_dir,
                              python=python, tmp_root=tmp_root)
+            # owner decision C2: one extra scored SPEC-001 test per stage (harness/restart.py)
+            rows.append(restart.check(sd / "code", sd.name, dest, python=python,
+                                      seed=repo / "skeleton" / "seed" / "org.json",
+                                      tmp_root=tmp_root, stage_kind=_stage_kind(sd.name)))
+            (dest / "rows.json").write_text(json.dumps([asdict(r) for r in rows], indent=1),
+                                            encoding="utf-8")
             counts: dict[str, int] = {}
             for r in rows:
                 counts[r.outcome] = counts.get(r.outcome, 0) + 1
@@ -602,8 +626,12 @@ def _evidence(row: dict, repo: Path, referee_dir: Path) -> str:
             raw.get("message") or "(none)", fence, "", "Details:", "", fence + "text",
             raw.get("details") or "(none)", fence, "",
             f"## Test source (referee/{raw.get('file') or row['test_id'].split('::')[0]})", ""]
-    out += ([fence + "python", src, fence] if src is not None
-            else ["(source not found in the referee file)"])
+    if row["test_id"] == restart.NODE_ID:
+        out += ["(not a referee file: the harness's restart-persistence check, "
+                "harness/restart.py; see docs/restart-persistence.md)"]
+    else:
+        out += ([fence + "python", src, fence] if src is not None
+                else ["(source not found in the referee file)"])
     out += [""]
     for ac in acs or [""]:
         text = ac_text(repo, row.get("spec") or "", ac) if ac else None
@@ -646,6 +674,7 @@ def extract(repo: Path, runs: Path | None = None, out: Path | None = None, *,
     _write_csv(out / "referee.csv", "referee.csv", ref)
     _write_csv(out / "size.csv", "size.csv", size_rows(runs, repo, python, Path(tmp_root)))
     _write_csv(out / "mutation.csv", "mutation.csv", mutation_rows(runs, mutation_runner))
+    _write_csv(out / "oob-access.csv", "oob-access.csv", oob_rows(runs))
 
     non_pass = sorted((r for r in ref if r.get("outcome") in NON_PASS),
                       key=lambda r: (r["arm"], r["run"], r["stage"], r["test_id"]))
