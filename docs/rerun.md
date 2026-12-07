@@ -42,7 +42,8 @@ The arms run on a Claude subscription through a long-lived OAuth token.
    `CLAUDE*` variables from the child environment, and redacts token shapes from its logs.
    Do not paste the token into a file, a command line or a chat.
 4. Before any commit, run `python -m harness scan-secrets runs` (exit 1 on a hit) and
-   `git grep -n "sk-ant"` (it should find nothing).
+   `git grep -nE "sk-ant-[a-z]+[0-9]+-"` (it should find nothing; the pattern does not match
+   itself).
 
 ## 3. Check the preconditions
 
