@@ -20,7 +20,8 @@ PY = Path(sys.executable)
 
 HEADERS = {
     "sessions.csv": "arm,run,spec,role,cycle,ok,infra_retry,cost_usd,duration_s,num_turns,"
-                    "session_id,counted,superseded,verifier_retry,interrupted,contaminated,audited,secret_redacted",
+                    "session_id,counted,superseded,verifier_retry,interrupted,contaminated,audited,secret_redacted,"
+                    "input_tokens,cache_creation_input_tokens,cache_read_input_tokens,output_tokens",
     "verify.csv": "arm,run,spec,cycle,mode,verdict,agent_verdict,failed_acs,deliverable_hash,"
                   "failed_acs_count,unverified_acs,notes,contaminated",
     "referee.csv": "arm,run,stage,test_id,spec,ac,outcome,stage_kind,notes,contaminated",
@@ -552,3 +553,25 @@ def test_contaminated_run_rows_kept_and_marked(tree, capsys):
     assert s3["audited"] == "true"
     out = capsys.readouterr().out
     assert "CONTAMINATED ARM RUNS (1)" in out and "clsdd run 1" in out and "4-fix.json" in out
+
+
+def test_sessions_tokens_from_raw_usage(tmp_path):
+    sd = tmp_path / "runs" / "clsdd" / "1" / "SPEC-001"
+    usage = {"input_tokens": 24, "cache_creation_input_tokens": 300,
+             "cache_read_input_tokens": 4000, "output_tokens": 150, "service_tier": "standard"}
+    wjson(sd / "logs" / "session-001-raw.json", {"total_cost_usd": 0.5, "usage": usage})
+    wtext(sd / "logs" / "session-002-raw.json", "not json: the session timed out")
+    wjson(sd / "sessions" / "1-builder.json",
+          session("builder", 1, "a", raw_log="logs/session-001-raw.json"))
+    wjson(sd / "sessions" / "2-verifier.json",
+          session("verifier", 1, "b", ok=False, cost_usd=None,
+                  raw_log="logs/session-002-raw.json"))
+    wjson(sd / "sessions" / "3-builder.json", session("builder", 2, "c"))  # no raw_log
+    rows = {r["session_id"]: r for r in analyze.sessions_rows(tmp_path / "runs")}
+    cols = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+            "output_tokens")
+    assert [rows["a"][c] for c in cols] == [24, 300, 4000, 150]
+    assert [rows["b"][c] for c in cols] == [None] * 4  # missing stays missing, never 0
+    assert [rows["c"][c] for c in cols] == [None] * 4
+    for c in cols:
+        assert c in analyze.COLUMNS["sessions.csv"]

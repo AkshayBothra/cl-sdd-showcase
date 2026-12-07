@@ -34,11 +34,14 @@ _SPEC_DIR_RE = re.compile(r"SPEC-\d{3}")
 _IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
 _load_spec = arms._load_spec
 
+TOKEN_COLUMNS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                 "output_tokens"]
+
 COLUMNS = {
     "sessions.csv": ["arm", "run", "spec", "role", "cycle", "ok", "infra_retry", "cost_usd",
                      "duration_s", "num_turns", "session_id",
                      "counted", "superseded", "verifier_retry", "interrupted",
-                     "contaminated", "audited", "secret_redacted"],
+                     "contaminated", "audited", "secret_redacted", *TOKEN_COLUMNS],
     "verify.csv": ["arm", "run", "spec", "cycle", "mode", "verdict", "agent_verdict", "failed_acs",
                    "deliverable_hash", "failed_acs_count", "unverified_acs", "notes",
                    "contaminated"],
@@ -115,6 +118,26 @@ def _write_csv(path: Path, name: str, rows: Iterable[dict]) -> None:
 
 # ------------------------------------------------------------------ sessions.csv
 
+def _usage(spec_dir: Path, record: dict) -> dict:
+    """The four token counts from the session's raw JSON `usage` (logs/session-NNN-raw.json, named
+    by the record's raw_log). Absent (no raw_log, not JSON as after a timeout, no usage, or a
+    non-integer count): None, an empty cell, never 0."""
+    out = dict.fromkeys(TOKEN_COLUMNS)
+    rel = record.get("raw_log")
+    if not rel:
+        return out
+    try:
+        raw = _json(spec_dir / rel)
+    except (OSError, ValueError):
+        return out
+    usage = raw.get("usage") if isinstance(raw, dict) else None
+    if isinstance(usage, dict):
+        for c in TOKEN_COLUMNS:
+            v = usage.get(c)
+            out[c] = v if isinstance(v, int) and not isinstance(v, bool) else None
+    return out
+
+
 def sessions_rows(runs_root: Path) -> list[dict]:
     rows = []
     for arm, run, rd in _runs(runs_root):
@@ -138,7 +161,8 @@ def sessions_rows(runs_root: Path) -> list[dict]:
                     "contaminated": bool(r.get("contaminated")),
                     # absent in records made before the audit existed: an empty cell
                     "audited": r.get("audited"),
-                    "secret_redacted": bool(r.get("secret_redacted"))})
+                    "secret_redacted": bool(r.get("secret_redacted")),
+                    **_usage(sd, r)})
     return rows
 
 
