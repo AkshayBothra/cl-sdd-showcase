@@ -77,8 +77,12 @@ def _save_map(harness_dir: Path | None, data: dict) -> None:
     f.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def _copy_spec(ws: Path, spec_id: str, repo: Path) -> None:
-    src = repo / "specs" / spec_id
+def _specs_dir(repo: Path, specs_dir: Path | None) -> Path:
+    return Path(specs_dir) if specs_dir else Path(repo) / "specs"
+
+
+def _copy_spec(ws: Path, spec_id: str, repo: Path, specs_dir: Path | None = None) -> None:
+    src = _specs_dir(repo, specs_dir) / spec_id
     if not src.is_dir():
         raise WorkspaceError(f"unknown spec {spec_id}")
     dst = ws / "specs" / spec_id
@@ -116,7 +120,8 @@ def _clsdd_config(clsdd_repo: Path) -> str:
 
 def create(arm: Literal["baseline", "clsdd"], run: int, runs_root: Path, specs: list[str],
            clsdd_repo: Path, repo: Path = REPO,
-           harness_dir: Path | None = None) -> Path:
+           harness_dir: Path | None = None, specs_dir: Path | None = None) -> Path:
+    """specs_dir: where spec folders are copied from (default <repo>/specs)."""
     if arm not in ("baseline", "clsdd"):
         raise WorkspaceError(f"unknown arm {arm!r}")
     runs_root, clsdd_repo = Path(runs_root), Path(clsdd_repo)
@@ -132,7 +137,7 @@ def create(arm: Literal["baseline", "clsdd"], run: int, runs_root: Path, specs: 
     shutil.copytree(repo / "skeleton", ws, ignore=_IGNORE)
     (ws / ".gitignore").write_text(_GITIGNORE, encoding="utf-8")
     for s in specs:
-        _copy_spec(ws, s, repo)
+        _copy_spec(ws, s, repo, specs_dir)
     _git(ws, "init", "-q", "-b", "main")
     if arm == "clsdd":
         r = subprocess.run([git_bash(), str(clsdd_repo / "scripts" / "install-cl-sdd.sh"), str(ws)],
@@ -148,22 +153,24 @@ def create(arm: Literal["baseline", "clsdd"], run: int, runs_root: Path, specs: 
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "clsdd_commit": commit, "clsdd_repo": str(clsdd_repo) if arm == "clsdd" else None,
         "skeleton_sha256": _tree_hash(repo / "skeleton"),
-        "specs_sha256": {s: _tree_hash(repo / "specs" / s) for s in specs},
+        "specs_sha256": {s: _tree_hash(_specs_dir(repo, specs_dir) / s) for s in specs},
     }
+    if specs_dir:
+        data[_ws_id(ws)]["specs_dir"] = str(specs_dir)
     _save_map(harness_dir, data)
     return ws
 
 
 def add_spec(ws: Path, spec_id: str, repo: Path = REPO,
-             harness_dir: Path | None = None) -> None:
+             harness_dir: Path | None = None, specs_dir: Path | None = None) -> None:
     ws = Path(ws)
-    _copy_spec(ws, spec_id, repo)
+    _copy_spec(ws, spec_id, repo, specs_dir)
     _git(ws, "add", "-A")
     _git(ws, "commit", "-q", "-m", f"add {spec_id}")
     data = _load_map(harness_dir)
     entry = data.get(_ws_id(ws))
     if entry is not None:
-        entry["specs_sha256"][spec_id] = _tree_hash(repo / "specs" / spec_id)
+        entry["specs_sha256"][spec_id] = _tree_hash(_specs_dir(repo, specs_dir) / spec_id)
         _save_map(harness_dir, data)
 
 

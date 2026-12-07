@@ -311,12 +311,13 @@ def run_stage(code_dir: Path, stage: str, out: Path, *, repo: Path = REPO,
     """Run the referee tests applicable at `stage` against `code_dir` (a snapshot's code/).
     Writes rows.json, meta.json, junit-<file>.xml, pytest-<file>.txt, app-<file>.log to `out`."""
     spec_num(stage, "stage")
-    repo = Path(repo)
-    referee_dir = Path(referee_dir) if referee_dir else repo / "referee"
+    repo = Path(repo).resolve()
+    # absolute: pytest and the app run with other cwds (a relative out/ lost the junit report)
+    referee_dir = Path(referee_dir).resolve() if referee_dir else repo / "referee"
     listed = verify_sums(referee_dir)
     python = Path(python) if python else ensure_venv(repo, ARM_VENV)
-    seed = Path(seed) if seed else repo / "skeleton" / "seed" / "org.json"
-    code_dir, out = Path(code_dir), Path(out)
+    seed = Path(seed).resolve() if seed else repo / "skeleton" / "seed" / "org.json"
+    code_dir, out = Path(code_dir).resolve(), Path(out).resolve()
     kind = "regression" if stage in REGRESSION_STAGES else "spec"
     out.mkdir(parents=True, exist_ok=True)
     tmp = Path(tmp_root) / f"referee-{secrets.token_hex(4)}"

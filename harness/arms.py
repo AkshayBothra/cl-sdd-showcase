@@ -71,6 +71,7 @@ class Settings:
     venv: Path = ARM_VENV
     harness_dir: Path | None = None       # runs map dir; default <repo>/.harness
     snapshots_root: Path | None = None    # default <repo>/runs
+    specs_dir: Path | None = None         # spec source, a dir named `specs`; default <repo>/specs
     tmp_root: Path = TMP_ROOT
     max_infra_retries: int = 5
     # test-only hooks; production leaves both None
@@ -90,6 +91,10 @@ class _Ctx:
     @property
     def harness_dir(self) -> Path:
         return Path(self.s.harness_dir) if self.s.harness_dir else self.repo / ".harness"
+
+    @property
+    def specs_dir(self) -> Path:
+        return Path(self.s.specs_dir) if self.s.specs_dir else self.repo / "specs"
 
     def guard_kw(self) -> dict:
         return {"repo": self.repo, "stop_at": self.s.guard_stop_at, "arm": self.arm,
@@ -230,7 +235,8 @@ def _cl_sdd(ws: Path, args: list[str], env: dict[str, str]) -> tuple[int, str]:
     """Run the workspace's installed cl-sdd with Git Bash; stdout and stderr interleaved."""
     r = subprocess.run([workspace.git_bash(), "scripts/cl-sdd", *args], cwd=str(ws), env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    return r.returncode, r.stdout.decode("utf-8", errors="replace")
+    # LF only: the text is written back in text mode (CRLF on Windows) and quoted in fix prompts
+    return r.returncode, r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
 def _load_spec(clsdd_repo: Path):
@@ -484,7 +490,8 @@ def _start_spec(ctx: _Ctx, spec_dir: Path, spec: str) -> str:
         return d["commit"]
     _ensure_clean(ctx, spec_dir, "start")
     if not (ctx.ws / "specs" / spec).is_dir():
-        workspace.add_spec(ctx.ws, spec, repo=ctx.repo, harness_dir=ctx.harness_dir)
+        workspace.add_spec(ctx.ws, spec, repo=ctx.repo, harness_dir=ctx.harness_dir,
+                           specs_dir=ctx.s.specs_dir)
     return _mark(spec_dir, "start", {"commit": _head(ctx.ws)})["commit"]
 
 
@@ -497,8 +504,9 @@ def _baseline_spec(ctx: _Ctx, spec_dir: Path, spec: str, start: str) -> None:
 
 
 def _clsdd_spec(ctx: _Ctx, spec_dir: Path, spec: str, start: str) -> None:
-    # tier from the frozen specs in the showcase repo, never the agent-writable workspace copy
-    flags, cap = verify_flags(ctx.repo, spec, ctx.s.clsdd_repo)
+    # tier from the frozen spec source, never the agent-writable workspace copy
+    # (load_spec reads <root>/specs/<ID>, so the root is the spec source's parent)
+    flags, cap = verify_flags(ctx.specs_dir.parent, spec, ctx.s.clsdd_repo)
     _done(spec_dir, "c1-build") or _agent_step(
         ctx, spec_dir, "c1-build", "builder", 1, claude_run.load_prompt("builder", spec))
     c = 1
@@ -569,7 +577,7 @@ def _open_workspace(ctx: _Ctx, runs_root: Path) -> Path:
         raise HarnessError(f"{ctx.run_dir} holds recorded progress but the runs map has no "
                            f"workspace for {ctx.arm} run {ctx.run}; not recreating it")
     ws = workspace.create(ctx.arm, ctx.run, runs_root, [ctx.s.specs[0]], ctx.s.clsdd_repo,
-                          repo=ctx.repo, harness_dir=ctx.harness_dir)
+                          repo=ctx.repo, harness_dir=ctx.harness_dir, specs_dir=ctx.s.specs_dir)
     if ctx.arm == "clsdd" and ctx.s.verifier_cmd:
         _use_fake_verifier(ws, ctx.s.verifier_cmd)
     entry = workspace._load_map(ctx.harness_dir)[workspace._ws_id(ws)]
@@ -577,7 +585,8 @@ def _open_workspace(ctx: _Ctx, runs_root: Path) -> Path:
     _write_new(ctx.run_dir / "run.json", json.dumps({
         "arm": ctx.arm, "run": ctx.run, "workspace_id": workspace._ws_id(ws), "map_entry": entry,
         "model": ctx.s.model, "budget_usd": ctx.s.budget, "timeout_s": ctx.s.timeout_s,
-        "specs": list(ctx.s.specs), "max_infra_retries": ctx.s.max_infra_retries,
+        "specs": list(ctx.s.specs), "specs_dir": str(ctx.specs_dir),
+        "max_infra_retries": ctx.s.max_infra_retries,
         "harness_commit": _repo_head(ctx.repo), "started_at": _now()}, indent=2))
     return ws
 
@@ -595,6 +604,9 @@ def _cleanup(ctx: _Ctx, ws: Path) -> None:
 def _run_arm(arm: str, run: int, runs_root: Path, repo: Path, s: Settings | None) -> None:
     s = s or Settings()
     repo = Path(repo)
+    if s.specs_dir and Path(s.specs_dir).name != "specs":
+        raise HarnessError(f"specs dir {s.specs_dir} must be named `specs` (cl_sdd.spec.load_spec "
+                           "reads <root>/specs/<ID>)")
     snaps = Path(s.snapshots_root) if s.snapshots_root else repo / "runs"
     run_dir = snaps / arm / str(run)
     ctx = _Ctx(arm, run, repo, s, Path(), run_dir)

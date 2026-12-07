@@ -419,3 +419,15 @@ def test_run_captured_timeout_kills_tree(tmp_path):
     code, text = referee.run_captured([sys.executable, "-c", "print('hi')"], tmp_path,
                                       dict(os.environ), timeout=30)
     assert (code, text.strip()) == (0, "hi")
+
+
+def test_relative_paths(tmp_path, env, monkeypatch):
+    """Dry-run bug: a relative `out` made pytest (cwd = the referee copy) write the junit report
+    somewhere else, so a passing test was recorded as `error: no junit report`."""
+    ref = make_referee(tmp_path, {"test_basic.py": REF_BASIC})
+    make_code(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    rows = by_id(referee.run_stage(Path("code-ok"), "SPEC-001", Path("out"),
+                                   referee_dir=Path("referee"), **env))
+    assert rows["test_basic.py::test_health"].outcome == "pass"
+    assert (tmp_path / "out" / "junit-test_basic.xml").is_file()

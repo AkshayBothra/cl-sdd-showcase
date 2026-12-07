@@ -310,3 +310,19 @@ def test_guard_flags_repo_path_in_child_env(runs):
             guard(ws, env={"PATH": bad})
     with pytest.raises(LeakError, match="child env var FOO"):
         guard(ws, env={"FOO": str(workspace.REPO)})
+
+
+def test_specs_dir_source(runs, tmp_path):
+    src = tmp_path / "alt" / "specs" / "SPEC-000"
+    src.mkdir(parents=True)
+    (src / "Appendix-A-Intake.md").write_text("toy\n")
+    (src / "contract-delta.md").write_text("delta\n")
+    ws = workspace.create("baseline", 1, runs, ["SPEC-000"], CLSDD, specs_dir=src.parent)
+    assert (ws / "specs" / "SPEC-000" / "Appendix-A-Intake.md").read_text() == "toy\n"
+    assert (ws / "contracts" / "SPEC-000-delta.md").is_file()
+    e = map_entry(ws)
+    assert e["specs_dir"] == str(src.parent) and set(e["specs_sha256"]) == {"SPEC-000"}
+    with pytest.raises(workspace.WorkspaceError, match="unknown spec"):
+        workspace.add_spec(ws, "SPEC-001", specs_dir=src.parent)  # not in that source
+    workspace.add_spec(ws, "SPEC-001")  # default source still the repo specs
+    assert (ws / "specs" / "SPEC-001").is_dir()

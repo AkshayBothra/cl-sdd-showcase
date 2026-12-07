@@ -37,12 +37,13 @@ def fast_create(monkeypatch, ws_templates):
     per (arm, specs) and clone that pristine workspace (with its .git) for later calls."""
     real = workspace.create
 
-    def create(arm, run, runs_root, specs, clsdd_repo, repo=workspace.REPO, harness_dir=None):
-        key = (arm, tuple(specs), str(clsdd_repo), str(repo))
+    def create(arm, run, runs_root, specs, clsdd_repo, repo=workspace.REPO, harness_dir=None,
+               specs_dir=None):
+        key = (arm, tuple(specs), str(clsdd_repo), str(repo), str(specs_dir))
         if key not in ws_templates:
             hd = ws_templates["root"] / f"map-{len(ws_templates)}"
             tpl = real(arm, run, ws_templates["root"] / f"tpl-{len(ws_templates)}", specs, clsdd_repo,
-                       repo=repo, harness_dir=hd)
+                       repo=repo, harness_dir=hd, specs_dir=specs_dir)
             ws_templates[key] = (tpl, workspace._load_map(hd)[workspace._ws_id(tpl)])
         tpl, entry = ws_templates[key]
         ws = Path(runs_root) / f"{workspace.WS_PREFIX}{os.urandom(4).hex()}"
@@ -446,6 +447,54 @@ def test_cli_run_defaults(monkeypatch):
     assert (s.model, s.budget, s.timeout_s) == ("claude-sonnet-5-5", 5.0, 1800)
     assert s.specs == ("SPEC-001", "SPEC-002", "SPEC-003", "SPEC-004")
     assert s.verifier_cmd is None and s.guard_stop_at is None
+    assert s.specs_dir is None and s.snapshots_root is None and s.harness_dir is None
+
+
+def test_cli_run_dry_options(monkeypatch, tmp_path):
+    from harness import __main__ as cli
+    seen = []
+    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo: None)
+    monkeypatch.setattr(arms, "run_baseline", lambda run, root, repo, s: seen.append(s))
+    cli.main(["run", "--arm", "baseline", "--run", "1", "--specs", "SPEC-000",
+              "--specs-dir", str(tmp_path / "specs"), "--records-dir", str(tmp_path / "rec"),
+              "--harness-dir", str(tmp_path / "hd")])
+    s = seen[0]
+    assert s.specs == ("SPEC-000",) and s.specs_dir == tmp_path / "specs"
+    assert s.snapshots_root == tmp_path / "rec" and s.harness_dir == tmp_path / "hd"
+
+
+def _toy_specs(showcase, tmp_path):
+    """A spec source outside <repo>/specs holding SPEC-000 (a copy of SPEC-002, renamed)."""
+    src = tmp_path / "alt" / "specs"
+    shutil.copytree(showcase / "specs" / "SPEC-002", src / "SPEC-000")
+    for f in (src / "SPEC-000").iterdir():
+        f.write_text(f.read_text(encoding="utf-8").replace("SPEC-002", "SPEC-000"), encoding="utf-8")
+    return src
+
+
+def test_specs_dir_used_for_workspace_map_and_tier(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    src = _toy_specs(showcase, tmp_path)
+    seen = []
+    real = arms.verify_flags
+    monkeypatch.setattr(arms, "verify_flags", lambda root, spec, cl: seen.append(Path(root)) or real(root, spec, cl))
+    script(tmp_path, monkeypatch, builder=[{"files": "toy"}], verifier=[{"verdict": "Pass"}])
+    s = settings(tmp_path, tmp_path_factory, specs=("SPEC-000",), specs_dir=src)
+    arms.run_clsdd(1, tmp_path / "work", showcase, s)
+    assert seen == [src.parent]
+    rd = tmp_path / "runs" / "clsdd" / "1"
+    final = json.loads((rd / "SPEC-000" / "final.json").read_text())
+    assert final["passed"] and final["verify_flags"] == ["--black-box"]  # SPEC-002 is Tier 1
+    run = json.loads((rd / "run.json").read_text())
+    assert run["specs"] == ["SPEC-000"] and run["specs_dir"] == str(src)
+    assert run["map_entry"]["specs_sha256"] == {"SPEC-000": workspace._tree_hash(src / "SPEC-000")}
+    assert (rd / "SPEC-000" / "code" / "spec.diff").is_file()
+    assert not (tmp_path / "work").exists() or not any((tmp_path / "work").iterdir())
+
+
+def test_specs_dir_must_be_named_specs(tmp_path, tmp_path_factory, showcase):
+    s = settings(tmp_path, tmp_path_factory, specs=("SPEC-000",), specs_dir=tmp_path / "other")
+    with pytest.raises(arms.HarnessError, match="named `specs`"):
+        arms.run_baseline(1, tmp_path / "work", showcase, s)
 
 
 # ---------------------------------------------------------------- fix round 1
@@ -590,3 +639,14 @@ def test_tier_read_from_repo_specs_not_workspace(tmp_path, tmp_path_factory, mon
     script(tmp_path, monkeypatch, builder=[{"files": "toy"}], verifier=[{"verdict": "Pass"}])
     arms.run_clsdd(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
     assert seen == [showcase]
+
+
+def test_cl_sdd_output_crlf_normalised(monkeypatch, tmp_path):
+    """Dry-run bug: cl-sdd's CRLF output, written back in text mode, became CR CR LF, and the fix
+    prompt quoting trace.txt showed a blank line after every line."""
+    class R:
+        returncode = 1
+        stdout = b"FAIL: no test tagged SPEC-000-AC1\r\n# Traceability\r\n"
+    monkeypatch.setattr(arms.subprocess, "run", lambda *a, **k: R())
+    code, out = arms._cl_sdd(tmp_path, ["trace", "SPEC-000"], {})
+    assert code == 1 and out == "FAIL: no test tagged SPEC-000-AC1\n# Traceability\n"

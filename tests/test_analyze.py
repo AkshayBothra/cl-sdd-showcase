@@ -479,3 +479,16 @@ def test_mutation_real_clsdd(tmp_path, monkeypatch):
                                tmp_root=tmp_path / "mt", log=log)
     assert res["total"] is None and "exit 2" in res["notes"]
     assert "does not exercise" in res["notes"]
+
+
+def test_cli_analyze_referee_dir(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(analyze, "run_referee_all", lambda *a, **k: seen.setdefault("ref", (a, k)))
+    monkeypatch.setattr(analyze, "extract", lambda *a, **k: seen.setdefault("ext", (a, k)))
+    assert cli.main(["analyze", "--runs", str(tmp_path / "r"), "--referee-dir",
+                     str(tmp_path / "ref")]) == 0
+    assert seen["ref"][1]["referee_dir"] == tmp_path / "ref"
+    assert seen["ext"][1]["referee_dir"] == tmp_path / "ref"
+    seen.clear()
+    assert cli.main(["analyze", "--runs", str(tmp_path / "r")]) == 0
+    assert seen["ref"][1]["referee_dir"] is None and seen["ext"][1]["referee_dir"] is None

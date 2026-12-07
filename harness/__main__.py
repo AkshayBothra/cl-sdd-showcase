@@ -33,6 +33,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="where arm workspaces are created (default %(default)s)")
     common.add_argument("--clsdd-repo", default=str(arms.DEFAULT_CLSDD_REPO),
                         help="CL-SDD source repo (default %(default)s)")
+    common.add_argument("--specs", nargs="+", default=list(arms.SPECS), metavar="SPEC-###",
+                        help="specs to run, in order (default %(default)s)")
+    common.add_argument("--specs-dir", default=None,
+                        help="spec source, a dir named `specs` (default <repo>/specs)")
+    common.add_argument("--records-dir", default=None,
+                        help="snapshots and session records (default <repo>/runs)")
+    common.add_argument("--harness-dir", default=None,
+                        help="dir holding runs-map.json (default <repo>/.harness)")
     r = sub.add_parser("run", parents=[common], help="run (or resume) one arm run")
     r.add_argument("--arm", choices=["baseline", "clsdd"], required=True)
     r.add_argument("--run", type=int, required=True)
@@ -45,11 +53,16 @@ def main(argv: list[str] | None = None) -> int:
                    help="do not run the referee; referee.csv uses results already in <out>")
     z.add_argument("--clsdd-repo", default=str(arms.DEFAULT_CLSDD_REPO),
                    help="CL-SDD source repo for mutation (default %(default)s)")
+    z.add_argument("--referee-dir", default=None,
+                   help="referee suite with its SHA256SUMS (default <repo>/referee)")
     args = p.parse_args(argv)
     if args.cmd == "analyze":
         return _analyze(args)
 
-    settings = arms.Settings(clsdd_repo=Path(args.clsdd_repo))
+    opt = (lambda v: Path(v).resolve() if v else None)
+    settings = arms.Settings(clsdd_repo=Path(args.clsdd_repo), specs=tuple(args.specs),
+                             specs_dir=opt(args.specs_dir), snapshots_root=opt(args.records_dir),
+                             harness_dir=opt(args.harness_dir))
     runs_root = Path(args.runs_root)
     _preflight(settings.clsdd_repo)
     try:
@@ -71,10 +84,12 @@ def main(argv: list[str] | None = None) -> int:
 
 def _analyze(args) -> int:
     runs, out = Path(args.runs), Path(args.out)
+    referee_dir = Path(args.referee_dir) if args.referee_dir else None
     try:
         if not args.skip_referee:
-            analyze.run_referee_all(arms.REPO, runs=runs, out=out)
-        analyze.extract(arms.REPO, runs=runs, out=out, clsdd_repo=Path(args.clsdd_repo))
+            analyze.run_referee_all(arms.REPO, runs=runs, out=out, referee_dir=referee_dir)
+        analyze.extract(arms.REPO, runs=runs, out=out, clsdd_repo=Path(args.clsdd_repo),
+                        referee_dir=referee_dir)
     except analyze.RefereeError as e:
         sys.exit(f"referee refused: {e}")
     return 0
