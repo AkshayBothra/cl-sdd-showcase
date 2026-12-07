@@ -476,8 +476,8 @@ def test_caught_before_delivery_rules(tmp_path):
     ]
     md = report.render(make_repo(tmp_path, **{"verify.csv": verify}))
     res = _section(md, "Results")
-    assert re.search(r"\| SPEC-001 \| 2 \| 1\.5 \[0–3\] \|", res)
-    assert re.search(r"\| SPEC-002 \| 2 \| 0 \[0–0\] n/a×1 \|", res)
+    assert re.search(r"\| SPEC-001 \| 2 \| 1\.5 \[0–3\] \(lower bound\) \|", res)  # fallback
+    assert re.search(r"\| SPEC-002 \| 2 \| 0 \[0–0\] n/a×1 \(lower bound\) \|", res)
     assert re.search(r"1 app-start-failure cycle[^\n]*not counted", res)
 
 
@@ -565,3 +565,52 @@ def test_tokens_absent_columns_are_na(tmp_path):
     md = report.render(make_repo(tmp_path))
     cost = _section(md, "What adopting costs")
     assert "token columns" in cost
+
+
+# ------------------------------------------------------------------ fix round 2
+
+def test_adjudication_real_vs_superseded_refuses(tmp_path):
+    # reviewer's probe: baseline run 1 real, CL-SDD run 2 superseded, same test at SPEC-001
+    ref = _ref_with("clsdd,2,SPEC-001,referee/test_a.py::test_x,SPEC-001,AC2,fail,spec,,false")
+    adj = ADJ + ["clsdd,2,SPEC-001,referee/test_a.py::test_x,SPEC-001,AC2,fail,,superseded,,"
+                 "SPEC-004 changes this"]
+    with pytest.raises(SystemExit) as e:
+        report.render(make_repo(tmp_path, **{"referee.csv": ref, "adjudication.csv": adj}))
+    assert "test_x" in str(e.value.code) and "superseded" in str(e.value.code)
+
+
+def _caught_row(md, spec):
+    return next(ln for ln in _section(md, "Results").splitlines()
+                if ln.startswith(f"| {spec} | ") and "of" not in ln.split("|")[2]
+                and ln.count("|") == 4)
+
+
+def test_caught_lower_bound_flag_is_per_spec(tmp_path):
+    verify = [
+        # SPEC-001: exact (a trace-failure zero and a counted cycle)
+        TRACE_FAIL.format(run=1, spec="SPEC-001", cycle=1),
+        "clsdd,1,SPEC-001,2,black-box,Pass,Pass,,h2,0,,,false",
+        "clsdd,2,SPEC-001,1,black-box,Fail,Fail,AC1,h3,1,,,false",
+        "clsdd,2,SPEC-001,2,black-box,Pass,Pass,,h4,0,,,false",
+        # SPEC-002: the failed_acs fallback is used
+        "clsdd,1,SPEC-002,1,black-box,Fail,Fail,AC1;AC2,h5,,,,false",
+        "clsdd,1,SPEC-002,2,black-box,Pass,Pass,,h6,0,,,false",
+        "clsdd,2,SPEC-002,1,black-box,Pass,Pass,,h7,0,,,false",
+    ]
+    md = report.render(make_repo(tmp_path, **{"verify.csv": verify}))
+    assert "lower bound" not in _caught_row(md, "SPEC-001")
+    assert "lower bound" in _caught_row(md, "SPEC-002")
+
+
+def test_caught_unknown_run_marks_its_spec_only(tmp_path):
+    verify = [
+        "clsdd,1,SPEC-001,1,black-box,Fail,Fail,AC1,h1,1,,,false",
+        "clsdd,1,SPEC-001,2,black-box,Pass,Pass,,h2,0,,,false",
+        "clsdd,1,SPEC-002,1,,,,,,,,no verdict recorded,false",
+        "clsdd,1,SPEC-002,2,black-box,Pass,Pass,,h3,0,,,false",
+        "clsdd,2,SPEC-002,1,black-box,Fail,Fail,AC2,h4,1,,,false",
+        "clsdd,2,SPEC-002,2,black-box,Pass,Pass,,h5,0,,,false",
+    ]
+    md = report.render(make_repo(tmp_path, **{"verify.csv": verify}))
+    assert "lower bound" not in _caught_row(md, "SPEC-001")
+    assert "lower bound" in _caught_row(md, "SPEC-002")

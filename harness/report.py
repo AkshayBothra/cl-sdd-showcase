@@ -334,11 +334,11 @@ class Data:
             by_test[(r.get("stage"), r.get("test_id"))].append(r)
         for (stage, tid), rows in sorted(by_test.items(), key=str):
             cls = {(r.get("classification") or "").strip() for r in rows}
-            if "real" in cls and cls & {"referee-error", "ambiguity"}:
+            if "real" in cls and cls & {"referee-error", "ambiguity", "superseded"}:
                 listed = "; ".join(f"{r['arm']} run {r['run']}: {r['classification']}"
                                    for r in rows)
                 problems.append(f"{tid} at {stage} is real for one build or run but "
-                                f"referee-error/ambiguity for another ({listed})")
+                                f"referee-error/ambiguity/superseded for another ({listed})")
         if problems:
             raise ReportError("adjudication incomplete or inconsistent, report not rendered:\n  "
                               + "\n  ".join(problems))
@@ -601,19 +601,20 @@ def _is_app_start_failure(r: dict) -> bool:
         "app-start-failure" in (r.get("notes") or "")
 
 
-def _caught(r: dict) -> float | None:
-    """Failed ACs the verifier reported on one non-final cycle; None when unknowable."""
+def _caught(r: dict) -> tuple[float | None, bool]:
+    """(failed ACs the verifier reported on one non-final cycle, None when unknowable;
+    True when the value is only a lower bound: counted from the `failed_acs` list)."""
     if _is_trace_fail(r):
-        return 0.0  # no verifier ran: it caught nothing
+        return 0.0, False  # no verifier ran: it caught nothing (an exact zero)
     n = _float(r.get("failed_acs_count"))
     if n is not None:
-        return n
+        return n, False
     listed = [a for a in (r.get("failed_acs") or "").split(";") if a.strip()]
     if listed:
-        return float(len(listed))
+        return float(len(listed)), True
     if (r.get("verdict") or "").strip().lower() == "pass":
-        return 0.0
-    return None
+        return 0.0, False
+    return None, False
 
 
 def _verifier(d: Data) -> list[str]:
@@ -626,7 +627,8 @@ def _verifier(d: Data) -> list[str]:
         by[k].sort(key=lambda r: int(r["cycle"]))
     rows = []
     caught: dict[str, list] = defaultdict(list)
-    partial, app_start = False, 0
+    partial: dict[str, bool] = defaultdict(bool)  # per spec
+    app_start = 0
     for (spec, run), cyc in sorted(by.items(), key=str):
         first, last = cyc[0], cyc[-1]
         rows.append([spec, run, len(cyc), first.get("verdict") or "n/a",
@@ -637,13 +639,12 @@ def _verifier(d: Data) -> list[str]:
             if _is_app_start_failure(r):
                 app_start += 1
                 continue
-            vals.append(_caught(r))
+            val, inexact = _caught(r)
+            vals.append(val)
+            partial[spec] |= inexact
         known = [x for x in vals if x is not None]
-        if vals and not known:
-            caught[spec].append(None)
-        else:
-            partial |= len(known) < len(vals)
-            caught[spec].append(float(sum(known)))
+        partial[spec] |= len(known) < len(vals)  # an unknown cycle, or a wholly unknown run
+        caught[spec].append(None if vals and not known else float(sum(known)))
     out = ["### CL-SDD verifier (Gate 3)", "",
            "Final verifier verdict per spec and run (the last cycle is what was delivered).", ""]
     out += _table(["Spec", "Run", "Cycles", "Cycle 1 verdict", "Final verdict", "Mode", "Notes"],
@@ -662,7 +663,7 @@ def _verifier(d: Data) -> list[str]:
             "failed, so no verifier ran) did not pass first time.", ""]
     out += _table(["Spec", "Passed first time", "Runs with no cycle 1 verdict"], yrows,
                   ["verify.csv", "sessions.csv"])
-    crows = [[spec, len(vals), _stat(vals) + (" (lower bound)" if partial and any(
+    crows = [[spec, len(vals), _stat(vals) + (" (lower bound)" if partial[spec] and any(
         x is not None for x in vals) else "")] for spec, vals in sorted(caught.items())]
     out += ["Defects caught by the verifier before delivery: failed ACs the verifier reported on "
             "non-final cycles, per run (`failed_acs_count`, or the ACs listed in `failed_acs` "
