@@ -30,7 +30,7 @@ python -m harness analyze --runs docs/dryrun/runs --out docs/dryrun/data --refer
 
 The real token value came from the Windows user environment:
 `"$(powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('CLSDD_CLAUDE_TOKEN','User')")"`.
-`grep -r sk-ant` over `docs/dryrun`, `harness` and `tests` finds nothing.
+A grep for the OAuth token prefix (`sk-` followed by `ant`) over `docs/dryrun`, `harness` and `tests` finds nothing.
 
 ## Step 1: isolation smoke (`harness/smoke.py`)
 
