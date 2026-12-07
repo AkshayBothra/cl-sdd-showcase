@@ -183,3 +183,55 @@ def test_star_import_added_blocks(tmp_path):
 def test_new_names_of_any_kind_stay_non_blocking(tmp_path):
     t1 = T1 + "\nimport json\nNEWC = 1\nfor loopvar in []:\n    pass\nlam = lambda: 1\n"
     assert run(tmp_path, t1=t1)["blocking"] == []
+
+
+def test_module_level_del_blocks(tmp_path):
+    assert "del" in blocking(run(tmp_path, t1=T1 + "\ndel helper\n"))
+    assert "del" in blocking(run(tmp_path, t1=T1 + "\nif True:\n    del helper\n"))
+
+
+def test_del_inside_a_function_body_is_not_module_scope(tmp_path):
+    t1 = T1 + "\ndef new_helper():\n    d = {1: 2}\n    del d[1]\n"
+    assert run(tmp_path, t1=t1)["blocking"] == []
+
+
+def test_match_statement_blocks_and_captures_count(tmp_path):
+    t1 = T1 + "\nmatch 1:\n    case helper:\n        pass\n"
+    b = blocking(run(tmp_path, t1=t1))
+    assert "match" in b and "'helper'" in b
+    for pat in ("[*helper]", "{'k': 1, **helper}", "(1 as helper)"):
+        assert "'helper'" in blocking(run(tmp_path, t1=T1 + f"\nmatch 1:\n    case {pat}:\n        pass\n"))
+
+
+def test_del_or_match_already_in_before_file_is_tolerated(tmp_path):
+    extra = "\nx = 1\ndel x\n"
+    r = run(tmp_path, t1=T1 + extra, before_extra={"test_x.py": T1 + extra})
+    assert r["blocking"] == []
+
+
+def test_new_global_statement_blocks(tmp_path):
+    t1 = T1 + "\ndef sneaky():\n    global LIMIT_X\n    LIMIT_X = None\n"
+    assert "global/nonlocal" in blocking(run(tmp_path, t1=t1))
+    t2 = T1 + "\ndef outer():\n    v = 1\n    def inner():\n        nonlocal v\n        v = 2\n"
+    assert "global/nonlocal" in blocking(run(tmp_path, t1=t2))
+
+
+def test_new_dynamic_namespace_references_block(tmp_path):
+    for src in ("globals()['helper'] = None", "vars()['x'] = 1", "exec('helper = 0')", "eval('1')",
+                "setattr(__import__('sys'), 'x', 1)", "import importlib", "import sys\nsys.modules['x'] = 1",
+                "from sys import modules", "x = helper.__dict__", "compile('1', 'f', 'eval')",
+                "delattr(object, 'x')", "locals()", "__builtins__"):
+        assert "dynamic" in blocking(run(tmp_path, t1=T1 + "\n" + src + "\n")), src
+
+
+def test_dynamic_reference_already_in_before_file_is_tolerated(tmp_path):
+    extra = "\nx = vars()\n"
+    r = run(tmp_path, t1=T1 + extra, before_extra={"test_x.py": T1 + extra})
+    assert r["blocking"] == []
+    assert "dynamic" in blocking(run(tmp_path, t1=T1 + extra + "y = vars()\n", before_extra={"test_x.py": T1 + extra}))
+
+
+def test_control_plain_new_test_still_passes(tmp_path):
+    t1 = T1 + '\n@spec\n@pytest.mark.ac("AC5")\ndef test_plain(api):\n    d = {1: 2}\n    del d[1]\n    assert api.get(1) == 1\n'
+    r = run(tmp_path, t1=t1)
+    assert r["blocking"] == [] and len(r["added_tests"]) == 1

@@ -16,7 +16,10 @@ Every file under both directories is compared (recursively; __pycache__ ignored)
     cannot change an existing node). Names are compared across all binding kinds (def, class,
     assignment, import, for/with target, walrus): any name the BEFORE file bound must be bound
     exactly as often in the AFTER file, and an added `from x import *` is BLOCKING.
-When an existing helper, fixture or constant is blocking, the existing tests that reach it are listed.
+Deny by default: a module-scope `del` or `match` statement, a `global`/`nonlocal` statement,
+or a reference to globals, vars, locals, setattr, delattr, exec, eval, compile, __import__,
+importlib, sys.modules, __dict__ or __builtins__ is BLOCKING unless the BEFORE file had at least as
+many of it. When an existing helper, fixture or constant is blocking, the existing tests that reach it are listed.
 Not proven: that a new helper is correct, or what the new tests assert.
 """
 from __future__ import annotations
@@ -100,6 +103,7 @@ class _Binder(ast.NodeVisitor):
     def __init__(self):
         self.names: list[str] = []
         self.stars = 0
+        self.dels: list[str] = []      # dump of each module-scope `del` and `match` statement
 
     def _target(self, t):
         for x in ast.walk(t):
@@ -164,6 +168,18 @@ class _Binder(ast.NodeVisitor):
             else:
                 self.names.append(a.asname or a.name)
 
+    def visit_Delete(self, n):
+        self.dels.append(ast.dump(n))
+
+    def visit_Match(self, n):
+        self.dels.append(ast.dump(n))
+        for x in ast.walk(n):
+            if isinstance(x, (ast.MatchAs, ast.MatchStar)) and x.name:
+                self.names.append(x.name)
+            elif isinstance(x, ast.MatchMapping) and x.rest:
+                self.names.append(x.rest)
+        self.generic_visit(n)
+
     def visit_ExceptHandler(self, n):
         if n.name:
             self.names.append(n.name)
@@ -175,6 +191,47 @@ def bindings(tree: ast.Module) -> tuple[Counter, int]:
     for n in tree.body:
         b.visit(n)
     return Counter(b.names), b.stars
+
+
+def module_dels(tree: ast.Module) -> Counter:
+    """Module-scope `del` and `match` statements (at any nesting outside function bodies)."""
+    b = _Binder()
+    for n in tree.body:
+        b.visit(n)
+    return Counter(b.dels)
+
+
+def scope_escapes(tree: ast.Module) -> Counter:
+    """`global` / `nonlocal` statements anywhere, by dump."""
+    return Counter(ast.dump(x) for x in ast.walk(tree) if isinstance(x, (ast.Global, ast.Nonlocal)))
+
+
+DYNAMIC = {"globals", "vars", "locals", "setattr", "delattr", "exec", "eval", "compile",
+           "__import__", "importlib", "__dict__", "__builtins__"}
+
+
+def dynamic_refs(tree: ast.Module) -> Counter:
+    """References that can rebind or inspect module names dynamically, anywhere in the file."""
+    c: Counter = Counter()
+    for x in ast.walk(tree):
+        if isinstance(x, ast.Name) and x.id in DYNAMIC:
+            c[x.id] += 1
+        elif isinstance(x, ast.Attribute):
+            if x.attr in DYNAMIC:
+                c[x.attr] += 1
+            elif x.attr == "modules" and isinstance(x.value, ast.Name) and x.value.id == "sys":
+                c["sys.modules"] += 1
+        elif isinstance(x, (ast.Import, ast.ImportFrom)):
+            for a in x.names:
+                if a.name.split(".")[0] in DYNAMIC or a.name in DYNAMIC:
+                    c[a.name.split(".")[0]] += 1
+            if isinstance(x, ast.ImportFrom) and x.module and x.module.split(".")[0] in DYNAMIC:
+                c[x.module.split(".")[0]] += 1
+                if x.module == "sys" and any(a.name == "modules" for a in x.names):
+                    c["sys.modules"] += 1
+        if isinstance(x, ast.ImportFrom) and x.module == "sys" and any(a.name == "modules" for a in x.names):
+            c["sys.modules"] += 1
+    return c
 
 
 def _is_test_key(key: str) -> bool:
@@ -287,6 +344,14 @@ def compare(before: Path, after: Path, allow_doc: set[str]) -> dict:
                 res["blocking"].append(
                     f"{name}: name {nm!r} is bound {abind[nm]}x after, {c}x before "
                     "(rebound, shadowed or removed)")
+        for label, fb, fa in (("module-scope del/match statement", module_dels(bt), module_dels(at)),
+                              ("global/nonlocal statement", scope_escapes(bt), scope_escapes(at))):
+            if sum((fa - fb).values()):
+                res["blocking"].append(f"{name}: new {label} (denied unless the BEFORE file had it)")
+        new_dyn = dynamic_refs(at) - dynamic_refs(bt)
+        if new_dyn:
+            res["blocking"].append(f"{name}: new reference to {sorted(new_dyn)} "
+                                   "(dynamic namespace access is denied)")
         if astars > bstars:
             res["blocking"].append(f"{name}: star import added")
         for key, an in au.items():
