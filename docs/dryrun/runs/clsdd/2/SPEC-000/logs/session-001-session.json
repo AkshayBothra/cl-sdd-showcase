@@ -1,0 +1,32 @@
+{
+  "prompt_sha256": "870a71996a80bbbbf93d14dd608d12a558b0a36c5b416ebd8ac3ef5509854d2d",
+  "model": "claude-sonnet-5-5",
+  "budget_usd": 5.0,
+  "timeout_s": 1800,
+  "cwd": "C:\\work-dry2\\expense-svc-c57a14de",
+  "argv": [
+    "C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+    "-p",
+    "--output-format",
+    "json",
+    "--model",
+    "claude-sonnet-5-5",
+    "--max-budget-usd",
+    "5.0",
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    "Read,Write,Edit,Glob,Grep,Bash(python:*),Bash(pytest:*),Bash(curl:*)",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\":{}}"
+  ],
+  "exit_code": 0,
+  "ok": true,
+  "infra_error": false,
+  "subtype": "success",
+  "cost_usd": 0.30825060000000004,
+  "duration_s": 60.36,
+  "num_turns": 27,
+  "session_id": "103a0841-01f3-4b78-8519-16ab0c109bd0"
+}

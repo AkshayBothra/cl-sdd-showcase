@@ -3,3 +3,5 @@ baseline,1,SPEC-000,baseline,1,true,false,0.181143,54.89,19,e34d50be-edaf-4d87-9
 clsdd,1,SPEC-000,builder,1,true,false,0.22497379999999997,34.68,18,f89a7ac5-7b71-466b-bddc-1c34ee687ffd,true,false,false,false
 clsdd,1,SPEC-000,fix,2,true,false,0.44689399999999996,122.38,37,ce720330-d846-46e6-943f-3a27d678e0ae,true,false,false,false
 clsdd,1,SPEC-000,verifier,2,true,false,0.27238879999999993,65.468,,04bbe607-9ed1-44d3-a438-1b159dc7f908,true,false,false,false
+clsdd,2,SPEC-000,builder,1,true,false,0.30825060000000004,60.36,27,103a0841-01f3-4b78-8519-16ab0c109bd0,true,false,false,false
+clsdd,2,SPEC-000,verifier,1,true,false,0.22613640000000002,50.576,,9a6753db-0096-4f06-960c-cadd3dff626a,true,false,false,false

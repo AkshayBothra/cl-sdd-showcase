@@ -24,5 +24,30 @@
       "SPEC-000": "8c43a844c7e4fb7f9b3d089104c5bb665d99a540719b3bff52d2defe50d250c2"
     },
     "specs_dir": "C:\\Workspaces\\cl-sdd-showcase\\docs\\dryrun\\specs"
+  },
+  "c57a14de": {
+    "arm": "clsdd",
+    "run": 2,
+    "workspace": "C:\\work-dry2\\expense-svc-c57a14de",
+    "created_at": "2026-12-07T00:37:54+00:00",
+    "clsdd_commit": "068308f3167da366488fad4c846f77a2302df623",
+    "clsdd_repo": "C:\\Workspaces\\CD-SDD",
+    "skeleton_sha256": "f3d60f403fd7738746cad9ad3f78d60ae2f829d315725a8a89b01111841e60bb",
+    "specs_sha256": {
+      "SPEC-000": "8c43a844c7e4fb7f9b3d089104c5bb665d99a540719b3bff52d2defe50d250c2"
+    },
+    "specs_dir": "C:\\Workspaces\\cl-sdd-showcase\\docs\\dryrun\\specs",
+    "gate_file": "C:\\Workspaces\\cl-sdd-showcase\\docs\\dryrun\\gate-1.md",
+    "gate1": {
+      "SPEC-000": {
+        "spec": "SPEC-000",
+        "version": "1.0 / `dryrun`",
+        "decision": "Approved for harness dry run only (not an owner gate)",
+        "signer": "harness",
+        "date": "2026-12-06"
+      }
+    },
+    "harness_commit": "b2b09dbda7f905685ac5caea3d4a30d1e371e6dc",
+    "harness_dirty": true
   }
 }

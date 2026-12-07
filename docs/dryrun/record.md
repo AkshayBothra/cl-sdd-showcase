@@ -140,7 +140,10 @@ without an agent call. Resuming mid-step was not exercised with a real agent; th
    Test: `test_cl_sdd_output_crlf_normalised`. The dry-run records keep the old, doubled form.
 4. Smoke check defect (`memory_paths`), described in step 1. Unit tests are in `tests/test_smoke.py`.
 
-## Concerns (not fixed: they need a decision)
+## Concerns raised by the first dry run, and the controller's rulings
+
+Concerns 1 and 3 were decided by the controller and fixed in `b2b09db`; see "CL-SDD rerun after the
+Gate 1 fix" below. The original text is kept as written.
 
 1. **Gate 1 is invisible to the CL-SDD arm. This blocks the real runs as they stand.** The owner's
    Gate 1 approval lives in `docs/gates/gate-1.md` in this repo. The workspace carries only the spec
@@ -160,3 +163,59 @@ without an agent call. Resuming mid-step was not exercised with a real agent; th
 4. In black-box mode the verifier reported "E2E: not listed in test-results.txt, so it was not run".
    `cl-sdd verify` ran only the fast and integration suites, although the config sets
    `e2e_command`. This is CL-SDD behaviour, noted for the analysis.
+
+## CL-SDD rerun after the Gate 1 fix (controller rulings 1–3)
+
+**What changed** (commit `b2b09db`, `fix(harness): Gate 1 record in CL-SDD workspaces; record harness commit`):
+
+- When a spec is added to a CL-SDD workspace (`workspace.create` / `add_spec`), the harness writes
+  `specs/<ID>/Appendix-H-Traceability-and-Signoff.md`. That is the name `cl-sdd new-spec` gives the
+  file.
+- The file is rendered from CL-SDD's `docs/templates/Appendix-H-Traceability-and-Signoff.md`. Its
+  H.2 Gate 1 row is copied from the spec's Approved row in the owner's `docs/gates/gate-1.md`
+  (decision, signer, date, version/sha). The rows for Gates 2–5 stay `Pending`.
+- A spec with no Approved row is refused before the workspace is created or the spec is copied.
+- The baseline workspace gets nothing. The frozen spec files are not touched: Status still says
+  `Ready for Gate 1`.
+- For SPEC-000 only, the gate table is `docs/dryrun/gate-1.md`. Its row says
+  `Approved for harness dry run only (not an owner gate)`, signer `harness`; the owner never
+  approved SPEC-000.
+- `run.json` and the runs-map entry now record `harness_commit` and `harness_dirty`.
+- `run` / `run-all` with the real-run defaults (no `--specs`, `--specs-dir`, `--records-dir`,
+  `--harness-dir` or `--gate-file`) refuse a dirty harness repo. Changes under `.harness/` and
+  `runs/` are ignored for this check.
+
+**Command.** The run used a fresh run number (2), so the first run's records stay as evidence of
+the defect. It used a new runs root, because `C:\work-dry` could not be deleted.
+
+```bash
+CLSDD_CLAUDE_TOKEN="$CLSDD_CLAUDE_TOKEN" python -m harness run --arm clsdd --run 2 \
+  --runs-root 'C:\work-dry2' --specs SPEC-000 --specs-dir docs/dryrun/specs \
+  --records-dir docs/dryrun/runs --harness-dir docs/dryrun/state --gate-file docs/dryrun/gate-1.md
+python -m harness analyze --runs docs/dryrun/runs --out docs/dryrun/data --referee-dir docs/dryrun/referee
+```
+
+UTC 00:37:42–00:39:51. `run.json`: `harness_commit` `b2b09db…`, `harness_dirty: true`. The tree
+was dirty because `docs/dryrun/gate-1.md` and the record were not yet committed. The dry-run options
+allow a dirty tree; the flag records it.
+
+| Role | Cycle | ok | Cost (USD) | Duration (s) | Turns |
+| :--- | ---: | :--- | ---: | ---: | ---: |
+| builder | 1 | true | 0.3083 | 60.4 | 27 |
+| verifier | 1 | true | 0.2261 | 50.6 | (not in manifest) |
+
+**The cycle 1 builder built the service.** Its reply opened: "SPEC-000 is built and ready for Gate
+2 review. The fast suite passes (3 tests) and the integration suite passes (12 tests)." Trace exited
+0, and the black-box verify gave **Pass** (agent verdict Pass). Final result: passed in 1 cycle out
+of a cap of 2, total 0.53 USD, against 0.94 USD and 2 cycles in run 1. Toy referee test:
+**pass**. Size: 65 app LOC and 178 test LOC (41 tests, 26 adversarial). No usage limit and no
+retries. `C:\work-dry2`, `C:\work-cfg` and `C:\work-tmp` were empty afterwards.
+
+**Another harness bug found by the rerun, fixed (`fix(harness): report AC cells with descriptions`):**
+the run 2 verifier wrote its per-criterion rows with a description after the id: ``| AC1 — `GET /health` -> 200 … | … | Pass |``.
+`analyze.parse_criteria` matched only a bare `AC#` first cell, so `verify.csv` said "report.md has
+no parseable per-criterion table". It now accepts an AC id followed by the end of the cell or a
+separator. `AC10x` is still rejected. Test: `test_parse_criteria_ac_cell_with_description`.
+
+**Left for the owner to delete:** `C:\work-dry` (an empty `cfg\` dir) and `C:\work-dry2` (empty).
+A tool safety check blocks `rm -rf` on both.

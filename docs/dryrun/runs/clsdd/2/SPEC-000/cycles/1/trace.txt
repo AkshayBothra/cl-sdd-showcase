@@ -1,0 +1,6 @@
+# Traceability matrix: SPEC-000
+
+| Criterion | Test(s) | Code / change | Verification result | ADR(s) | Regulatory Control ID |
+|---|---|---|---|---|---|
+| SPEC-000 AC1 | `tests/fast/test_handlers.py::test_SPEC_000_AC1_health_handler_body`, `tests/integration/test_health_ping.py::test_SPEC_000_AC1_health_over_http` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-000 AC2 | `tests/fast/test_handlers.py::test_SPEC_000_AC2_ping_handler_body_is_json_boolean`, `tests/fast/test_handlers.py::test_SPEC_000_AC2_ping_handler_body_is_not_string_true`, `tests/integration/test_health_ping.py::test_SPEC_000_AC2_ping_ignores_query_string`, `tests/integration/test_health_ping.py::test_SPEC_000_AC2_ping_over_http`, `tests/integration/test_health_ping.py::test_SPEC_000_AC2_ping_pong_is_not_string` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |

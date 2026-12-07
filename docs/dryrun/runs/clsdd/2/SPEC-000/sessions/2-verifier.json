@@ -1,0 +1,20 @@
+{
+  "role": "verifier",
+  "cycle": 1,
+  "ok": true,
+  "exit_code": 0,
+  "infra_error": false,
+  "infra_retry": false,
+  "verifier_retry": false,
+  "cost_usd": 0.22613640000000002,
+  "duration_s": 50.576,
+  "num_turns": null,
+  "session_id": "9a6753db-0096-4f06-960c-cadd3dff626a",
+  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
+  "model": "claude-sonnet-5-5",
+  "raw_log": "cycles/1/verify-1.txt",
+  "mode": "black-box",
+  "verdict": "Pass",
+  "agent_verdict": "Pass",
+  "attempt": 1
+}

@@ -1,0 +1,110 @@
+{
+  "duration_api_ms": 52356,
+  "stop_reason": "end_turn",
+  "session_id": "103a0841-01f3-4b78-8519-16ab0c109bd0",
+  "total_cost_usd": 0.30825060000000004,
+  "usage": {
+    "input_tokens": 20,
+    "cache_creation_input_tokens": 34781,
+    "cache_read_input_tokens": 469888,
+    "output_tokens": 7404,
+    "output_tokens_details": {
+      "thinking_tokens": 1408
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 34781,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 701,
+        "cache_read_input_tokens": 57665,
+        "cache_creation_input_tokens": 1023,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1023
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard"
+  },
+  "modelUsage": {
+    "claude-haiku-4-5-20251001": {
+      "inputTokens": 999,
+      "outputTokens": 14,
+      "cacheReadInputTokens": 0,
+      "cacheCreationInputTokens": 0,
+      "webSearchRequests": 0,
+      "costUSD": 0.001069,
+      "contextWindow": 200000,
+      "maxOutputTokens": 32000,
+      "thinkingTokens": 0,
+      "canonicalModel": "claude-haiku-4-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    },
+    "claude-sonnet-5-5": {
+      "inputTokens": 20,
+      "outputTokens": 7404,
+      "cacheReadInputTokens": 469888,
+      "cacheCreationInputTokens": 34781,
+      "webSearchRequests": 0,
+      "costUSD": 0.3071816,
+      "contextWindow": 200000,
+      "maxOutputTokens": 32000,
+      "thinkingTokens": 1408,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "unknown"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "is_error": false,
+  "num_turns": 27,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-000 is built and ready for Gate 2 review. The fast suite passes (3 tests) and the integration suite passes (12 tests). I haven't verified or signed off anything, and nothing is committed.\n\n- **Implementation:** `app/` now holds `__main__.py`, `server.py` and `handlers.py`.\n  - The start command is `python -m app --port --db --seed`, which serves `GET /health` and `GET /ping` on 127.0.0.1 using only the standard library, so no new dependencies.\n  - Both endpoints return the contract bodies with `Content-Type: application/json`, ignore `X-User-Id` and ignore the query string.\n  - The service reads the seed file and creates an empty SQLite file at the `--db` path on start.\n- **Tests:**\n  - **AC1:** `tests/fast/test_handlers.py` and `tests/integration/test_health_ping.py` cover it. The integration tests start the real service on a free port with a fresh database and check `/health` with a valid, unknown, empty and missing `X-User-Id`.\n  - **AC2:** Same two files. The integration tests also cover a query string on `/ping`, and the fast and integration tests both check that `{\"pong\": \"true\"}` (a string) is not accepted.\n  - **Tags:** Test names carry the `SPEC_000_AC#` tag.\n- **Traceability:** I filled in the Test and Code columns of Appendix H.1 for AC1 and AC2. Verification Result stays \"Pending (Verifier)\" and the H.2 sign-off log is unchanged.\n\n- **No E2E test:** `TP-SPEC-000` lists E2E tests, but you asked for fast and integration only, so `tests/e2e` is empty. The integration tests already exercise the real start command. Please say if you want a separate E2E file.\n- **Gate 1:** H.2 records it as \"Approved for harness dry run only (not an owner gate)\". I treated that as signed, but a human owner hasn't approved the spec.\n- **Code references:** The Code / Change cells say \"uncommitted\" because there is no commit or PR yet.",
+  "ttft_ms": 1466,
+  "type": "result",
+  "duration_ms": 58135,
+  "uuid": "823c8fe5-4377-44d6-8b69-7ac6f422f4a3",
+  "ttft_stream_ms": 1277,
+  "time_to_request_ms": 194,
+  "first_content_frame_ms": 1277,
+  "queued_turn_count": 0
+}
