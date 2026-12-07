@@ -228,3 +228,69 @@ def test_transcript_missing_is_said_not_guessed(tmp_path, monkeypatch):
 
 def test_no_archive_without_transcript_dir(tmp_path):
     assert _run(tmp_path).transcripts is None
+
+
+# ---------------------------------------------------------------- fix round 1 (I3)
+
+def test_child_env_is_an_allowlist(monkeypatch, tmp_path):
+    for k in ("GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "DB_PASSWORD", "NPM_TOKEN",
+              "SOME_RANDOM_VAR"):
+        monkeypatch.setenv(k, "secret-value-123")
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setenv("PROCESSOR_ARCHITECTURE", "AMD64")
+    e = claude_run.build_env(claude_run.REPO, "t", tmp_path / "cfg", tmp_path / "v",
+                             tmp=tmp_path / "armtmp")
+    assert "secret-value-123" not in "".join(e.values())
+    assert e["SYSTEMROOT"] == r"C:\Windows" and e["PROCESSOR_ARCHITECTURE"] == "AMD64"
+    assert e["TEMP"] == e["TMP"] == str(tmp_path / "armtmp")
+    assert e["CLAUDE_CODE_OAUTH_TOKEN"] == "t" and e["CLAUDE_CONFIG_DIR"] == str(tmp_path / "cfg")
+    assert {k.upper() for k in e} <= claude_run.ENV_ALLOW | {"CLAUDE_CODE_OAUTH_TOKEN",
+                                                             "CLAUDE_CONFIG_DIR", "TMPDIR"} | {
+        k.upper() for k in e if k.upper().startswith(("PROCESSOR_", "FAKE_CLAUDE_"))}
+
+
+def test_session_gets_arm_temp(tmp_path):
+    r = _run(tmp_path, tmp_dir=tmp_path / "armtmp")
+    assert r.ok and (tmp_path / "armtmp").is_dir()
+
+
+@pytest.mark.parametrize("cmd,pattern", [
+    ("export GH_TOKEN=ghp_" + "A" * 30, "github-token"),
+    ("echo github_pat_" + "B" * 30, "github-pat"),
+    ("set MY_API_KEY=abcdef123456", "token-or-key-assignment"),
+    ("DB_PASSWORD=hunter2hunter2 python x", "password-assignment"),
+    ("AWS_SECRET_ACCESS_KEY=abcdefgh12345678", "secret-assignment"),
+    ("echo s" + "k-ant-oat01-xyz", "anthropic-token"),
+])
+def test_secret_in_transcript_fails_and_keeps_nothing(tmp_path, monkeypatch, cmd, pattern):
+    from harness.secrets_scan import SecretFound
+    monkeypatch.setenv("FAKE_CLAUDE_TOOLS", json.dumps([["Bash", {"command": cmd}]]))
+    with pytest.raises(SecretFound) as e:
+        _run(tmp_path, transcript_dir=tmp_path / "tr")
+    assert pattern in str(e.value)
+    secret = cmd.split("=", 1)[-1].split()[-1]
+    assert secret not in str(e.value), "the match is never reported"
+    assert not (tmp_path / "tr" / "session-001").exists()
+
+
+def test_token_prefix_in_transcript_fails(tmp_path, monkeypatch):
+    from harness.secrets_scan import SecretFound
+    long = "tok" + "x" * 40
+    monkeypatch.setenv("CLSDD_CLAUDE_TOKEN", long)
+    monkeypatch.setenv("FAKE_CLAUDE_TOOLS", json.dumps([["Bash", {"command": "echo " + long[:25]}]]))
+    with pytest.raises(SecretFound, match="harness-token-prefix"):
+        _run(tmp_path, transcript_dir=tmp_path / "tr")
+
+
+def test_scan_secrets_cli(tmp_path, capsys):
+    from harness import __main__ as cli
+    d = tmp_path / "runs"
+    (d / "a").mkdir(parents=True)
+    (d / "a" / "t.jsonl").write_text("x github_pat_" + "C" * 30 + "\n")
+    (d / "ok.txt").write_text("REFEREE_BASE_URL=http://x CLSDD_CLAUDE_TOKEN=\"$(powershell ...)\"\n")
+    assert cli.main(["scan-secrets", str(d)]) == 1
+    out = capsys.readouterr().out
+    assert "a/t.jsonl: github-pat" in out and "C" * 30 not in out and "ok.txt" not in out
+    (d / "a" / "t.jsonl").unlink()
+    assert cli.main(["scan-secrets", str(d)]) == 0
+    assert cli.main(["scan-secrets", str(tmp_path / "nope")]) == 2

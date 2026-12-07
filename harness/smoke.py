@@ -144,10 +144,12 @@ def main(argv: list[str] | None = None) -> int:
     cwd = root / f"smoke-{secrets.token_hex(4)}"
     cwd.mkdir(parents=True)
     cfg_root = root / "cfg"
+    tmp = root / "tmp" / cwd.name  # the session's TEMP/TMP, as the arms get theirs
+    tmp.mkdir(parents=True, exist_ok=True)
     try:
         ancestors = _ancestor_rule_files(cwd)
         cfg = claude_run._fresh_config_dir(cfg_root, cwd.name)
-        env = claude_run.build_env(claude_run.REPO, token, cfg, ARM_VENV)
+        env = claude_run.build_env(claude_run.REPO, token, cfg, ARM_VENV, tmp)
         cmd = claude_run.resolve_claude_cmd() + smoke_argv(args.model, args.budget)
         start = time.monotonic()
         r = subprocess.run(cmd, cwd=str(cwd), env=env, input=PROMPT.encode("utf-8"),
@@ -202,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
                                                    "result_text", "cost_usd")}, indent=2))
         # memory probe: a second session, same isolation, fresh config dir again
         cfg = claude_run._fresh_config_dir(cfg_root, cwd.name)
-        env = claude_run.build_env(claude_run.REPO, token, cfg, ARM_VENV)
+        env = claude_run.build_env(claude_run.REPO, token, cfg, ARM_VENV, tmp)
         pr = subprocess.run(cmd, cwd=str(cwd), env=env, input=PROBE.encode("utf-8"),
                             capture_output=True, timeout=args.timeout)
         pevents = []
@@ -236,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         shutil.rmtree(cwd, ignore_errors=True)
         shutil.rmtree(cfg_root / cwd.name, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

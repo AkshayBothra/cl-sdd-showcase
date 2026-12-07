@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import secrets_scan
 from .env import ARM_VENV, venv_path_prefix
 
 REPO = Path(__file__).resolve().parent.parent
@@ -126,6 +127,14 @@ def archive_transcripts(cfg: Path, dest: Path, session_id: str | None = None,
     src = Path(cfg) / "projects"
     dest = Path(dest)
     files = sorted(src.rglob("*.jsonl")) if src.is_dir() else []
+    # secret scan first: a hit fails the session and nothing of it is kept (names only logged)
+    hits = [(f.relative_to(src).as_posix(), name) for f in files
+            for name in secrets_scan.scan_bytes(f.read_bytes(), redact)]
+    if hits:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise secrets_scan.SecretFound(
+            "secret pattern(s) in the session transcript; archive not kept: "
+            + "; ".join(f"{f}: {n}" for f, n in hits))
     copied = []
     for f in files:
         rel = f.relative_to(src)
@@ -149,14 +158,29 @@ def archive_transcripts(cfg: Path, dest: Path, session_id: str | None = None,
     return manifest
 
 
-def build_env(repo: Path, token: str, cfg: Path, venv: Path = ARM_VENV) -> dict[str, str]:
+# The child environment is built from an allowlist, never from the operator's whole
+# environment (other tokens, keys and secrets stay out). CLAUDE_CONFIG_DIR,
+# CLAUDE_CODE_OAUTH_TOKEN, PATH (venv first) and TEMP/TMP (the arm temp, when given) are set here.
+ENV_ALLOW = frozenset({
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP",
+    "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "USERNAME",
+    "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "ALLUSERSPROFILE", "PUBLIC", "PSMODULEPATH",
+    "NUMBER_OF_PROCESSORS", "OS", "PYTHONUTF8", "PYTHONIOENCODING", "LANG", "LC_ALL", "TERM"})
+ENV_ALLOW_PREFIXES = ("PROCESSOR_",)
+EXTRA_ENV_PREFIXES: tuple[str, ...] = ()  # test hook (tests/conftest.py adds FAKE_CLAUDE_)
+
+
+def build_env(repo: Path, token: str, cfg: Path, venv: Path = ARM_VENV,
+              tmp: Path | None = None) -> dict[str, str]:
+    prefixes = ENV_ALLOW_PREFIXES + EXTRA_ENV_PREFIXES
     env = {k: v for k, v in os.environ.items()
-           if k.upper() != "CLSDD_CLAUDE_TOKEN"
-           and k.upper() not in ("PWD", "OLDPWD")  # stale shell cwd would reveal the repo path
-           and not k.upper().startswith(("CLAUDE", "ANTHROPIC"))}
+           if k.upper() in ENV_ALLOW or k.upper().startswith(prefixes)}
     env["CLAUDE_CONFIG_DIR"] = str(cfg)
     env["CLAUDE_CODE_OAUTH_TOKEN"] = token
     env["PATH"] = venv_path_prefix(repo, venv) + os.pathsep + env.get("PATH", "")
+    if tmp is not None:
+        env.update(TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp))
     return env
 
 
@@ -166,7 +190,8 @@ def _num(v) -> float | None:
 
 def run(prompt: str, cwd: Path, model: str, budget: float, timeout_s: int, log_dir: Path,
         repo: Path = REPO, config_root: Path = CONFIG_ROOT,
-        venv: Path = ARM_VENV, transcript_dir: Path | None = None) -> SessionResult:
+        venv: Path = ARM_VENV, transcript_dir: Path | None = None,
+        tmp_dir: Path | None = None) -> SessionResult:
     """transcript_dir: archive the session's transcript jsonl into <transcript_dir>/<session-NNN>/
     as soon as the process ends (the config dir is recreated by the next session)."""
     token = os.environ.get("CLSDD_CLAUDE_TOKEN")
@@ -174,7 +199,9 @@ def run(prompt: str, cwd: Path, model: str, budget: float, timeout_s: int, log_d
         sys.exit("CLSDD_CLAUDE_TOKEN is not set: export a Claude OAuth token for the runs "
                  "(it is passed to the child as CLAUDE_CODE_OAUTH_TOKEN and never written to disk)")
     cfg = _fresh_config_dir(config_root, Path(cwd).name)
-    env = build_env(repo, token, cfg, venv)
+    if tmp_dir is not None:
+        Path(tmp_dir).mkdir(parents=True, exist_ok=True)
+    env = build_env(repo, token, cfg, venv, tmp_dir)
     argv = resolve_claude_cmd() + [a.replace("{model}", model).replace("{budget}", str(budget))
                                    for a in ARGV_TAIL]
 
