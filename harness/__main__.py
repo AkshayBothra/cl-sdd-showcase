@@ -1,7 +1,8 @@
 """python -m harness run --arm baseline|clsdd --run N | run-all --n N  (resumable: rerun to resume)
 | analyze [--runs runs] [--out data] [--skip-referee]  (referee stages, then data/*.csv)
 | serve --arm A --run N --spec S | gate4  (owner acceptance)
-| preconditions [--no-smoke]  (plan Task 8 Step 1: runs/preconditions.json; exit 1 on a failure)."""
+| preconditions [--no-smoke]  (plan Task 8 Step 1: runs/preconditions.json; exit 1 on a failure)
+| report [--out REPORT.md]  (figures from data/*.csv; exit 1 if the adjudication is incomplete)."""
 from __future__ import annotations
 
 import argparse
@@ -109,7 +110,15 @@ def main(argv: list[str] | None = None) -> int:
     g4 = sub.add_parser("gate4", help="print the 9-delivery Gate 4 checklist; create the csv headers")
     g4.add_argument("--runs", default=str(arms.REPO / "runs"), help="snapshots (default %(default)s)")
     g4.add_argument("--data", default=str(arms.REPO / "data"), help="csv dir (default %(default)s)")
+    rp = sub.add_parser("report", help="render the report's figures from data/*.csv "
+                        "(exit 1 if data/adjudication.csv is incomplete)")
+    rp.add_argument("--repo", default=str(arms.REPO),
+                    help="repo whose data/ is read (default %(default)s)")
+    rp.add_argument("--out", default=None, help="write here (default: print to stdout)")
     args = p.parse_args(argv)
+    if args.cmd == "report":
+        from . import report
+        return report.main(Path(args.repo), Path(args.out) if args.out else None)
     if args.cmd == "serve":
         from . import serve
         return serve.serve(Path(args.runs), args.arm, args.run, args.spec, port=args.port)
