@@ -23,10 +23,10 @@
     },
     "SPEC-004": {
       "AC1": 14,
-      "AC2": 10,
+      "AC2": 11,
       "AC3": 4,
       "AC4": 7,
-      "AC5": 15,
+      "AC5": 14,
       "AC6": 5,
       "AC7": 7
     }
@@ -61,5 +61,5 @@
     ]
   },
   "collect_exit": 0,
-  "collect_tail": "test_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-01-u-mgr-eng-999.99-USD]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-01-u-mgr-eng-925.92-EUR]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-01-u-mgr-eng-83333.33-INR]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-04-u-mgr-fin-10.00-USD]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-vp-ops-u-ceo-999.99-USD]\ntest_spec004_two_level.py::test_single_approval_appends_approved_event\ntest_spec004_two_level.py::test_single_approval_after_escalation_lists_only_approver\ntest_spec004_two_level.py::test_two_level_history_has_ordered_timestamps\ntest_spec004_two_level.py::test_reject_after_first_approval_has_ordered_timestamps\ntest_spec004_two_level.py::test_reject_two_approval_expense_before_any_approval_keeps_empty_approvals\ntest_spec004_two_level.py::test_first_approver_reject_with_invalid_reason_is_403_not_422[empty-reason]\ntest_spec004_two_level.py::test_first_approver_reject_with_invalid_reason_is_403_not_422[not-json]\ntest_spec004_two_level.py::test_first_approval_at_converted_limit_boundary\n\n357 tests collected in 0.27s"
+  "collect_tail": "test_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-01-u-mgr-eng-999.99-USD]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-01-u-mgr-eng-925.92-EUR]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-01-u-mgr-eng-83333.33-INR]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-04-u-mgr-fin-10.00-USD]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-vp-ops-u-ceo-999.99-USD]\ntest_spec004_two_level.py::test_single_approval_appends_approved_event\ntest_spec004_two_level.py::test_single_approval_after_escalation_lists_only_approver\ntest_spec004_two_level.py::test_two_level_history_has_ordered_timestamps\ntest_spec004_two_level.py::test_reject_after_first_approval_has_ordered_timestamps\ntest_spec004_two_level.py::test_reject_two_approval_expense_before_any_approval_keeps_empty_approvals\ntest_spec004_two_level.py::test_first_approver_reject_with_invalid_reason_is_403_not_422[empty-reason]\ntest_spec004_two_level.py::test_first_approver_reject_with_invalid_reason_is_403_not_422[not-json]\ntest_spec004_two_level.py::test_first_approval_at_converted_limit_boundary\n\n357 tests collected in 0.29s"
 }

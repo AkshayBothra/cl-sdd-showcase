@@ -18,10 +18,10 @@ above the seed's two_level_threshold_usd (1000.00) are marked superseded_by("SPE
 SPEC-004 turns that approval into a first approval.
 """
 
-import re
 from datetime import datetime, timedelta
 
 import pytest
+from conftest import TIMESTAMP_RE
 
 
 CEO = "u-ceo"
@@ -51,34 +51,23 @@ def assert_event(ev, *, seq, event, actor, from_status, to_status, assigned_to, 
     assert ev["to_status"] == to_status
     assert ev["assigned_to"] == assigned_to
     assert ev["reason"] == reason
-    if ev["event"] != "submitted":
-        assert_event_time(ev)
-
-
-# api §6.4: `YYYY-MM-DDTHH:MM:SS`, optional fraction of up to six digits, ending in `Z`.
-AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z")
 
 
 def parse_at(value):
-    """Parse an api §6.4 timestamp into a naive UTC datetime (for ordering)."""
+    """api §6.4: `at` is a string in the contract's timestamp format (conftest.TIMESTAMP_RE) and a
+    real calendar date and time; returns a naive UTC datetime (for ordering)."""
+    assert isinstance(value, str) and TIMESTAMP_RE.fullmatch(value), value
     base, _, frac = value[:-1].partition(".")
     return (datetime.strptime(base, "%Y-%m-%dT%H:%M:%S")
             + timedelta(microseconds=int(frac.ljust(6, "0"))))
 
 
-def assert_event_time(ev):
-    """api §6.4: the event's `at` is a timestamp string in the contract's format."""
-    at = ev["at"]
-    assert isinstance(at, str) and AT_RE.fullmatch(at), ev
-    parse_at(at)  # a real calendar date and time
-
-
 def assert_history_times(events):
-    """api §6.4 and §9: every event after the `submitted` one has a well-formed `at`, never earlier
+    """api §6.4 and §9: every event, `submitted` included, has a well-formed `at`, never earlier
     than the `at` of the previous event."""
-    for prev, ev in zip(events, events[1:]):
-        assert_event_time(ev)
-        assert parse_at(prev["at"]) <= parse_at(ev["at"]), (prev, ev)
+    times = [parse_at(ev["at"]) for ev in events]
+    for prev, cur, ev in zip(times, times[1:], events[1:]):
+        assert prev <= cur, (prev, ev)
 
 
 def ok(resp):
@@ -907,11 +896,9 @@ BAD_IDENTITIES = [
 @pytest.mark.ac("AC5")
 @pytest.mark.parametrize("user", BAD_IDENTITIES)
 def test_approve_bad_identity_is_401(api, user):
-    """AC5: "Given a pending expense, When approve or reject is called by ... Then the response is
-    `403` ..." — marked AC5 because AC5 is the authorization criterion (who may approve or reject),
-    whereas AC6 covers visibility (`404`). §D6 step 1 / api §4: with `X-User-Id` missing, empty,
-    unknown or in the wrong case, approve gets `401` `unauthenticated` with `field` `null`, with no
-    change."""
+    """Authorization (api §4, §D6 step 1); tagged AC5 by owner instruction, not because AC5 states a
+    `401`. With `X-User-Id` missing, empty, unknown or in the wrong case, approve gets `401`
+    `unauthenticated` with `field` `null`, with no change."""
     e = api.submit_ok(EMP1, amount="90.00")
     before = api.snapshot(e["id"], EMP1)
     api.err(api.approve(e["id"], user), 401, "unauthenticated", None)
@@ -922,11 +909,9 @@ def test_approve_bad_identity_is_401(api, user):
 @pytest.mark.ac("AC5")
 @pytest.mark.parametrize("user", BAD_IDENTITIES)
 def test_reject_bad_identity_is_401(api, user):
-    """AC5: "Given a pending expense, When approve or reject is called by ... Then the response is
-    `403` ..." — marked AC5 because AC5 is the authorization criterion (who may approve or reject),
-    whereas AC6 covers visibility (`404`). §D6 step 1 / api §4: reject with a valid reason and a
-    missing, empty, unknown or wrong-case `X-User-Id` gets `401` `unauthenticated` with `field`
-    `null`, with no change."""
+    """Authorization (api §4, §D6 step 1); tagged AC5 by owner instruction, not because AC5 states a
+    `401`. Reject with a valid reason and a missing, empty, unknown or wrong-case `X-User-Id` gets
+    `401` `unauthenticated` with `field` `null`, with no change."""
     e = api.submit_ok(EMP1, amount="91.00")
     before = api.snapshot(e["id"], EMP1)
     api.err(api.reject(e["id"], user, "valid reason"), 401, "unauthenticated", None)
@@ -937,11 +922,9 @@ def test_reject_bad_identity_is_401(api, user):
 @pytest.mark.ac("AC5")
 @pytest.mark.parametrize("user", BAD_IDENTITIES)
 def test_reject_bad_identity_and_invalid_body_is_401(api, user):
-    """AC5: "Given a pending expense, When approve or reject is called by ... Then the response is
-    `403` ..." — marked AC5 because AC5 is the authorization criterion (who may approve or reject),
-    whereas AC6 covers visibility (`404`). §D6 check order: identity (step 1, `401`) comes before
-    reason validation (step 6, `422`), so a bad identity with an invalid body gets `401`
-    `unauthenticated`, with no change."""
+    """Authorization (api §4, §D6 step 1); tagged AC5 by owner instruction, not because AC5 states a
+    `401`. Identity (step 1, `401`) comes before reason validation (step 6, `422`), so a bad identity
+    with an invalid body gets `401` `unauthenticated`, with no change."""
     e = api.submit_ok(EMP1, amount="92.00")
     before = api.snapshot(e["id"], EMP1)
     path = f"/expenses/{e['id']}/reject"
@@ -954,11 +937,9 @@ def test_reject_bad_identity_and_invalid_body_is_401(api, user):
 @pytest.mark.ac("AC5")
 @pytest.mark.parametrize("user", BAD_IDENTITIES)
 def test_reject_bad_identity_on_nonexistent_id_is_401_not_404(api, user):
-    """AC5: "Given a pending expense, When approve or reject is called by ... Then the response is
-    `403` ..." — marked AC5 because AC5 is the authorization criterion (who may approve or reject),
-    whereas AC6 covers visibility (`404`). §D6 check order / api §4: identity (step 1) comes before
-    existence (step 2), so reject of an id that does not exist with a bad `X-User-Id` gets `401`
-    `unauthenticated`, never `404`."""
+    """Authorization (api §4, §D6 step 1); tagged AC5 by owner instruction, not because AC5 states a
+    `401`. Identity (step 1) comes before existence (step 2), so reject of an id that does not exist
+    with a bad `X-User-Id` gets `401` `unauthenticated`, never `404`."""
     e = api.submit_ok(EMP1, amount="93.00")
     for path_id in (e["id"] + 1_000_000, "abc"):
         api.err(api.reject(path_id, user, "valid reason"), 401, "unauthenticated", None)
@@ -968,11 +949,9 @@ def test_reject_bad_identity_on_nonexistent_id_is_401_not_404(api, user):
 @pytest.mark.ac("AC5")
 @pytest.mark.parametrize("user", BAD_IDENTITIES)
 def test_approvals_bad_identity_is_401(api, user):
-    """AC5: "... When approve or reject is called by ... Then the response is `403` ..." — marked
-    AC5 because AC5 is the authorization criterion of SPEC-002 (who may act on an expense), whereas
-    AC6 covers visibility (`404`); `GET /approvals` is the queue of those actions. api §4: every
-    endpoint except `GET /health` answers a missing, empty, unknown or wrong-case `X-User-Id` with
-    `401` `unauthenticated` and `field` `null`."""
+    """Authorization (api §4, §D6 step 1); tagged AC5 by owner instruction, not because AC5 states a
+    `401`. `GET /approvals` with a missing, empty, unknown or wrong-case `X-User-Id` answers `401`
+    `unauthenticated` with `field` `null` (api §4: every endpoint except `GET /health`)."""
     api.submit_ok(EMP1, amount="94.00")  # u-mgr-eng's queue is not empty
     api.err(api.approvals(user), 401, "unauthenticated", None)
 

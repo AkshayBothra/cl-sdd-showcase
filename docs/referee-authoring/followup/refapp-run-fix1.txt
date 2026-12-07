@@ -1,0 +1,9 @@
+MODE 1 test_spec001_expenses.py: 143 passed in 1.31s
+MODE 1 test_spec002_approvals.py: 110 failed, 44 passed in 1.54s
+MODE 1 test_spec004_two_level.py: 60 failed in 0.78s
+MODE 2 test_spec001_expenses.py: 5 failed, 138 passed in 1.25s
+MODE 2 test_spec002_approvals.py: 154 passed in 1.59s
+MODE 2 test_spec004_two_level.py: 58 failed, 2 passed in 0.86s
+MODE 4 test_spec001_expenses.py: 5 failed, 138 passed in 1.24s
+MODE 4 test_spec002_approvals.py: 4 failed, 150 passed in 1.64s
+MODE 4 test_spec004_two_level.py: 60 passed in 0.91s

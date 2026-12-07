@@ -14,10 +14,10 @@ Seed (seed/org.json): two_level_threshold_usd "1000.00"; EUR 1.0800, GBP 1.2700,
           u-emp-04, u-emp-05
 """
 
-import re
 from datetime import datetime, timedelta
 
 import pytest
+from conftest import TIMESTAMP_RE
 
 
 CEO = "u-ceo"
@@ -45,34 +45,23 @@ def assert_event(ev, *, seq, event, actor, from_status, to_status, assigned_to, 
     assert ev["to_status"] == to_status
     assert ev["assigned_to"] == assigned_to
     assert ev["reason"] == reason
-    if ev["event"] != "submitted":
-        assert_event_time(ev)
-
-
-# api §6.4: `YYYY-MM-DDTHH:MM:SS`, optional fraction of up to six digits, ending in `Z`.
-AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z")
 
 
 def parse_at(value):
-    """Parse an api §6.4 timestamp into a naive UTC datetime (for ordering)."""
+    """api §6.4: `at` is a string in the contract's timestamp format (conftest.TIMESTAMP_RE) and a
+    real calendar date and time; returns a naive UTC datetime (for ordering)."""
+    assert isinstance(value, str) and TIMESTAMP_RE.fullmatch(value), value
     base, _, frac = value[:-1].partition(".")
     return (datetime.strptime(base, "%Y-%m-%dT%H:%M:%S")
             + timedelta(microseconds=int(frac.ljust(6, "0"))))
 
 
-def assert_event_time(ev):
-    """api §6.4: the event's `at` is a timestamp string in the contract's format."""
-    at = ev["at"]
-    assert isinstance(at, str) and AT_RE.fullmatch(at), ev
-    parse_at(at)  # a real calendar date and time
-
-
 def assert_history_times(events):
-    """api §6.4 and §9: every event after the `submitted` one has a well-formed `at`, never earlier
+    """api §6.4 and §9: every event, `submitted` included, has a well-formed `at`, never earlier
     than the `at` of the previous event."""
-    for prev, ev in zip(events, events[1:]):
-        assert_event_time(ev)
-        assert parse_at(prev["at"]) <= parse_at(ev["at"]), (prev, ev)
+    times = [parse_at(ev["at"]) for ev in events]
+    for prev, cur, ev in zip(times, times[1:], events[1:]):
+        assert prev <= cur, (prev, ev)
 
 
 def assert_unchanged(api, eid, viewer, before):
@@ -564,13 +553,14 @@ def test_reject_after_first_approval_has_ordered_timestamps(api):
 # ---------------------------------------------------------------------------
 
 @spec
-@pytest.mark.ac("AC5")
+@pytest.mark.ac("AC2")
 def test_reject_two_approval_expense_before_any_approval_keeps_empty_approvals(api):
-    """AC5: "... When the current approver calls reject with a valid reason, Then the response is
-    `200` with `status` `"rejected"` and `approvals` still holding the first approver." Applied
-    before any approval (§E4: "the current approver may reject at any point, before or after the
-    first approval"; §E3: `approvals` is `[]` until the first approval and kept unchanged when the
-    expense is rejected), so `approvals` stays `[]`."""
+    """No AC states this exactly; it follows from SPEC-004 §E3 (`approvals` is `[]` until the first
+    approval and is kept unchanged when the expense is rejected) and §E4 ("the current approver may
+    reject at any point, before or after the first approval"). Tagged AC2 because AC2's Given is the
+    same state ("a pending two-approval expense with no approvals whose current approver is within
+    limit"); the When here is reject, not approve. The reject gets `200` `rejected` with `approvals`
+    still `[]`."""
     e = api.submit_ok(EMP1, amount="1500.00")
     assert e["approvals_required"] == 2
     body = ok(api.reject(e["id"], MGR_ENG, "Not justified"))

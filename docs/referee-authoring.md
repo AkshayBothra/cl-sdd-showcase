@@ -95,3 +95,44 @@ SPEC-002 and SPEC-004 files now also checks the `at` format of non-submission ev
 check used by existing tests; signature unchanged), plus new helpers and constants. Full diff, list of added
 tests and the confirmation: `docs/referee-authoring/followup-diff.md`. `referee/SHA256SUMS` is still
 NOT written.
+
+### Controller-directed fix round 1 (after the follow-up review; no author session)
+
+Direct mechanical edits to `referee/` and the harness, made by the harness operator, not by the
+author session. Test logic of pre-existing tests was not touched.
+
+1. Reverted the `at` format lines that session 3 had added to the shared `assert_event` helper in
+   `test_spec002_approvals.py` and `test_spec004_two_level.py` (the owner ruled that no other existing
+   test may change). The statement above that `assert_event` is now stricter no longer applies. The new
+   `assert_history_times` tests cover F4.
+2. `harness/referee_diff.py` rewritten so it proves the claim: it compares every file under
+   `referee/` recursively; any change to a non-test module-level node (helpers, fixtures, class methods,
+   constants by name, imports, pytestmark, other statements), any removed node, any rebinding of an
+   existing name, any added or removed file and any changed non-.py file is blocking (exit 1). The only
+   allow-list is the F2 line in `assert_error` and the F5 docstring. For a blocking helper it lists the
+   existing tests that reach it. New tests in `tests/test_referee_diff.py` (15) cover each blocking
+   case. Run against `42b5f94:referee/` versus the current `referee/`: exit 0, 13 added test
+   functions, 108 existing test functions and 60 other module-level nodes compared, 0 changed,
+   allow-listed F2 and F5 only. Report: `docs/referee-authoring/followup-diff.md` (regenerated).
+3. AC marker of `test_spec004_two_level.py::test_reject_two_approval_expense_before_any_approval_keeps_empty_approvals`
+   changed from `ac("AC5")` to `ac("AC2")` and its docstring rewritten (assertions unchanged). AC5's Given is
+   "after its first approval", which is not this test's state. No test-with-no-AC convention exists:
+   `referee_check` requires an `ac` marker on every test, and `analyze` uses the `ac` value only to look up
+   and print the AC text in an adjudication packet (and accepts an empty value there, showing "(no ac
+   marker)"). So the least-wrong choice is AC2, whose Given is the same state (a pending two-approval
+   expense with no approvals, current approver within limit); the docstring says the behaviour comes
+   from SPEC-004 sections E3 and E4. `analyze` will show AC2's text with a failure of this test, and the
+   adjudicator reads the docstring. The test also adds one to AC2's test count (AC5 loses one).
+4. In the new tests only: `parse_at` now asserts `TIMESTAMP_RE.fullmatch` (imported from `conftest`; the
+   duplicate `AT_RE` was removed) before parsing, so a malformed `at` is an assertion failure; and
+   `assert_history_times` also checks the `submitted` event's `at`. The five F1 docstrings no longer quote
+   AC5's `403` text; they cite api section 4 and D6 step 1 and say they are tagged AC5 by owner instruction.
+5. `docs/referee-authoring/followup-diff.md` regenerated; its headline states what the script proves.
+6. Checks: `harness.referee_check` ok (357 tests, no problems; superseded marks still 9); full test suite
+   passes (see the commit). Per-AC counts are in `followup/mechanical-check.json`.
+7. Reference app run (`docs/referee-authoring/scratch/refapp.py`, unchanged, venv python, fresh server per
+   file; `followup/refapp-run-fix1.txt`): at stage SPEC-001 143/143; at SPEC-002 the SPEC-001 file 138 pass
+   and 5 fail (the 5 `superseded_by` SPEC-002 tests) and the SPEC-002 file 154/154 pass; at SPEC-004 the
+   SPEC-001 file 138 pass and 5 fail (same 5), the SPEC-002 file 150 pass and 4 fail (the 4 `superseded_by`
+   SPEC-004 tests) and the SPEC-004 file 60/60 pass. The new tests all pass on this app; this shows only
+   that they are consistent with the author's own reference app, not that they match the spec.

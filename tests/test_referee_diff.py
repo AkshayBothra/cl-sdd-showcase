@@ -1,62 +1,158 @@
+"""harness.referee_diff: what blocks and what is allowed."""
+import json
+import shutil
+
 from harness import referee_diff as rd
 
-BASE = '''
+CONF = '''
+import re
 import pytest
-def helper(x):
-    return x
+LIMIT = 5
+class Api:
+    def get(self, i):
+        return i
+    def post(self, i):
+        return i
+@pytest.fixture
+def api():
+    return Api()
 def assert_error(body):
     assert set(body.keys()) == {"error"}
     assert "error" in body
-@pytest.mark.spec("SPEC-001")
-def test_a():
+'''
+T1 = '''
+import pytest
+from datetime import datetime
+spec = pytest.mark.spec("SPEC-001")
+def helper(x):
+    return x
+@spec
+@pytest.mark.ac("AC1")
+def test_a(api):
     """doc a"""
     assert helper(1) == 1
-def test_b():
+def test_b(api):
     """doc b"""
-    assert True
+    assert api.get(1) == 1 and LIMIT
 '''
 
 
-def run(tmp_path, before, after, allow=()):
-    b, a = tmp_path / "b", tmp_path / "a"
-    b.mkdir(exist_ok=True); a.mkdir(exist_ok=True)
-    (b / "conftest.py").write_text(before); (a / "conftest.py").write_text(after)
+def mk(tmp_path, name, files):
+    n = 0
+    while (tmp_path / f"{name}{n}").exists():
+        n += 1
+    d = tmp_path / f"{name}{n}"
+    d.mkdir()
+    for k, v in files.items():
+        (d / k).write_text(v)
+    return d
+
+
+def run(tmp_path, conf=CONF, t1=T1, allow=(), extra=None, before_extra=None):
+    b = mk(tmp_path, "b", {"conftest.py": CONF, "test_x.py": T1, **(before_extra or {})})
+    a = mk(tmp_path, "a", {"conftest.py": conf, "test_x.py": t1, **(extra or {})})
     return rd.compare(b, a, set(allow))
 
 
-def test_identical_and_additions_ok(tmp_path):
-    r = run(tmp_path, BASE, BASE + '\n@pytest.mark.spec("SPEC-002")\n@pytest.mark.ac("AC5")\ndef test_new():\n    pass\n')
-    assert not r["changed_tests"] and not r["removed_tests"]
-    assert r["added"][0]["id"] == "conftest.py::test_new" and r["added"][0]["ac"] == ["AC5"]
+def blocking(r):
+    return " | ".join(r["blocking"])
 
 
-def test_allowed_edits(tmp_path):
-    after = BASE.replace('    assert set(body.keys()) == {"error"}\n', "").replace("doc b", "other doc")
-    r = run(tmp_path, BASE, after, allow=["test_b"])
-    assert not r["changed_tests"] and len(r["allowed"]) == 2
+def test_identical_is_clean_and_counts(tmp_path):
+    r = run(tmp_path)
+    assert r["blocking"] == [] and r["compared_tests"] == 2
 
 
-def test_other_changes_are_blocking(tmp_path):
-    after = BASE.replace("assert True", "assert 1 == 1")
-    assert run(tmp_path, BASE, after, allow=["test_b"])["changed_tests"] == ["conftest.py::test_b"]
-    assert run(tmp_path, BASE, BASE.replace("doc b", "x"))["changed_tests"]  # docstring not allowed
-    assert run(tmp_path, BASE, BASE.replace('@pytest.mark.spec("SPEC-001")', ""))["changed_tests"]
-    assert run(tmp_path, BASE, BASE.replace("def test_b", "def test_c"))["removed_tests"]
+def test_new_tests_helpers_and_imports_listed_not_blocking(tmp_path):
+    t1 = T1 + '\nimport re\nNEW = 1\ndef new_helper():\n    return 1\n@spec\n@pytest.mark.ac("AC5")\ndef test_new():\n    pass\n'
+    r = run(tmp_path, t1=t1)
+    assert r["blocking"] == []
+    assert r["added_tests"] == [{"id": "test_x.py::test_new", "spec": ["SPEC-001"],
+                                 "ac": ["AC5"], "superseded_by": []}]
+    assert len(r["added_nodes"]) == 3
 
 
-def test_f5_docstring_allowance_does_not_cover_logic(tmp_path):
-    after = BASE.replace("doc b", "new").replace("assert True", "assert False")
-    assert run(tmp_path, BASE, after, allow=["test_b"])["changed_tests"]
+def test_allow_list_f2_and_f5_only(tmp_path):
+    conf = CONF.replace('    assert set(body.keys()) == {"error"}\n', "")
+    r = run(tmp_path, conf=conf, t1=T1.replace("doc b", "other"), allow=["test_b"])
+    assert r["blocking"] == [] and len(r["allowed"]) == 2
 
 
-def test_assert_error_other_edit_not_allowed(tmp_path):
-    after = BASE.replace('    assert "error" in body\n', "")
-    assert "conftest.py::assert_error" in run(tmp_path, BASE, after)["helpers_changed"]
-    after2 = BASE.replace('    assert set(body.keys()) == {"error"}\n', "").replace('"error" in body', '"x" in body')
-    assert "conftest.py::assert_error" in run(tmp_path, BASE, after2)["helpers_changed"]
+def test_test_body_and_marker_changes_block(tmp_path):
+    assert "test_b" in blocking(run(tmp_path, t1=T1.replace("and LIMIT", "and 1")))
+    assert "test_a" in blocking(run(tmp_path, t1=T1.replace('@pytest.mark.ac("AC1")', '@pytest.mark.ac("AC2")')))
+    assert "removed" in blocking(run(tmp_path, t1=T1.replace("def test_b", "def test_c")))
+    assert "test_b" in blocking(run(tmp_path, t1=T1.replace("doc b", "new").replace("1 and", "2 and"), allow=["test_b"]))
+    assert "test_b" in blocking(run(tmp_path, t1=T1.replace("doc b", "new")))  # docstring not allowed unless listed
 
 
-def test_added_markers_resolve_module_aliases(tmp_path):
-    base = 'import pytest\nspec = pytest.mark.spec("SPEC-002")\n'
-    r = run(tmp_path, base, base + '@spec\n@pytest.mark.ac("AC5")\n@pytest.mark.superseded_by("SPEC-004")\ndef test_n():\n    pass\n')
-    assert r["added"][0]["spec"] == ["SPEC-002"] and r["added"][0]["superseded_by"] == ["SPEC-004"]
+def test_assert_error_other_edit_blocks(tmp_path):
+    conf = CONF.replace('    assert "error" in body\n', "")
+    assert "assert_error" in blocking(run(tmp_path, conf=conf))
+    conf2 = CONF.replace('    assert set(body.keys()) == {"error"}\n', "").replace('"error" in body', '"x" in body')
+    assert "assert_error" in blocking(run(tmp_path, conf=conf2))
+
+
+def test_helper_body_edit_blocks_and_lists_callers(tmp_path):
+    r = run(tmp_path, t1=T1.replace("    return x\n", "    return x + 0\n"))
+    assert "def helper" in blocking(r)
+    callers = next(iter(r["callers_of_changed"].values()))
+    assert callers == ["test_x.py::test_a"]
+
+
+def test_fixture_edit_blocks(tmp_path):
+    r = run(tmp_path, conf=CONF.replace("return Api()", "return Api() or 1"))
+    assert "def api" in blocking(r)
+    assert len(next(iter(r["callers_of_changed"].values()))) == 2
+
+
+def test_class_method_edit_blocks_and_names_method(tmp_path):
+    r = run(tmp_path, conf=CONF.replace("    def post(self, i):\n        return i", "    def post(self, i):\n        return 0"))
+    assert "Api.post" in blocking(r) and "Api.get" not in blocking(r)
+
+
+def test_constant_value_edit_blocks(tmp_path):
+    assert "assign LIMIT" in blocking(run(tmp_path, conf=CONF.replace("LIMIT = 5", "LIMIT = 6")))
+    assert "assign spec" in blocking(run(tmp_path, t1=T1.replace("SPEC-001", "SPEC-002")))
+
+
+def test_import_change_blocks(tmp_path):
+    assert "import" in blocking(run(tmp_path, t1=T1.replace("from datetime import datetime\n", "from datetime import date as datetime\n")))
+    assert "import" in blocking(run(tmp_path, conf=CONF.replace("import re\n", "")))
+
+
+def test_rebinding_an_existing_name_blocks(tmp_path):
+    assert "rebinds" in blocking(run(tmp_path, t1=T1 + "\ndef helper(x):\n    return 0\n"))
+
+
+def test_other_module_level_statement_blocks(tmp_path):
+    b = {"test_x.py": T1 + "\npytestmark = pytest.mark.slow\n"}
+    r = run(tmp_path, before_extra=b)
+    assert "pytestmark" in blocking(r)
+
+
+def test_non_py_and_file_set_changes_block(tmp_path):
+    assert "notes.txt: file added" in blocking(run(tmp_path, extra={"notes.txt": "x"}))
+    assert "file added" in blocking(run(tmp_path, extra={"test_y.py": "def test_y():\n    pass\n"}))
+    assert "file removed" in blocking(run(tmp_path, before_extra={"data.json": "{}"}))
+    r = run(tmp_path, before_extra={"data.json": "{}"}, extra={"data.json": "[]"})
+    assert "non-.py file changed" in blocking(r)
+
+
+def test_nested_files_are_compared(tmp_path):
+    b = mk(tmp_path, "b", {"conftest.py": CONF})
+    a = mk(tmp_path, "a", {"conftest.py": CONF})
+    (b / "sub").mkdir(); (a / "sub").mkdir()
+    (b / "sub" / "test_n.py").write_text("def test_n():\n    assert 1\n")
+    (a / "sub" / "test_n.py").write_text("def test_n():\n    assert 2\n")
+    assert "sub/test_n.py" in "; ".join(rd.compare(b, a, set())["blocking"])
+
+
+def test_main_exit_code_and_report(tmp_path):
+    b = mk(tmp_path, "b", {"conftest.py": CONF, "test_x.py": T1})
+    a = mk(tmp_path, "a", {"conftest.py": CONF, "test_x.py": T1 + '\n@spec\n@pytest.mark.ac("AC5")\ndef test_new():\n    pass\n'})
+    out = tmp_path / "d.md"
+    assert rd.main([str(b), str(a), "--out", str(out)]) == 0
+    assert "0 changed or removed" in out.read_text() and "test_new" in out.read_text()
+    shutil.copy(a / "test_x.py", a / "test_x.py.bak")
+    assert rd.main([str(b), str(a)]) == 1
