@@ -45,7 +45,7 @@ Two fields are added:
 `POST /expenses` is unchanged except that the new expense's `current_approver_id` is the
 submitter's `manager_id`. If the submitter has no manager, the expense is created as usual with
 `status` `"pending"` and `current_approver_id` `null`; nobody can approve or reject it (any
-attempt gets the response D5 prescribes).
+attempt gets the response D6 prescribes).
 
 ## D5. Visibility (change to api §8)
 

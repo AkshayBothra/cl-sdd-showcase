@@ -19,4 +19,8 @@ Approval was given in the build session as "C1 approved", with no changes to the
 
 ## Amendments
 
-None recorded.
+| # | Spec | Change | Reason | Decided by | Date |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| A1 | SPEC-002 | `contract-delta.md` D4: "the response D5 prescribes" → "the response D6 prescribes" | Cross-reference typo: D5 is visibility (404); D6 and AC5 give 403 for acting on an expense with no approver. Found in the referee review aid (F5) before any run. | Akshay Bothra (product owner), C2 | 2026-12-06 |
+
+`specs/SHA256SUMS` was re-frozen after A1. No other spec text changed.
