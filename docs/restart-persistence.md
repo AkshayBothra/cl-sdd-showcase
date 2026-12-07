@@ -22,7 +22,9 @@ the snapshot's `app/` with the skeleton seed.
    amount is 10.00 USD, below SPEC-004's two-approval threshold, so one approval is final at
    SPEC-004 too.
 4. `GET /expenses/{id}` as the submitter. The status is `pending` at SPEC-001 and `approved` later.
-5. Stop the app (process tree killed, port free), then restart it on the **same** DB.
+5. Stop the app (process tree killed, port free). The `--db` file did not exist before the
+   first start, so it must now exist and be non-empty. If it does not, the outcome is `fail`
+   ("app did not use --db"). Then restart the app on the **same** DB.
 6. `GET /expenses/{id}` again. The Expense object must be identical to the one from step 4, so
    the expense and its state both persisted.
 
@@ -51,3 +53,16 @@ referee test:
 have no persistence criterion. Persistence across a restart is stated only in the contract
 (`api.md` §1). The row is therefore not attributed to any AC. A non-pass row goes to
 `adjudication.csv` and `data/evidence/` like any referee failure.
+
+## Known limits
+
+- **Whole-object equality.** The check compares the whole Expense object before and after the
+  restart. A field that legitimately changes on its own, such as a computed value that depends on
+  the clock, would read as a failure. No field in the contract does that, so a difference means
+  state was lost or altered. It could also flag a field the app adds outside the contract and
+  recomputes per process.
+- **An app that ignores `--db`.** The check requires the `--db` file to exist and be non-empty after
+  the first run. An app that writes the DB file *and* also keeps data elsewhere, such as a second
+  file in its cwd, still passes, because the run dir is fresh and the restart reads the same
+  directory. The check proves that the data survives a restart with the same `--db` and work dir.
+  It does not prove that the data lives only in `--db`.

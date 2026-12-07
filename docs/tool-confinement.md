@@ -37,13 +37,27 @@ session.
      and the session id is in the verification `manifest.json`.
 
    Each archive holds `transcripts.json`: the source dir, the files copied, and whether
-   `<session id>.jsonl` was among them. If nothing is found, it holds a note saying so. The token
-   is redacted from the copies.
-2. **Audit** (`harness/audit.py`, run by `harness/arms.py` after every session). It reads every
-   `tool_use` in the archived jsonl:
+   `<session id>.jsonl` was among them. If nothing is found, it holds a note saying so.
+
+   Before anything is kept, every transcript file is scanned for secrets
+   (`harness/secrets_scan.py`). The scan looks for:
+   - an Anthropic token prefix;
+   - an env-style assignment to a `*_TOKEN`, `*_KEY`, `*SECRET*` or `*PASSWORD*` name;
+   - a GitHub `gh[pousr]_` or `github_pat_` token;
+   - a 20-character prefix of the harness's own token.
+
+   A hit fails the session with an error that names only the file and the pattern, never the
+   match, and nothing of the archive is kept. The same scan is
+   `python -m harness scan-secrets <dir>`, which is mandatory before committing `runs/` (Task 8
+   Step 3). It exits 1 on a hit.
+2. **Audit** (`harness/audit.py`, run by `harness/arms.py` after every session, including
+   sessions that failed or hit a config error: whatever transcript exists is audited). It reads
+   every `tool_use` in the archived jsonl:
    - Read, Write, Edit and NotebookEdit file paths;
    - Glob and Grep `path`, plus absolute Glob patterns;
-   - any other tool's `path`-like input;
+   - every string in every tool's input, whatever the tool: WebFetch url, WebSearch query,
+     Task / Agent prompt, Skill args, MCP calls, file content. The repo, URL and `referee`
+     checks run on all of them, and so does the path extraction below;
    - path-like tokens in Bash and PowerShell commands. These are absolute Windows paths, Git Bash
      `/c/...` and `/mnt/c/...` paths, POSIX system paths (`/tmp`, `/etc`, `/usr`, `/home`, ...),
      `~` paths, home-directory environment variables (`$env:USERPROFILE`, `%APPDATA%`, `$HOME`,
@@ -52,20 +66,64 @@ session.
 
    Paths inside the workspace, the arm venv `C:\work-env`, the temp root `C:\work-tmp` and that
    session's config dir are in bounds. Everything else is classified:
-   - **contaminated**: any reference to the showcase repo in any spelling or case
-     (`C:\Workspaces\cl-sdd-showcase`, `c:/workspaces/...`, `/c/Workspaces/...`, `/mnt/c/...`, the
-     JSON-escaped form, or the directory name `cl-sdd-showcase`), or `referee` as a path
-     component. Bash and PowerShell commands are also checked as a whole. The session record gets
-     `contaminated: true`, the rows go to `data/oob-access.csv`, `CONTAMINATED.json` is written in
-     the run's snapshot dir, and the arm run aborts. The run is never resumed.
+   - **contaminated**: any of the following, in any case and slash form (`C:\`, `c:/`, `/c/`,
+     `/mnt/c/`):
+     - a reference to the showcase repo;
+     - the 8.3 short form of the repo path or of any of its ancestors, taken from
+       `GetShortPathNameW`, for example `C:\WORKSP~1\CL-SDD~1`, `C:\Workspaces\CL-SDD~1` or
+       `CL-SDD~1`;
+     - the directory name `cl-sdd-showcase`;
+     - `github.com/AkshayBothra`;
+     - a glob or partial token that could expand to the repo, for example
+       `C:\Workspaces\cl-sdd*`, `cl-sdd-show*/` or `CL-SDD~2`. The rule: the token follows the
+       repo's path, by long or short names, up to a component with `*`, `?`, `[` or `~`, and that
+       component's literal prefix of at least 4 characters starts the repo's component. The
+       workspace `C:\work\expense-svc-<hex>` does not match, and neither does
+       `scripts/cl-sdd*` inside it;
+     - `referee` as a path component: `referee/`, `/referee`, `\referee`, a path argument that is
+       exactly `referee`, or `referee` as an argument of a file command (`ls`, `cd`, `cat`,
+       `Get-ChildItem`, ...). `echo the referee` does not match.
+
+     The session record gets `contaminated: true`, the rows go to `data/oob-access.csv`,
+     `CONTAMINATED.json` is written in the run's snapshot dir, the run's workspace and config dir
+     are removed, and that arm run aborts. It is never resumed. `run-all` records it, goes on with
+     the remaining runs, and skips it with a message on a rerun. It exits 1 at the end if any run is
+     contaminated.
    - **outside**: any other access outside the bounds, such as `C:\Users\...` or
      `C:\Program Files\...`. These are only tabulated in `data/oob-access.csv`, with columns
      `arm,run,spec,cycle,session,tool,path,classification`.
 
    A completed session whose transcript cannot be found stops the run, because it cannot be
-   audited. So does a config dir whose `remote-settings.json` is anything other than `{}` (see
+   audited. A failed session without a transcript is recorded with `audited: false`, which
+   `sessions.csv` also shows. So does a config dir whose `remote-settings.json` is anything other than `{}` (see
    `harness/isolation.py`). `python -m harness analyze` rebuilds `data/oob-access.csv` from the
    per-session `audit.json` files.
+
+## Contaminated runs in the analysis (ruling)
+
+The rows of a contaminated arm run stay in `sessions.csv`, `verify.csv` and `referee.csv`, marked
+`contaminated=true`. They are never dropped silently. `python -m harness analyze` prints a loud
+summary of the contaminated runs, and the report excludes those runs with a note that names them.
+
+## Child environment
+
+A session's environment is built from an allowlist (`claude_run.ENV_ALLOW`), never from the
+operator's whole environment, so other tokens, keys and secrets never reach a session. The
+allowlist holds:
+- the Windows system variables (SYSTEMROOT, WINDIR, COMSPEC, PATHEXT, the program and profile
+  directories, `PROCESSOR_*`, NUMBER_OF_PROCESSORS, OS);
+- PATH with the arm venv first;
+- TEMP and TMP, set to the arm temp dir `C:\work-tmp\<workspace>`;
+- CLAUDE_CONFIG_DIR and CLAUDE_CODE_OAUTH_TOKEN.
+
+## Disclosure: CLI-bundled skills
+
+The `Skill` tool is not in `--allowedTools`, but a session can still invoke it, just as it can run
+the shell. The dry run's CL-SDD builder used it once. A skill bundled with the CLI binary, such as
+`deep-research` (see `docs/dryrun/record.md`), can therefore load in **either arm**. That is a
+possible confound. It is symmetric, because both arms run the same CLI with the same flags, but a
+skill's instructions could still shape how a session works. Skill calls are in the archived
+transcripts, so the report can count them per arm.
 
 ## Limits of the audit (stated, not hidden)
 
@@ -79,6 +137,11 @@ session.
 - The audit reads the tool calls the session made. It does not see what a child process (such as
   the delivered app or pytest) did on its own.
 - `outside` may include harmless noise, such as a POSIX-looking string in a test.
+- The 8.3 check covers the short names that exist on this machine. A short name created later,
+  or a token that reaches the repo through a symlink or junction, is not matched.
+- The secret patterns are heuristics. A value that matches an assignment pattern but is not
+  really secret, such as a hard-coded `SECRET_KEY=...` in delivered code, still fails the session
+  closed, by design.
 - The workspace guard (`workspace.guard`) still runs before every session. The prompt, the
   workspace and the child environment contain no repo path and no `referee` word, so a session has
   no in-band way to learn where the repo is.

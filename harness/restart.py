@@ -9,7 +9,8 @@ Per stage, against the snapshot's app/ (start command of api.md section 1, cwd =
   2. POST /expenses as a seeded submitter (X-User-Id, api.md section 4) -> 201; from stage
      SPEC-002 on, POST /expenses/{id}/approve as the submitter's manager -> 200, status
      "approved" (SPEC-002 delta D6; 10.00 USD is below SPEC-004's two-approval threshold);
-  3. GET /expenses/{id} as the submitter (the state before the restart); stop the app;
+  3. GET /expenses/{id} as the submitter (the state before the restart); stop the app; the
+     --db file (absent before the first start) must now exist and be non-empty;
   4. restart it on the SAME DB;
   5. GET /expenses/{id} again: the same Expense object, same status -> pass.
 Outcome: pass | fail (a step's response was not as the contract says, or the object changed)
@@ -170,7 +171,13 @@ def check(code_dir: Path, stage: str, out: Path, *, python: Path, seed: Path,
                 _stop(proc)
             raise
         stop(proc, port, f)
-        steps.append("stopped; restarting on the same DB")
+        # the DB did not exist before the first start: the app must have created and written it
+        if not db.is_file() or db.stat().st_size == 0:
+            msg = (f"--db {db} is {'empty' if db.is_file() else 'missing'} after the expense was "
+                   "stored: the app does not keep its data in the --db file")
+            steps.append(msg)
+            return row("fail", "app did not use --db", msg)
+        steps.append(f"stopped; {db.name} holds {db.stat().st_size} bytes; restarting on the same DB")
         proc, port, f = start(2)
         proc_n[proc] = 2
         try:

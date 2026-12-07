@@ -20,13 +20,15 @@ if MODE == "once" and os.path.exists(a.db) and os.path.getsize(a.db):
     raise SystemExit("toy: refusing to start on an existing db")
 users = {{u["id"] for u in json.load(open(a.seed))["users"]}}
 db = {{}}
-if MODE != "memory" and os.path.exists(a.db) and os.path.getsize(a.db):
+if MODE not in ("memory", "nodb") and os.path.exists(a.db) and os.path.getsize(a.db):
     db = {{int(k): v for k, v in json.load(open(a.db)).items()}}
 if MODE == "mutate":
     for v in db.values():
         v["status"] = "pending"
 
 def save():
+    if MODE == "nodb":  # keeps its data somewhere else (here: nowhere), never in --db
+        return
     with open(a.db, "w") as f:
         json.dump(db, f)
 
@@ -135,3 +137,8 @@ def test_seed_without_users_is_error(tmp_path):
 def test_pick_users_from_seed():
     seed = json.loads(SEED.read_text(encoding="utf-8"))
     assert restart.pick_users(seed) == ("u-emp-01", "u-mgr-eng")
+
+
+def test_app_ignoring_db_fails(tmp_path):
+    r = run(tmp_path, "nodb")
+    assert r.outcome == "fail" and "did not use --db" in r.notes
