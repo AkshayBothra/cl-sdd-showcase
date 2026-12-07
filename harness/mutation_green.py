@@ -21,6 +21,8 @@ from .env import ARM_VENV, ensure_venv
 from .referee import TMP_ROOT, remove_tree
 
 BASE_ARGS = ["python", "-m", "pytest", "tests"]
+COLLECT_FLAGS = ["--collect-only", "-q", "-p", "no:cacheprovider"]
+_NODEID_LINE = re.compile(r"^[\w./\\-]+\.py::")
 EXPLORE_FLAGS = ["-q", "-p", "no:cacheprovider", "-rfE"]  # the pre-registered -x is dropped
 FINAL_FLAGS = ["-x", "-q"]                                 # as pre-registered
 MAX_REPEATS = 3  # reruns after the first (unexcluded) run: at most 4 pytest runs per test run
@@ -95,6 +97,8 @@ def quote_arg(a: str, windows: bool | None = None) -> str:
     brackets or other cmd/pytest-id characters. POSIX: shlex.quote. `windows` overrides os.name."""
     if not (os.name == "nt" if windows is None else windows):
         return shlex.quote(a)
+    if "%" in a:
+        raise ValueError(f"cannot quote {a!r} for cmd.exe: '%' would be expanded")
     q = subprocess.list2cmdline([a])
     return '"' + q + '"' if not q.startswith('"') and _CMD_SPECIAL & set(a) else q
 
@@ -155,6 +159,18 @@ def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str],
     raise AssertionError("unreachable")
 
 
+def count_collected(run: PytestRunner, copy: Path, env: dict, deselects: list[str],
+                    ignores: list[str], windows: bool | None = None) -> tuple[int | None, str]:
+    """(node ids collected under these exclusions, why-not). Never estimated: a collection
+    error or exit other than 0 gives (None, reason)."""
+    cmd = command_string(deselects, ignores, COLLECT_FLAGS, windows)
+    code, output = run(copy, env, cmd)
+    if code != 0:
+        tail = " | ".join(output.strip().splitlines()[-2:])
+        return None, f"collect-only exit {code}: {tail}"
+    return sum(1 for ln in output.splitlines() if _NODEID_LINE.match(ln.strip())), ""
+
+
 def _default_runner() -> PytestRunner:
     """The probe runs the command string exactly as `cl-sdd mutate` will: shell=True, the same
     env (arm venv first on PATH, so `python` resolves identically)."""
@@ -175,7 +191,7 @@ def run_mutation_green(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: 
     runner = pytest_runner or _default_runner()
     base = Path(tmp_root) / f"mutate-green-{secrets.token_hex(4)}"
     res = {"total": None, "killed": None, "timeouts": None, "excluded_tests": None,
-           "excluded_files": None}
+           "excluded_files": None, "collected_full": None, "collected_scored": None}
     lines: list[str] = []
 
     def flush() -> None:
@@ -191,21 +207,39 @@ def run_mutation_green(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: 
             lines.append(f"CL-SDD install failed: {e}")
             flush()
             return {**res, "notes": f"CL-SDD install failed: {e}"}
-        found = find_green_command(runner, copy, env, lines, windows)
+        try:
+            found = find_green_command(runner, copy, env, lines, windows)
+        except ValueError as e:
+            lines.append(f"command construction refused: {e}")
+            flush()
+            return {**res, "notes": f"command construction refused: {e}"}
         res["excluded_tests"] = len(found["deselects"])
         res["excluded_files"] = len(found["ignores"])
         if not found["green"]:
             flush()
             return {**res, "notes": found["note"]}
         lines.append(f"[mutate].test_command = {found['command']}")
+        # --deselect matches by prefix, so measure what the exclusions really removed
+        notes = []
+        for key, des, ign in (("collected_full", [], []),
+                              ("collected_scored", found["deselects"], found["ignores"])):
+            n, why = count_collected(runner, copy, env, des, ign, windows)
+            res[key] = n
+            lines.append(f"{key}: {n if n is not None else 'unavailable'}" + (f" ({why})" if why else ""))
+            if why:
+                notes.append(f"{key} unavailable: {why}")
         flush()
         cfg = copy / "cl-sdd.config.toml"
         text = cfg.read_text(encoding="utf-8")
         text, n = _TEST_CMD_LINE.subn(
             lambda _m: "test_command = " + _toml_str(found["command"]), text)
-        assert n == 1, f"config: test_command matched {n}x, expected 1"
+        if n != 1:
+            lines.append(f"config: test_command matched {n}x, expected 1")
+            flush()
+            return {**res, "notes": f"config: test_command line matched {n}x, expected 1"}
         cfg.write_text(text, encoding="utf-8")
         scored = analyze._mutate_and_score(copy, env, log, log_prefix="\n== cl-sdd mutate SPEC-004\n")
+        scored["notes"] = "; ".join(filter(None, [scored.get("notes"), *notes]))
         return {**res, **scored}
     finally:
         remove_tree(base)
@@ -245,7 +279,8 @@ def mutation_green_rows(runs_root: Path, primary_csv: Path, runner: Callable[[st
             p = primary.get((arm, str(run)))
             if _was_green(p):
                 row.update({k: p[k] for k in ("total", "killed", "timeouts", "catch_rate")},
-                           excluded_tests=0, excluded_files=0, notes=REUSE_NOTE)
+                           excluded_tests=0, excluded_files=0,
+                           collected_full=None, collected_scored=None, notes=REUSE_NOTE)
             else:
                 row["notes"] = NOT_RUN_NOTE
             rows.append(row)
@@ -258,7 +293,9 @@ def mutation_green_rows(runs_root: Path, primary_csv: Path, runner: Callable[[st
         res = runner(arm, run, final / "code")
         row.update(total=res.get("total"), killed=res.get("killed"), timeouts=res.get("timeouts"),
                    excluded_tests=res.get("excluded_tests"),
-                   excluded_files=res.get("excluded_files"), notes=res.get("notes") or "")
+                   excluded_files=res.get("excluded_files"),
+                   collected_full=res.get("collected_full"),
+                   collected_scored=res.get("collected_scored"), notes=res.get("notes") or "")
         if isinstance(row["total"], int) and isinstance(row["killed"], int):
             if row["total"] > 0:
                 row["catch_rate"] = round(row["killed"] / row["total"], 4)

@@ -35,3 +35,13 @@ which ignores single quotes). The exclusion arguments are therefore quoted with
 and `shlex.quote` on POSIX, and the probe runs the same command string with `shell=True` and the
 same environment. Only the flags differ: `-q -p no:cacheprovider -rfE` in the probe, `-x -q` in the
 scored command.
+
+Counts: `excluded_tests` is the number of `--deselect` arguments, **not** the number of tests
+removed: pytest matches `--deselect` by prefix, so `tests/a.py::test_x` also removes `test_x2` and
+`t[1]` removes `t[10]`. Once the command is green the harness runs
+`--collect-only -q -p no:cacheprovider` with no exclusions and with the final ones, and records
+the node-id counts as `collected_full` and `collected_scored`. The true number removed is
+`collected_full - collected_scored`. If a collect run fails (for example a collection error in the
+full suite) its column is empty and the note says so; nothing is estimated. Reused rows leave both
+columns empty. On Windows a node id containing `%` is refused (cmd.exe would expand it): the run
+gets a note and no score.

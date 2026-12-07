@@ -11,7 +11,7 @@ import pytest
 from harness import __main__ as cli
 from harness import analyze, mutation_green as mg
 
-HEADER = ("arm,run,total,killed,timeouts,catch_rate,excluded_tests,excluded_files,notes")
+HEADER = ("arm,run,total,killed,timeouts,catch_rate,excluded_tests,excluded_files,collected_full,collected_scored,notes")
 
 
 # ------------------------------------------------------------------ parsing
@@ -151,6 +151,17 @@ def test_nothing_collected_is_red_with_note():
 
 # ------------------------------------------------------------------ one run (sandbox injected)
 
+class CollectScript(Script):
+    """Probe passes replayed in order; --collect-only runs answer from the exclusions given:
+    12 ids with none, 9 with any (a prefix --deselect removed 3 ids, --ignore a file)."""
+    def __call__(self, copy, env, cmd):
+        if "--collect-only" in cmd:
+            self.calls.append(cmd)
+            n = 12 if "--deselect" not in cmd and "--ignore" not in cmd else 9
+            return 0, ("\n").join(f"tests/t.py::t{i}" for i in range(n)) + f"\n\n{n} tests collected in 0.1s"
+        return super().__call__(copy, env, cmd)
+
+
 def _fake_sandbox(tmp_path):
     def build(code_dir, *, repo, clsdd_repo, python, base):
         copy = base / "repo"
@@ -173,12 +184,15 @@ def test_run_mutation_green_writes_command_and_scores(tmp_path, monkeypatch):
         return 0, "7/10"
 
     monkeypatch.setattr(analyze, "_invoke_mutate", invoke)
-    run = Script((1, "FAILED tests/t.py::a[x y] - e\nERROR tests/dup.py - m"), (0, "ok"))
+    run = CollectScript((1, "FAILED tests/t.py::a[x y] - e\nERROR tests/dup.py - m"), (0, "ok"))
     log = tmp_path / "log" / "clsdd-1.txt"
     res = mg.run_mutation_green(tmp_path, repo=tmp_path, clsdd_repo=tmp_path, python=Path("py"),
                                 tmp_root=tmp_path / "w", log=log, pytest_runner=run)
     assert (res["total"], res["killed"], res["timeouts"]) == (10, 7, 1)
     assert (res["excluded_tests"], res["excluded_files"], res["notes"]) == (1, 1, "")
+    # one --deselect argument, but pytest matched by prefix: the true effect is measured
+    assert (res["collected_full"], res["collected_scored"]) == (12, 9)
+    assert res["collected_full"] - res["collected_scored"] != res["excluded_tests"]
     cmd = seen["cfg"]["mutate"]["test_command"]
     assert shlex.split(cmd) == ["python", "-m", "pytest", "tests", "--deselect", "tests/t.py::a[x y]",
                                 "--ignore", "tests/dup.py", "-x", "-q"]
@@ -265,3 +279,52 @@ def test_cli_registers_mutation_green(tmp_path, monkeypatch):
 def test_default_runner_runs_the_command_string_through_a_shell(tmp_path):
     code, out = mg._default_runner()(tmp_path, dict(__import__("os").environ), "echo hello-shell")
     assert code == 0 and "hello-shell" in out
+
+
+def test_collect_error_on_full_leaves_count_empty_with_note_and_scored_still_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(analyze, "_build_sandbox", _fake_sandbox(tmp_path))
+
+    def invoke(copy, env):
+        mj = copy / "specs" / "SPEC-004" / "verification" / "mutation.json"
+        mj.parent.mkdir(parents=True)
+        mj.write_text(json.dumps({"total": 4, "killed": 2, "timeouts": 0}), encoding="utf-8")
+        return 0, "ok"
+
+    class S(CollectScript):
+        def __call__(self, copy, env, cmd):
+            if "--collect-only" in cmd and "--ignore" not in cmd:
+                return 2, "ERROR tests/dup.py - boom\n1 error"
+            return super().__call__(copy, env, cmd)
+
+    monkeypatch.setattr(analyze, "_invoke_mutate", invoke)
+    res = mg.run_mutation_green(tmp_path, repo=tmp_path, clsdd_repo=tmp_path, python=Path("py"),
+                                tmp_root=tmp_path / "w",
+                                pytest_runner=S((2, "ERROR tests/dup.py - m"), (0, "ok")))
+    assert res["collected_full"] is None and res["collected_scored"] == 9
+    assert "collected_full unavailable" in res["notes"] and res["total"] == 4
+
+
+def test_windows_percent_refused_and_run_gets_note_no_score(tmp_path, monkeypatch):
+    with pytest.raises(ValueError):
+        mg.quote_arg("tests/a.py::t[50%]", windows=True)
+    monkeypatch.setattr(analyze, "_build_sandbox", _fake_sandbox(tmp_path))
+    monkeypatch.setattr(analyze, "_invoke_mutate", lambda *a: pytest.fail("no mutate"))
+    run = Script((1, "FAILED tests/t.py::a[50%] - e"), (0, "ok"))
+    res = mg.run_mutation_green(tmp_path, repo=tmp_path, clsdd_repo=tmp_path, python=Path("py"),
+                                tmp_root=tmp_path / "w", pytest_runner=run, windows=True)
+    assert res["total"] is None and "refused" in res["notes"]
+
+
+def test_collected_counts_land_in_csv_and_reused_rows_are_empty(tmp_path):
+    runs, out = tmp_path / "runs", tmp_path / "data"
+    _tree(runs, [("baseline", 1), ("clsdd", 1)])
+    out.mkdir()
+    (out / "mutation.csv").write_text(PRIMARY, encoding="utf-8")
+    mg.run(tmp_path, runs=runs, out=out, only=["clsdd-1"], runner=lambda a, r, c: {
+        "total": 8, "killed": 6, "timeouts": 0, "excluded_tests": 1, "excluded_files": 0,
+        "collected_full": 12, "collected_scored": 9, "notes": ""})
+    rows = {(r["arm"], r["run"]): r for r in csv.DictReader(
+        (out / "mutation-green.csv").read_text(encoding="utf-8").splitlines())}
+    assert (rows[("clsdd", "1")]["collected_full"], rows[("clsdd", "1")]["collected_scored"]) == ("12", "9")
+    assert rows[("baseline", "1")]["collected_full"] == rows[("baseline", "1")]["collected_scored"] == ""
+    assert rows[("baseline", "1")]["notes"] == mg.REUSE_NOTE
