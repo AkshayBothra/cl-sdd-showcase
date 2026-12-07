@@ -1,5 +1,6 @@
 """python -m harness run --arm baseline|clsdd --run N | run-all --n N  (resumable: rerun to resume)
 | analyze [--runs runs] [--out data] [--skip-referee]  (referee stages, then data/*.csv)
+| serve --arm A --run N --spec S | gate4  (owner acceptance)
 | preconditions [--no-smoke]  (plan Task 8 Step 1: runs/preconditions.json; exit 1 on a failure)."""
 from __future__ import annotations
 
@@ -97,7 +98,22 @@ def main(argv: list[str] | None = None) -> int:
                     help="also print the generic *_TOKEN= / *_KEY= / *SECRET*= / *PASSWORD*= "
                          "assignments, as warnings only")
     sc.add_argument("dir")
+    sv = sub.add_parser("serve", help="run a delivered snapshot's app for owner acceptance (Ctrl+C stops)")
+    sv.add_argument("--arm", choices=["baseline", "clsdd"], required=True)
+    sv.add_argument("--run", type=int, required=True)
+    sv.add_argument("--spec", required=True, metavar="SPEC-###")
+    sv.add_argument("--port", type=int, default=None, help="default: a free port")
+    sv.add_argument("--runs", default=str(arms.REPO / "runs"), help="snapshots (default %(default)s)")
+    g4 = sub.add_parser("gate4", help="print the 9-delivery Gate 4 checklist; create the csv headers")
+    g4.add_argument("--runs", default=str(arms.REPO / "runs"), help="snapshots (default %(default)s)")
+    g4.add_argument("--data", default=str(arms.REPO / "data"), help="csv dir (default %(default)s)")
     args = p.parse_args(argv)
+    if args.cmd == "serve":
+        from . import serve
+        return serve.serve(Path(args.runs), args.arm, args.run, args.spec, port=args.port)
+    if args.cmd == "gate4":
+        from . import serve
+        return serve.gate4(Path(args.runs), Path(args.data))
     if args.cmd == "scan-secrets":
         from . import secrets_scan
         return secrets_scan.main((["--strict"] if args.strict else []) + [args.dir])
