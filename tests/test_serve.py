@@ -114,3 +114,12 @@ def test_snapshot_seed_ignored_with_warning_and_gate4_runs_flag(tmp_path):
     assert f"Seed in use: {referee.REPO / 'skeleton' / 'seed' / 'org.json'}" in text
     assert "--runs" in serve.serve_command(runs, "clsdd", 1, "SPEC-001")
     assert "--runs" not in serve.serve_command(referee.REPO / "runs", "clsdd", 1, "SPEC-001")
+
+
+def test_gate4_prints_human_time_vocabulary(tmp_path):
+    lines = []
+    serve.gate4(tmp_path / "runs", tmp_path / "data", out=lines.append)
+    text = "\n".join(lines)
+    for task in ("gate1", "gate4", "adjudication", "referee-review", "report-review", "other"):
+        assert task in text
+    assert "case" in text.lower() and "minutes" in text

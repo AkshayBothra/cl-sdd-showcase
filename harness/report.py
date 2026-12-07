@@ -1,15 +1,18 @@
 """Render the figures of REPORT.md from data/*.csv (python -m harness report).
 
-Honesty rules (binding, see the plan's Task 10):
-- a missing value is shown as "n/a" with a note counting how many were missing; it is never 0
-  and never silently dropped from a mean;
+Honesty rules (binding, see the plan's Task 10 and the fix-round rulings):
+- a missing value is never 0 and never silently dropped. A per-run sum with unknown parts is a
+  lower bound (a wholly unknown run counts 0 in it); means are over all runs, and the run count
+  is stated; a figure with no known part at all is "n/a";
+- "who did better" names a winner only when the lower bounds settle it, otherwise "undecided";
 - rows marked contaminated=true (and every row of a contaminated arm run, in files without that
   column) are excluded from every figure, with a note saying how many;
 - where the baseline does better on a measure, the text says so plainly;
 - cost is the API-equivalent `total_cost_usd`; the runs were on a subscription;
-- every table is followed by a link to its data/ source file;
-- escaped defects come only from adjudicated `real` rows of data/adjudication.csv; a blank or
-  unknown classification, or a referee failure with no adjudication row, refuses (exit non-zero).
+- every table is followed by a link to the data/ files it is computed from;
+- escaped defects come only from adjudicated `real` rows of data/adjudication.csv, once per
+  defect id at its highest severity; an incomplete or inconsistent adjudication, a human-time
+  row outside the task vocabulary, or a narrative with an unsourced figure refuses (exit 1).
 """
 from __future__ import annotations
 
@@ -19,16 +22,23 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean
 
+from .serve import GATE4_SPECS, HUMAN_TASKS
+
 ARMS = ("baseline", "clsdd")
 ARM_NAME = {"baseline": "Baseline", "clsdd": "CL-SDD"}
 TIMEOUT_S = 1800
 NON_PASS = ("fail", "error", "app-start-failure", "skip")
 CLASSIFICATIONS = ("real", "referee-error", "ambiguity", "superseded")
-SEVERITIES = ("S1", "S2", "S3")
+SEVERITIES = ("S1", "S2", "S3")  # highest first
 RESTART_ID = "harness::restart_persistence"
 NARRATIVE = Path("docs") / "report-narrative.md"
-CL_GATE_RE = re.compile(r"gate\s*[-_ ]?\s*[2-5]\b|acceptance", re.I)
-SHARED_GATE_RE = re.compile(r"gate\s*[-_ ]?\s*1\b", re.I)
+TOKEN_COLUMNS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                 "output_tokens")
+TASK_KIND = {"gate1": "shared", "gate4": "gate", "adjudication": "evaluation",
+             "refereereview": "evaluation", "reportreview": "evaluation", "other": "other"}
+assert {k.replace("-", "") for k in HUMAN_TASKS} == set(TASK_KIND)
+_SOURCE_RE = re.compile(r"\]\(data/[\w.-]+\.csv\)")
+_PROSE_NUM_RE = re.compile(r"(?<![\w.\-/])\d+(?:[.,]\d+)*%?(?![\w\-])")
 
 
 class ReportError(SystemExit):
@@ -43,7 +53,7 @@ def _truthy(v) -> bool:
 
 def _float(v) -> float | None:
     try:
-        return float(v) if str(v).strip() != "" else None
+        return float(v) if str(v if v is not None else "").strip() != "" else None
     except ValueError:
         return None
 
@@ -60,6 +70,10 @@ def _num(x: float | None, dp: int = 2) -> str:
 
 def _fixed(dp: int):
     return lambda x: "n/a" if x is None else f"{x:.{dp}f}"
+
+
+def _int(x: float | None) -> str:
+    return "n/a" if x is None else str(round(x))
 
 
 def _stat(values: list[float | None], fmt=_num) -> str:
@@ -108,6 +122,106 @@ def _specs(rows: list[dict], key: str = "spec") -> list[str]:
     return sorted({r[key] for r in rows if r.get(key)})
 
 
+def _task_key(task: str | None) -> str:
+    return re.sub(r"[\s\-]+", "", (task or "").lower())
+
+
+# ------------------------------------------------------------------ lower-bound quantities
+
+class Qty:
+    """A per-run sum over sessions where some parts may be unknown.
+
+    vals: one lower-bound sum per run (unknown parts count 0); unknown: sessions with no value;
+    known: sessions with a value. Means are over all runs (len(vals))."""
+
+    def __init__(self, vals: list[float], unknown: int, known: int):
+        self.vals, self.unknown, self.known = vals, unknown, known
+
+    @property
+    def partial(self) -> bool:
+        return self.unknown > 0
+
+    @property
+    def mean(self) -> float | None:
+        return mean(self.vals) if self.vals else None
+
+    def cell(self, fmt) -> str:
+        if not self.vals or not self.known:
+            return "n/a"
+        s = f"{fmt(mean(self.vals))} [{fmt(min(self.vals))}–{fmt(max(self.vals))}]"
+        return s + (" (lower bound)" if self.partial else "")
+
+
+def _qty(runs_rows: list[list[dict]], value) -> Qty:
+    vals, unknown, known = [], 0, 0
+    for rows in runs_rows:
+        got = [value(r) for r in rows]
+        k = [v for v in got if v is not None]
+        vals.append(float(sum(k)))
+        known += len(k)
+        unknown += len(got) - len(k)
+    return Qty(vals, unknown, known)
+
+
+def _cost(r: dict) -> float | None:
+    return _float(r.get("cost_usd"))
+
+
+def _minutes(r: dict) -> float | None:
+    d = _float(r.get("duration_s"))
+    return None if d is None else d / 60.0
+
+
+def _tokens(r: dict) -> float | None:
+    parts = [_float(r.get(c)) for c in TOKEN_COLUMNS]
+    return None if any(p is None for p in parts) else sum(parts)
+
+
+def _better(b: float | None, c: float | None, *, lower: bool, b_partial=False,
+            c_partial=False) -> str:
+    """Which arm did better. A partial value is a lower bound: a winner is named only when the
+    bounds settle it."""
+    if b is None or c is None:
+        return "n/a"
+    if lower:
+        if not b_partial and c > b:
+            return "Baseline"
+        if not c_partial and b > c:
+            return "CL-SDD"
+    else:
+        if not c_partial and b > c:
+            return "Baseline"
+        if not b_partial and c > b:
+            return "CL-SDD"
+    if not b_partial and not c_partial:
+        return "tie"
+    return "undecided (unknown values)"
+
+
+def _basis(nb: int, nc: int, b_partial=False, c_partial=False) -> str:
+    s = f"means over all runs: baseline {nb}, CL-SDD {nc}"
+    lb = [n for n, p in (("baseline", b_partial), ("CL-SDD", c_partial)) if p]
+    return s + (f"; lower bound for {' and '.join(lb)}" if lb else "")
+
+
+def _verdict_lines(rows: list[list]) -> list[str]:
+    """Plain sentences from 'who did better' rows [measure, spec, b, c, better, basis]."""
+    out = []
+    for arm in ("Baseline", "CL-SDD"):
+        wins: dict[str, list[str]] = defaultdict(list)
+        for measure, spec, _b, _c, better, _basis in rows:
+            if better == arm:
+                wins[measure].append(spec)
+        lead = "The baseline" if arm == "Baseline" else "CL-SDD"
+        if wins:
+            out.append(f"{lead} did better on: "
+                       + "; ".join(f"{m} ({', '.join(s)})" for m, s in wins.items()) + ".")
+        else:
+            out.append(f"{lead} did not do better on any measure in this table.")
+    out.append("")
+    return out
+
+
 # ------------------------------------------------------------------ the data set
 
 class Data:
@@ -125,6 +239,9 @@ class Data:
             raise ReportError(f"{d / 'adjudication.csv'} not found: escaped defects need the "
                               "owner's adjudication (docs/adjudication-rules.md)")
         self.missing = sorted(n for n, rows in raw.items() if rows is None)
+        with open(d / "sessions.csv", newline="", encoding="utf-8") as f:
+            head = next(csv.reader(f), [])
+        self.has_tokens = all(c in head for c in TOKEN_COLUMNS)
         # contaminated arm runs: any row so marked taints its whole (arm, run)
         self.bad = sorted({(r.get("arm"), _run(r)) for n in ("sessions.csv", "verify.csv",
                                                              "referee.csv")
@@ -145,18 +262,54 @@ class Data:
         self.s = self.f["sessions.csv"]
         self.arms = [a for a in ARMS if any(r["arm"] == a for r in self.s)]
         self.specs = _specs(self.s)
+        self.human = self._check_human()
         self.adj = self._check_adjudication()
 
     def runs(self, arm: str, spec: str | None = None) -> list[int]:
         return sorted({_run(r) for r in self.s
                        if r["arm"] == arm and (spec is None or r["spec"] == spec)} - {None})
 
+    def sessions(self, arm: str, spec: str, run: int) -> list[dict]:
+        return [r for r in self.s if r["arm"] == arm and r["spec"] == spec and _run(r) == run]
+
+    def _check_human(self) -> list[dict]:
+        problems, out = [], []
+        vocab = ", ".join(HUMAN_TASKS)
+        for i, r in enumerate(self.f["human-time.csv"], start=2):
+            where = f"data/human-time.csv line {i} ({r.get('date')}, {r.get('task')!r})"
+            kind = TASK_KIND.get(_task_key(r.get("task")))
+            if kind is None:
+                problems.append(f"{where}: task {r.get('task')!r} is not in the vocabulary "
+                                f"({vocab}; case, spaces and hyphens ignored)")
+            minutes = _float(r.get("minutes"))
+            if minutes is None:
+                problems.append(f"{where}: minutes {r.get('minutes')!r} is not a number")
+            if kind in ("shared", "gate") and not (r.get("spec") or "").strip():
+                problems.append(f"{where}: a gate row has a blank spec")
+            if kind == "gate" and _run(r) is None:
+                problems.append(f"{where}: a gate4 row needs the run it accepted")
+            out.append({**r, "_kind": kind, "_min": minutes})
+        if problems:
+            raise ReportError("human-time.csv refused, report not rendered:\n  "
+                              + "\n  ".join(problems))
+        return out
+
     def _check_adjudication(self) -> list[dict]:
         adj = self.f["adjudication.csv"]
         problems = []
+        key = lambda r: (r.get("arm"), _run(r), r.get("stage"), r.get("test_id"))
+        failures = {key(r) for r in self.f["referee.csv"]
+                    if r.get("test_id") and r.get("outcome") in NON_PASS}
+        seen = Counter(key(r) for r in adj)
+        for k, n in sorted(seen.items(), key=str):
+            if n > 1:
+                problems.append(f"data/adjudication.csv: {n} duplicate rows for {k[0]} run {k[1]} "
+                                f"{k[2]} {k[3]}")
         for i, r in enumerate(adj, start=2):
             where = f"data/adjudication.csv line {i} ({r.get('arm')} {r.get('run')} " \
                     f"{r.get('stage')} {r.get('test_id')})"
+            if key(r) not in failures:
+                problems.append(f"{where}: no matching referee failure in data/referee.csv")
             c = (r.get("classification") or "").strip()
             if not c:
                 problems.append(f"{where}: blank classification")
@@ -169,84 +322,45 @@ class Data:
                     problems.append(f"{where}: real defect needs severity S1, S2 or S3")
                 if not (r.get("defect_id") or "").strip():
                     problems.append(f"{where}: real defect needs a defect_id")
-        have = {(r.get("arm"), _run(r), r.get("stage"), r.get("test_id")) for r in adj}
-        for r in self.f["referee.csv"]:
-            if r.get("test_id") and r.get("outcome") in NON_PASS and \
-                    (r["arm"], _run(r), r["stage"], r["test_id"]) not in have:
-                problems.append(f"referee {r['arm']} run {r['run']} {r['stage']} "
-                                f"{r['test_id']} ({r['outcome']}): no adjudication row")
+            if c == "superseded" and not re.search(r"SPEC-\d{3}", r.get("notes") or ""):
+                problems.append(f"{where}: superseded needs the later spec's clause in notes "
+                                "(a SPEC-00N reference)")
+        have = set(seen)
+        for k in sorted(failures - have, key=str):
+            problems.append(f"referee {k[0]} run {k[1]} {k[2]} {k[3]}: no adjudication row")
+        # a test error or ambiguity applies to that test at that stage for every build and run
+        by_test: dict[tuple, list[dict]] = defaultdict(list)
+        for r in adj:
+            by_test[(r.get("stage"), r.get("test_id"))].append(r)
+        for (stage, tid), rows in sorted(by_test.items(), key=str):
+            cls = {(r.get("classification") or "").strip() for r in rows}
+            if "real" in cls and cls & {"referee-error", "ambiguity"}:
+                listed = "; ".join(f"{r['arm']} run {r['run']}: {r['classification']}"
+                                   for r in rows)
+                problems.append(f"{tid} at {stage} is real for one build or run but "
+                                f"referee-error/ambiguity for another ({listed})")
         if problems:
-            raise ReportError("adjudication incomplete, report not rendered:\n  "
+            raise ReportError("adjudication incomplete or inconsistent, report not rendered:\n  "
                               + "\n  ".join(problems))
         return adj
 
 
-# ------------------------------------------------------------------ comparisons
-
-def _better(b: float | None, c: float | None, *, lower: bool, b_partial=False,
-            c_partial=False) -> str:
-    """Which arm did better. A partial value is a lower bound (some parts unknown)."""
-    if b is None or c is None:
-        return "undecided (unknown values)" if b_partial or c_partial else "n/a"
-    if b_partial or c_partial:
-        # a lower bound that already exceeds a complete value decides it
-        if lower and c_partial and not b_partial and c > b:
-            return "Baseline"
-        if lower and b_partial and not c_partial and b > c:
-            return "CL-SDD"
-        if not lower and c_partial and not b_partial and c > b:
-            return "CL-SDD"
-        if not lower and b_partial and not c_partial and b > c:
-            return "Baseline"
-        return "undecided (unknown values)"
-    if b == c:
-        return "tie"
-    return ("Baseline" if b < c else "CL-SDD") if lower else ("Baseline" if b > c else "CL-SDD")
-
-
-def _verdict_lines(rows: list[list]) -> list[str]:
-    """Plain sentences from 'who did better' rows [measure, spec, b, c, better]."""
-    out = []
-    for arm in ("Baseline", "CL-SDD"):
-        wins: dict[str, list[str]] = defaultdict(list)
-        for measure, spec, _b, _c, better in rows:
-            if better == arm:
-                wins[measure].append(spec)
-        lead = "The baseline" if arm == "Baseline" else "CL-SDD"
-        if wins:
-            out.append(f"{lead} did better on: "
-                       + "; ".join(f"{m} ({', '.join(s)})" for m, s in wins.items()) + ".")
-        else:
-            out.append(f"{lead} did not do better on any measure in this table.")
-    out.append("")
-    return out
-
-
 # ------------------------------------------------------------------ sections
 
-def _sum_per_run(rows: list[dict], col: str, scale: float = 1.0) -> tuple[float | None, int]:
-    """(sum of known values or None if none known, count of unknown) for one run's rows."""
-    vals = [_float(r.get(col)) for r in rows]
-    known = [v for v in vals if v is not None]
-    return (sum(known) / scale if known else None), len(vals) - len(known)
-
-
-def _human(d: Data) -> tuple[dict, list[dict], list[dict], bool]:
-    """(CL-SDD gate minutes per spec, shared gate rows, evaluation rows, logged?)"""
-    rows = d.f["human-time.csv"]
-    gate: dict[str, float] = defaultdict(float)
-    shared, evaluation = [], []
-    for r in rows:
-        task = r.get("task") or ""
-        if SHARED_GATE_RE.search(task):
-            shared.append(r)
-        elif CL_GATE_RE.search(task):
-            m = _float(r.get("minutes"))
-            if m is not None:
-                gate[r.get("spec") or "(no spec)"] += m
-        else:
-            evaluation.append(r)
-    return gate, shared, evaluation, bool(rows)
+def _gate_minutes(d: Data, arm: str, spec: str) -> list[float | None] | None:
+    """Per run Gate 4 minutes; None if the spec has no gate. Baseline: a true 0 by design."""
+    gate_specs = set(GATE4_SPECS) | {r["spec"] for r in d.human if r["_kind"] == "gate"}
+    if spec not in gate_specs:
+        return None
+    runs = d.runs(arm, spec)
+    if arm == "baseline":
+        return [0.0 for _ in runs]
+    out = []
+    for run in runs:
+        m = [r["_min"] for r in d.human if r["_kind"] == "gate" and r["spec"] == spec
+             and _run(r) == run]
+        out.append(float(sum(m)) if m else None)
+    return out
 
 
 def _adoption(d: Data) -> list[str]:
@@ -255,84 +369,102 @@ def _adoption(d: Data) -> list[str]:
            "session, before any quality result. Agent wall-clock is the sum of `duration_s` over "
            "every session the arm ran for that spec (retries and superseded sessions included: "
            "their time was spent). Cost is the API-equivalent `total_cost_usd` reported by the "
-           "agent; the runs were on a subscription, so no money changed hands per session. Human "
-           "gate minutes come from data/human-time.csv (Gate 2 to 5 and acceptance tasks; the "
-           "baseline protocol has no per-delivery gate).", ""]
-    gate, shared, _ev, logged = _human(d)
-    rows, verdicts, notes = [], [], []
-    unknown_dur = Counter()
+           "agent; the runs were on a subscription, so no money changed hands per session. "
+           "Tokens are input, cache creation, cache read and output tokens together. Every mean "
+           "is over all runs in the Runs column; where some sessions have no value, the per-run "
+           "sums count them as 0 and the figure is marked as a lower bound. Human gate minutes "
+           "are Gate 4 acceptance time per run from data/human-time.csv; the baseline protocol "
+           "has no human acceptance step, so its gate time is 0 by design.", ""]
+    logged = bool(d.human)
+    rows, verdicts = [], []
     for spec in d.specs:
-        per_arm = {}
+        per = {}
         for arm in d.arms:
             runs = d.runs(arm, spec)
-            sess, dur, cost, unk, dunk = [], [], [], 0, 0
-            for run in runs:
-                rr = [r for r in d.s if r["arm"] == arm and r["spec"] == spec and _run(r) == run]
-                sess.append(float(len(rr)))
-                du, dm = _sum_per_run(rr, "duration_s", 60.0)
-                dur.append(du)
-                unknown_dur[arm] += dm
-                dunk += dm
-                co, cm = _sum_per_run(rr, "cost_usd")
-                cost.append(co)
-                unk += cm
-            partial = unk > 0
-            cost_cell = _stat(cost, _fixed(2)) + (" (lower bound)" if partial and
-                                                   any(c is not None for c in cost) else "")
-            if arm == "clsdd":
-                hum = _num(gate.get(spec)) if logged and spec in gate else ("n/a" if not logged
-                                                                           else "none logged")
+            rr = [d.sessions(arm, spec, run) for run in runs]
+            sess = [float(len(x)) for x in rr]
+            dur, cost = _qty(rr, _minutes), _qty(rr, _cost)
+            tok = _qty(rr, _tokens)
+            gm = _gate_minutes(d, arm, spec)
+            if gm is None:
+                hum = "none (no Gate 4 for this spec)"
+            elif arm == "clsdd" and not logged:
+                hum = "n/a"
             else:
-                hum = "none in protocol"
-            rows.append([spec, ARM_NAME[arm], len(runs), _stat(sess), _stat(dur, _fixed(1)),
-                         cost_cell, unk, hum])
-            known = [c for c in cost if c is not None]
-            per_arm[arm] = dict(sess=mean(sess) if sess else None,
-                                dur=mean([x for x in dur if x is not None]) if any(
-                                    x is not None for x in dur) else None,
-                                dur_partial=dunk > 0,
-                                cost=mean(known) if known else None, cost_partial=partial)
+                hum = _stat(gm)
+            rows.append([spec, ARM_NAME[arm], len(runs), _stat(sess), dur.cell(_fixed(1)),
+                         cost.cell(_fixed(2)), cost.unknown,
+                         tok.cell(_int) if d.has_tokens else "n/a", hum])
+            per[arm] = dict(n=len(runs), sess=mean(sess) if sess else None, dur=dur, cost=cost,
+                            tok=tok, gm=gm)
         if set(d.arms) == set(ARMS):
-            b, c = per_arm["baseline"], per_arm["clsdd"]
+            b, c = per["baseline"], per["clsdd"]
             verdicts.append(["sessions per run", spec, _num(b["sess"]), _num(c["sess"]),
-                             _better(b["sess"], c["sess"], lower=True)])
-            verdicts.append(["agent wall-clock", spec, _fixed(1)(b["dur"]), _fixed(1)(c["dur"]),
-                             _better(b["dur"], c["dur"], lower=True, b_partial=b["dur_partial"],
-                                     c_partial=c["dur_partial"])])
-            verdicts.append(["known cost (API-equivalent USD)", spec, _fixed(2)(b["cost"]),
-                             _fixed(2)(c["cost"]),
-                             _better(b["cost"], c["cost"], lower=True,
-                                     b_partial=b["cost_partial"], c_partial=c["cost_partial"])])
+                             _better(b["sess"], c["sess"], lower=True), _basis(b["n"], c["n"])])
+            for name, k, fmt in (("agent wall-clock (min)", "dur", _fixed(1)),
+                                 ("known cost (API-equivalent USD)", "cost", _fixed(2)),
+                                 ("tokens", "tok", _int)):
+                if k == "tok" and not d.has_tokens:
+                    continue
+                bq, cq = b[k], c[k]
+                bm = bq.mean if bq.known else (0.0 if bq.vals else None)
+                cm = cq.mean if cq.known else (0.0 if cq.vals else None)
+                verdicts.append([name, spec,
+                                 fmt(bm) if bq.known else "n/a", fmt(cm) if cq.known else "n/a",
+                                 _better(bm, cm, lower=True, b_partial=bq.partial,
+                                         c_partial=cq.partial),
+                                 _basis(b["n"], c["n"], bq.partial, cq.partial)])
+            if b["gm"] is not None and logged:
+                ck = [x for x in c["gm"] if x is not None]
+                cpart = len(ck) < len(c["gm"])
+                cm = mean([x if x is not None else 0.0 for x in c["gm"]]) if ck else None
+                verdicts.append(["human gate minutes", spec, _num(0.0), _num(cm),
+                                 _better(0.0, cm, lower=True, c_partial=cpart),
+                                 _basis(b["n"], c["n"], False, cpart)])
     out += _table(["Spec", "Arm", "Runs", "Sessions per run, mean [min–max]",
                    "Agent wall-clock per run (min)", "Known cost per run (USD)",
-                   "Sessions of unknown cost", "Human gate minutes (all runs)"],
+                   "Sessions of unknown cost", "Tokens per run", "Human gate minutes per run"],
                   rows, ["sessions.csv", "human-time.csv"])
-    unk_total = sum(r[6] for r in rows)
-    notes.append(f"Cost: {_plural(unk_total, 'session')} had no `total_cost_usd` recorded "
-                 "(typically a session killed at the 1800 s timeout). They are shown as n/a, "
-                 "never as 0; a per-run figure that includes one is marked as a lower bound.")
-    if sum(unknown_dur.values()):
-        notes.append(f"Wall-clock: {_plural(sum(unknown_dur.values()), 'session')} had no "
-                     "`duration_s` recorded and are not in the sums.")
+    notes = []
+    unk = sum(r[6] for r in rows)
+    notes.append(f"Cost: {_plural(unk, 'session')} had no `total_cost_usd` recorded "
+                 "(typically a session killed at the 1800 s timeout): never shown as 0; any "
+                 "per-run figure that includes one is a lower bound.")
+    if not d.has_tokens:
+        notes.append("Tokens: the token columns are absent from data/sessions.csv (it predates "
+                     "them; re-run `python -m harness analyze`), so tokens are n/a.")
     if not logged:
         notes.append("Human gate time: not logged yet in data/human-time.csv, shown as n/a.")
+    else:
+        miss = sum(1 for r in rows if r[1] == "CL-SDD" and "n/a" in str(r[8]))
+        if miss:
+            notes.append(f"Human gate time: {_plural(miss, 'spec')} with a CL-SDD run that has no "
+                         "gate4 row in data/human-time.csv (n/a×K).")
     out += [f"- {n}" for n in notes] + [""]
 
-    # totals per arm
     tot = []
     for arm in d.arms:
         rr = [r for r in d.s if r["arm"] == arm]
         timeouts = sum(1 for r in rr if not _truthy(r.get("ok")) and
                        (_float(r.get("duration_s")) or 0) >= TIMEOUT_S)
-        du, _dm = _sum_per_run(rr, "duration_s", 60.0)
-        co, cm = _sum_per_run(rr, "cost_usd")
-        cost = (f"{_fixed(2)(co)} known cost, plus {_plural(cm, 'session')} of unknown cost"
-                if co is not None else f"n/a: all {_plural(cm, 'session')} of unknown cost")
-        tot.append([ARM_NAME[arm], len(d.runs(arm)), len(rr), timeouts, _fixed(1)(du), cost])
+        q = {k: _qty([rr], fn) for k, fn in (("dur", _minutes), ("cost", _cost),
+                                               ("tok", _tokens))}
+        cost = (f"{_fixed(2)(q['cost'].vals[0])} known cost, plus "
+                f"{_plural(q['cost'].unknown, 'session')} of unknown cost"
+                if q["cost"].known else
+                f"n/a: all {_plural(q['cost'].unknown, 'session')} of unknown cost")
+        tok = ("n/a: token columns absent" if not d.has_tokens else
+               f"{_int(q['tok'].vals[0])} known tokens, plus "
+               f"{_plural(q['tok'].unknown, 'session')} of unknown tokens" if q["tok"].known else
+               f"n/a: all {_plural(q['tok'].unknown, 'session')} of unknown tokens")
+        dur = _fixed(1)(q["dur"].vals[0]) + (" (lower bound)" if q["dur"].partial else "") \
+            if q["dur"].known else "n/a"
+        tot.append([ARM_NAME[arm], len(d.runs(arm)), len(rr), timeouts, dur, cost, tok])
     out += ["### Totals per arm", ""]
     out += _table(["Arm", "Runs", "Sessions", "Sessions that hit the 1800 s timeout",
-                   "Agent wall-clock, total (min)", "API-equivalent `total_cost_usd` (USD)"],
-                  tot, ["sessions.csv"])
+                   "Agent wall-clock, total (min)", "API-equivalent `total_cost_usd` (USD)",
+                   "Tokens"], tot, ["sessions.csv"])
+    shared = [r for r in d.human if r["_kind"] == "shared"]
     if shared:
         out += ["### Shared by both arms", "",
                 "Gate 1 (spec approval) is needed whichever way the specs are built.", ""]
@@ -341,9 +473,13 @@ def _adoption(d: Data) -> list[str]:
                        for r in shared], ["human-time.csv"])
     if verdicts:
         out += ["### Who did better on cost", ""]
-        out += _table(["Measure", "Spec", "Baseline", "CL-SDD", "Better"], verdicts,
-                      ["sessions.csv"])
+        out += _table(["Measure", "Spec", "Baseline", "CL-SDD", "Better", "Basis"], verdicts,
+                      ["sessions.csv", "human-time.csv"])
         out += _verdict_lines(verdicts)
+        if any(v[0] == "human gate minutes" and v[4] == "Baseline" for v in verdicts):
+            out += ["The baseline costs less in human gate time. This reflects no human "
+                    "acceptance step: the baseline protocol has no Gate 4, so its gate time is "
+                    "0 by design, not because acceptance was faster.", ""]
     return out
 
 
@@ -363,12 +499,12 @@ def _methods(d: Data) -> list[str]:
            "audit of out-of-bounds file access; a contaminated arm run is excluded.",
            "- Adjudication: every referee failure classified by the owner under rules fixed "
            "before the first run (docs/adjudication-rules.md).", ""]
-    _g, _s, evaluation, logged = _human(d)
-    if logged:
-        out += ["Owner time spent on the evaluation itself (not on gates):", ""]
-        out += _table(["Date", "Task", "Spec", "Run", "Minutes"],
-                      [[r.get("date"), r.get("task"), r.get("spec"), r.get("run"),
-                        r.get("minutes")] for r in evaluation], ["human-time.csv"])
+    ev = [r for r in d.human if r["_kind"] in ("evaluation", "other")]
+    if d.human:
+        out += ["Owner time spent on the evaluation itself and on other tasks (not on gates):", ""]
+        out += _table(["Date", "Task", "Kind", "Spec", "Run", "Minutes"],
+                      [[r.get("date"), r.get("task"), r["_kind"], r.get("spec"), r.get("run"),
+                        r.get("minutes")] for r in ev], ["human-time.csv"])
     else:
         out += ["Owner time on the evaluation: not logged yet in data/human-time.csv.", ""]
     return out
@@ -377,11 +513,20 @@ def _methods(d: Data) -> list[str]:
 def _escaped(d: Data) -> tuple[list[str], list[list]]:
     ref = d.f["referee.csv"]
     scored = {(r["arm"], _run(r), r["stage"]) for r in ref if r.get("test_id") and r.get("outcome")}
-    defects: dict[tuple, dict[str, set]] = defaultdict(lambda: defaultdict(set))
+    sev_of: dict[tuple, dict[str, set]] = defaultdict(lambda: defaultdict(set))
     for r in d.adj:
         if r["classification"].strip() == "real":
-            defects[(r["arm"], _run(r), r["stage"])][r["severity"].strip()].add(
-                r["defect_id"].strip())
+            sev_of[(r["arm"], _run(r), r["stage"])][r["defect_id"].strip()].add(
+                r["severity"].strip())
+    # once per defect id, at its highest severity
+    defects: dict[tuple, Counter] = defaultdict(Counter)
+    mixed = []
+    for k, ids in sev_of.items():
+        for did, sevs in ids.items():
+            top = min(sevs, key=SEVERITIES.index)
+            defects[k][top] += 1
+            if len(sevs) > 1:
+                mixed.append(f"{did} ({', '.join(sorted(sevs))}: counted as {top})")
     stages = _specs(ref, "stage")
     rows, verdicts, unscored = [], [], []
     for stage in stages:
@@ -390,22 +535,24 @@ def _escaped(d: Data) -> tuple[list[str], list[list]]:
             runs = d.runs(arm)
             ok = [run for run in runs if (arm, run, stage) in scored]
             unscored += [f"{ARM_NAME[arm]} run {run} {stage}" for run in runs if run not in ok]
-            per = {s: [float(len(defects[(arm, run, stage)][s])) for run in ok]
-                   for s in SEVERITIES}
-            total = [float(sum(len(defects[(arm, run, stage)][s]) for s in SEVERITIES))
-                     for run in ok]
+            per = {s: [float(defects[(arm, run, stage)][s]) for run in ok] for s in SEVERITIES}
+            total = [float(sum(defects[(arm, run, stage)].values())) for run in ok]
             rows.append([stage, ARM_NAME[arm], len(ok)] + [_stat(per[s]) for s in SEVERITIES]
                         + [_stat(total)])
-            tot[arm] = mean(total) if total else None
+            tot[arm] = (mean(total) if total else None, len(ok))
         if set(d.arms) == set(ARMS):
-            verdicts.append(["escaped defects", stage, _num(tot["baseline"]), _num(tot["clsdd"]),
-                             _better(tot["baseline"], tot["clsdd"], lower=True)])
+            (bm, bn), (cm, cn) = tot["baseline"], tot["clsdd"]
+            verdicts.append(["escaped defects", stage, _num(bm), _num(cm),
+                             _better(bm, cm, lower=True), _basis(bn, cn)])
     out = ["### Escaped defects by severity", "",
-           "Adjudicated real defects only, counted once per defect id, per run, against the code "
-           "as delivered at each stage. Referee-test errors, spec ambiguities and superseded "
-           "tests count against neither arm.", ""]
+           "Adjudicated real defects only, counted once per defect id at its highest severity, "
+           "per run, against the code as delivered at each stage. Referee-test errors, spec "
+           "ambiguities and superseded tests count against neither arm.", ""]
     out += _table(["Stage", "Arm", "Runs scored", "S1", "S2", "S3", "Total"], rows,
                   ["adjudication.csv", "referee.csv"])
+    if mixed:
+        out += ["- Defect ids whose tests carry different severities, counted once at the "
+                f"highest: {'; '.join(sorted(mixed))}.", ""]
     if unscored:
         out += [f"- Not scored (no referee result for that stage): {', '.join(unscored)}; "
                 "shown as fewer runs, not as zero defects.", ""]
@@ -445,6 +592,30 @@ def _restart(d: Data) -> list[str]:
     return out
 
 
+def _is_trace_fail(r: dict) -> bool:
+    return not (r.get("verdict") or "").strip() and "trace exit" in (r.get("notes") or "")
+
+
+def _is_app_start_failure(r: dict) -> bool:
+    return (r.get("failed_acs") or "").strip().lower() == "all" or \
+        "app-start-failure" in (r.get("notes") or "")
+
+
+def _caught(r: dict) -> float | None:
+    """Failed ACs the verifier reported on one non-final cycle; None when unknowable."""
+    if _is_trace_fail(r):
+        return 0.0  # no verifier ran: it caught nothing
+    n = _float(r.get("failed_acs_count"))
+    if n is not None:
+        return n
+    listed = [a for a in (r.get("failed_acs") or "").split(";") if a.strip()]
+    if listed:
+        return float(len(listed))
+    if (r.get("verdict") or "").strip().lower() == "pass":
+        return 0.0
+    return None
+
+
 def _verifier(d: Data) -> list[str]:
     v = [r for r in d.f["verify.csv"] if r["arm"] == "clsdd"]
     by: dict[tuple, list[dict]] = defaultdict(list)
@@ -453,36 +624,59 @@ def _verifier(d: Data) -> list[str]:
             by[(r["spec"], _run(r))].append(r)
     for k in by:
         by[k].sort(key=lambda r: int(r["cycle"]))
-    rows, caught, missing = [], defaultdict(list), 0
-    for (spec, run), cyc in sorted(by.items()):
+    rows = []
+    caught: dict[str, list] = defaultdict(list)
+    partial, app_start = False, 0
+    for (spec, run), cyc in sorted(by.items(), key=str):
         first, last = cyc[0], cyc[-1]
         rows.append([spec, run, len(cyc), first.get("verdict") or "n/a",
                      last.get("verdict") or "n/a", last.get("mode") or "n/a",
                      last.get("notes") or ""])
-        vals = [_float(r.get("failed_acs_count")) for r in cyc[:-1]]
-        missing += sum(x is None for x in vals)
-        caught[spec].append(None if any(x is None for x in vals) else float(sum(vals)))
+        vals = []
+        for r in cyc[:-1]:
+            if _is_app_start_failure(r):
+                app_start += 1
+                continue
+            vals.append(_caught(r))
+        known = [x for x in vals if x is not None]
+        if vals and not known:
+            caught[spec].append(None)
+        else:
+            partial |= len(known) < len(vals)
+            caught[spec].append(float(sum(known)))
     out = ["### CL-SDD verifier (Gate 3)", "",
            "Final verifier verdict per spec and run (the last cycle is what was delivered).", ""]
     out += _table(["Spec", "Run", "Cycles", "Cycle 1 verdict", "Final verdict", "Mode", "Notes"],
                   rows, ["verify.csv"])
     yrows = []
-    for spec in sorted({k[0] for k in by}):
-        firsts = [by[k][0].get("verdict") for k in by if k[0] == spec]
-        known = [x for x in firsts if x]
-        yrows.append([spec, f"{sum(x == 'Pass' for x in known)} of {len(known)}",
-                      len(firsts) - len(known)])
-    out += ["First-pass Gate 3 yield: runs whose first verification passed.", ""]
+    specs = sorted(set(_specs([r for r in d.s if r["arm"] == "clsdd"])) | {k[0] for k in by})
+    for spec in specs:
+        runs = d.runs("clsdd", spec)
+        passed = sum(1 for run in runs if by.get((spec, run)) and
+                     (by[(spec, run)][0].get("verdict") or "").strip().lower() == "pass")
+        no_verdict = sum(1 for run in runs if not by.get((spec, run)) or
+                         not (by[(spec, run)][0].get("verdict") or "").strip())
+        yrows.append([spec, f"{passed} of {len(runs)}", no_verdict])
+    out += ["First-pass Gate 3 yield: of all CL-SDD runs of each spec, those whose first "
+            "verification passed. A run whose first cycle has no verdict (for example the trace "
+            "failed, so no verifier ran) did not pass first time.", ""]
     out += _table(["Spec", "Passed first time", "Runs with no cycle 1 verdict"], yrows,
-                  ["verify.csv"])
-    crows = [[spec, len(vals), _stat(vals)] for spec, vals in sorted(caught.items())]
-    out += ["Defects caught by the verifier before delivery: the sum of `failed_acs_count` over "
-            "non-final cycles, per run.", ""]
+                  ["verify.csv", "sessions.csv"])
+    crows = [[spec, len(vals), _stat(vals) + (" (lower bound)" if partial and any(
+        x is not None for x in vals) else "")] for spec, vals in sorted(caught.items())]
+    out += ["Defects caught by the verifier before delivery: failed ACs the verifier reported on "
+            "non-final cycles, per run (`failed_acs_count`, or the ACs listed in `failed_acs` "
+            "when the count is blank). A cycle whose trace failed ran no verifier and counts 0.",
+            ""]
     out += _table(["Spec", "Runs", "Failed ACs caught before delivery, mean [min–max]"], crows,
                   ["verify.csv"])
-    if missing:
-        out += [f"- {_plural(missing, 'non-final cycle')} had no failed-AC count; that run's "
-                "figure is n/a.", ""]
+    if app_start:
+        out += [f"- {_plural(app_start, 'app-start-failure cycle')} not counted: the delivered "
+                "app did not start, so it is not a defect caught by the verifier.", ""]
+    nas = sum(x is None for vals in caught.values() for x in vals)
+    if nas:
+        out += [f"- {_plural(nas, 'run')} with nothing knowable on its non-final cycles: n/a.",
+                ""]
     return out
 
 
@@ -503,7 +697,7 @@ def _mutation(d: Data) -> tuple[list[str], list[list]]:
         vals = [_float(r.get("catch_rate")) for r in m if r["arm"] == arm]
         known = [x for x in vals if x is not None]
         rows.append([ARM_NAME[arm], len(known), _stat(known, _fixed(2)) if known else "n/a"])
-        means[arm] = mean(known) if known else None
+        means[arm] = (mean(known) if known else None, len(known))
         if len(vals) - len(known):
             nas.append(f"{ARM_NAME[arm]}: {_plural(len(vals) - len(known), 'run')} without a "
                        "catch rate")
@@ -513,9 +707,10 @@ def _mutation(d: Data) -> tuple[list[str], list[list]]:
         out += [f"- Left out of the mean, not counted as 0: {'; '.join(nas)}.", ""]
     v = []
     if set(d.arms) == set(ARMS):
-        v.append(["mutation catch rate", "SPEC-004", _fixed(2)(means["baseline"]),
-                  _fixed(2)(means["clsdd"]),
-                  _better(means["baseline"], means["clsdd"], lower=False)])
+        (bm, bn), (cm, cn) = means["baseline"], means["clsdd"]
+        v.append(["mutation catch rate", "SPEC-004", _fixed(2)(bm), _fixed(2)(cm),
+                  _better(bm, cm, lower=False),
+                  f"means over runs with a rate: baseline {bn}, CL-SDD {cn}"])
     return out, v
 
 
@@ -604,10 +799,48 @@ def _contamination_note(d: Data) -> str:
             f"were excluded from every figure; arm runs: {runs}; rows per file: {files}.")
 
 
+def check_narrative(text: str, name: str = str(NARRATIVE)) -> None:
+    """Refuse a narrative whose tables lack a data/ source link or whose prose states a number
+    (figures belong in tables render computes; identifiers like SPEC-001 or S1 are fine, and
+    inline code is ignored)."""
+    problems = []
+    lines = text.splitlines()
+    i, fence = 0, False
+    while i < len(lines):
+        ln = lines[i]
+        if ln.lstrip().startswith("```"):
+            fence = not fence
+            i += 1
+            continue
+        if fence:
+            i += 1
+            continue
+        if ln.lstrip().startswith("|"):
+            start = i
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                i += 1
+            nxt = next((x for x in lines[i:] if x.strip()), "")
+            if not _SOURCE_RE.search(nxt):
+                problems.append(f"{name}: the table at line {start + 1} is not followed by a "
+                                "data/ source link")
+            continue
+        prose = re.sub(r"`[^`]*`", "", ln)
+        prose = re.sub(r"\]\([^)]*\)", "]", prose)
+        for m in _PROSE_NUM_RE.finditer(prose):
+            problems.append(f"{name} line {i + 1}: prose number {m.group(0)!r} in: {ln.strip()}")
+        i += 1
+    if problems:
+        raise ReportError("narrative refused, report not rendered:\n  " + "\n  ".join(problems))
+
+
 # ------------------------------------------------------------------ entry points
 
 def render(repo: Path) -> str:
     d = Data(Path(repo))
+    narrative = d.repo / NARRATIVE
+    narrative_text = narrative.read_text(encoding="utf-8") if narrative.is_file() else None
+    if narrative_text is not None:
+        check_narrative(narrative_text)
     out = ["# CL-SDD vs baseline: evidence report", "",
            "Every figure below is computed by `python -m harness report` from the files under "
            "data/; each table links to its source. " + _contamination_note(d), ""]
@@ -628,14 +861,13 @@ def render(repo: Path) -> str:
     out += _gate4(d)
     if v1 or v2:
         out += ["### Who did better on quality", ""]
-        out += _table(["Measure", "Spec", "Baseline", "CL-SDD", "Better"], v1 + v2,
+        out += _table(["Measure", "Spec", "Baseline", "CL-SDD", "Better", "Basis"], v1 + v2,
                       ["adjudication.csv", "referee.csv", "mutation.csv"])
         out += _verdict_lines(v1 + v2)
     out += _adjudication(d)
     out += _integrity(d)
-    narrative = d.repo / NARRATIVE
-    if narrative.is_file():
-        out += [narrative.read_text(encoding="utf-8").rstrip(), ""]
+    if narrative_text is not None:
+        out += [narrative_text.rstrip(), ""]
     out += ["## How to re-run", "", "See [docs/rerun.md](docs/rerun.md).", ""]
     return "\n".join(out)
 

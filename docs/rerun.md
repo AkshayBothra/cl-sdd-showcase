@@ -94,8 +94,29 @@ acceptance script and the verifier's verdict, and it creates the headers of
 `data/acceptance.csv` and `data/human-time.csv`. `serve` starts that snapshot's app on a free
 port and prints the URL. Ctrl+C stops it. Record each decision in `data/acceptance.csv`
 (`run,spec,decision,minutes,findings`) and all human time in `data/human-time.csv`
-(`date,task,spec,run,minutes`). The report treats tasks naming Gate 2 to 5 or acceptance as
-CL-SDD gate time and Gate 1 as shared by both arms. All other tasks count as evaluation time.
+(`date,task,spec,run,minutes`).
+
+`task` must come from a fixed vocabulary. It is matched case-insensitively, with spaces and
+hyphens ignored, so `Gate 4`, `gate-4` and `gate4` are the same task. `gate4` also prints this
+list.
+
+| task | Counts as | Needs |
+| :--- | :--- | :--- |
+| `gate1` | Gate 1 spec approval, shared by both arms | spec |
+| `gate4` | Gate 4 acceptance of one CL-SDD delivery: the cost of adopting CL-SDD | spec and run |
+| `adjudication` | classifying referee failures: the cost of proving the claim | |
+| `referee-review` | reviewing the referee tests: the cost of proving the claim | |
+| `report-review` | reviewing the report: the cost of proving the claim | |
+| `other` | anything else; listed, not counted as gate time | |
+
+`minutes` must be a number. `report` refuses (exit 1, naming the row) in any of these cases:
+- a task is outside this vocabulary;
+- a `gate1` or `gate4` row has a blank spec;
+- a `gate4` row has no run;
+- the minutes are not a number.
+
+The baseline protocol has no human acceptance step, so its gate time is reported as 0 by
+design. The report says so wherever that makes the baseline cheaper.
 
 ## 6. Analyze
 
@@ -115,8 +136,17 @@ If `data/adjudication.csv` already has owner entries, it is not overwritten: the
 
 The owner fills `defect_id`, `classification`, `severity` and `notes` in `data/adjudication.csv`
 under `docs/adjudication-rules.md`, using `data/evidence/`. Classification is one of `real`,
-`referee-error`, `ambiguity` or `superseded`. A `real` row needs a severity (S1, S2 or S3) and
-a defect id. Several tests with one cause share one id. Only `real` counts as an escaped defect.
+`referee-error`, `ambiguity` or `superseded`.
+
+- A `real` row needs a severity (S1, S2 or S3) and a defect id. Several tests with one cause
+  share one id. A defect id counts once, at its highest severity.
+- A `superseded` row needs the clause of the later spec in `notes`, as a `SPEC-00N` reference.
+- A test error or ambiguity applies to that test at that stage for every build and run. So the
+  same test and stage cannot be `real` in one row and `referee-error` or `ambiguity` in another.
+- Each row must match a non-passing row of `data/referee.csv`, and there must be no duplicate
+  rows.
+
+Only `real` counts as an escaped defect.
 
 ## 8. Render the report
 
@@ -124,8 +154,17 @@ a defect id. Several tests with one cause share one id. Only `real` counts as an
 python -m harness report --out REPORT.md
 ```
 
-This computes every figure from `data/*.csv` and links each table to its source file. It
-refuses (exit 1) if any adjudication row has a blank or unknown classification, if a real
-defect has no severity or defect id, or if a non-passing referee test has no adjudication row.
-Without `--out` it prints to stdout. Narrative sections can be kept in
-`docs/report-narrative.md`. If that file exists, the report includes it after the figures.
+This computes every figure from `data/*.csv` and links each table to the files it is computed
+from. It refuses (exit 1) if `data/adjudication.csv` or `data/human-time.csv` breaks the rules
+above, or if a non-passing referee test has no adjudication row. Without `--out` it prints to
+stdout.
+
+Narrative sections can be kept in `docs/report-narrative.md`. If that file exists, the report
+includes it after the figures. It is refused if any of its tables is not followed by a
+`data/...csv` link, or if its prose states a number. Figures belong in computed tables.
+Identifiers like SPEC-001 or S1 and inline code are fine.
+
+Token counts (`input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`,
+`output_tokens`) come from each session's `logs/session-NNN-raw.json` `usage` field. They are
+blank where it is absent, for example when a session timed out. A `data/sessions.csv` written
+before these columns existed reports tokens as n/a until `analyze` is re-run.

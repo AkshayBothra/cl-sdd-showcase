@@ -89,9 +89,9 @@ MUTATION = ["baseline,1,50,20,0,0.4,", "baseline,2,50,25,0,0.5,",
             "clsdd,1,50,40,1,0.8,", "clsdd,2,,,,,no SPEC-004 code snapshot"]
 OOB = ["baseline,1,SPEC-001,1,1-baseline.json,Bash,../,outside"]
 ACCEPT = ["1,SPEC-001,accept,12,none", "2,SPEC-001,reject,15,total wrong on EUR"]
-HUMAN = ["2026-12-07,Gate 4 acceptance,SPEC-001,1,12", "2026-12-07,Gate 4 acceptance,SPEC-001,2,15",
-         "2026-12-06,Gate 1 spec approval,SPEC-001,,20",
-         "2026-12-08,adjudication,,,45"]
+HUMAN = ["2026-12-07,Gate 4,SPEC-001,1,12", "2026-12-07,gate4,SPEC-001,2,15",
+         "2026-12-06,gate-1,SPEC-001,,20",
+         "2026-12-08,Adjudication,,,45"]
 
 
 def make_repo(tmp_path: Path, **override) -> Path:
@@ -133,13 +133,86 @@ def _section(md: str, heading: str) -> str:
 
 # ------------------------------------------------------------------ the three named tests
 
+# header (first line of the table) -> the CSV files it is computed from
+TABLE_SOURCES = {
+    "| Spec | Arm | Runs | Sessions per run": {"sessions.csv", "human-time.csv"},
+    "| Arm | Runs | Sessions | Sessions that hit": {"sessions.csv"},
+    "| Date | Task | Spec | Minutes |": {"human-time.csv"},
+    "| Measure | Spec | Baseline | CL-SDD | Better | Basis": None,  # two tables, see below
+    "| Date | Task | Kind | Spec | Run | Minutes |": {"human-time.csv"},
+    "| Stage | Arm | Runs scored |": {"adjudication.csv", "referee.csv"},
+    "| Stage | Arm | Runs | Non-passing": {"referee.csv"},
+    "| Arm | Run | Stage | Outcome |": {"referee.csv"},
+    "| Arm | Passed |": {"referee.csv"},
+    "| Spec | Run | Cycles |": {"verify.csv"},
+    "| Spec | Passed first time |": {"verify.csv", "sessions.csv"},
+    "| Spec | Runs | Failed ACs caught": {"verify.csv"},
+    "| Arm | Run | Mutants |": {"mutation.csv"},
+    "| Arm | Runs with a rate |": {"mutation.csv"},
+    "| Spec | Arm | Runs | App LOC |": {"size.csv"},
+    "| Run | Spec | Decision |": {"acceptance.csv"},
+    "| Decision | Deliveries |": {"acceptance.csv"},
+    "| Build | Run | Stage | Test |": {"adjudication.csv"},
+    "| Spec | AC | Test |": {"adjudication.csv"},
+    "| Arm | Sessions | Audited |": {"sessions.csv"},
+    "| Arm | Classification | Accesses |": {"oob-access.csv"},
+}
+WHO_SOURCES = {"cost": {"sessions.csv", "human-time.csv"},
+               "quality": {"adjudication.csv", "referee.csv", "mutation.csv"}}
+
+
+def _sources(line: str) -> set[str]:
+    return set(re.findall(r"\]\(data/([\w.-]+\.csv)\)", line))
+
+
 def test_every_number_has_source(tmp_path):
-    md = report.render(make_repo(tmp_path))
+    adj = ADJ + ["clsdd,1,SPEC-002,referee/test_c.py::test_q,SPEC-002,AC2,fail,,ambiguity,,"
+                 "SPEC-002 AC2 two readings"]
+    ref = _referee() + ["clsdd,1,SPEC-002,referee/test_c.py::test_q,SPEC-002,AC2,fail,spec,,false"]
+    md = report.render(make_repo(tmp_path, **{"adjudication.csv": adj, "referee.csv": ref}))
     tables = _tables(md)
-    assert len(tables) >= 10
+    assert len(tables) >= 18
+    who = 0
     for block, nxt in tables:
-        if any(re.search(r"\d", ln) for ln in block):
-            assert re.search(r"\]\(data/[\w.-]+\.csv\)", nxt), (block[0], nxt)
+        key = next((k for k in TABLE_SOURCES if block[0].startswith(k)), None)
+        assert key is not None, f"unmapped table {block[0]}"
+        want = TABLE_SOURCES[key]
+        if want is None:
+            want = WHO_SOURCES["cost" if who == 0 else "quality"]
+            who += 1
+        assert _sources(nxt) == want, (block[0], nxt)
+    assert who == 2
+
+
+def test_narrative_table_without_source_refuses(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "report-narrative.md").write_text(
+        "## Limitations\n\nSmall N for SPEC-001.\n\n| a | b |\n|---|---|\n| x | y |\n\nNo link.\n",
+        encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        report.render(repo)
+    assert "narrative" in str(e.value.code)
+
+
+def test_narrative_prose_number_refuses(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "report-narrative.md").write_text(
+        "## Limitations\n\nOnly 3 runs per arm.\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        report.render(repo)
+    assert "3 runs" in str(e.value.code)
+
+
+def test_narrative_with_sourced_table_and_ids_renders(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "report-narrative.md").write_text(
+        "## Limitations\n\nSPEC-001 and S1 are names, not figures; `N = 3` is code.\n\n"
+        "| a | b |\n|---|---|\n| 1 | 2 |\n\nSource: [data/size.csv](data/size.csv)\n",
+        encoding="utf-8")
+    assert "## Limitations" in report.render(repo)
 
 
 def test_missing_adjudication_refuses(tmp_path):
@@ -290,7 +363,12 @@ def test_human_gate_minutes(tmp_path):
     md = report.render(make_repo(tmp_path))
     cost = _section(md, "What adopting costs")
     row = next(ln for ln in cost.splitlines() if ln.startswith("| SPEC-001 | CL-SDD"))
-    assert "| 27 |" in row  # Gate 4 minutes for SPEC-001 (12 + 15)
+    assert row.rstrip().endswith("| 13.5 [12–15] |")  # Gate 4 minutes per run: 12 and 15
+    row = next(ln for ln in cost.splitlines() if ln.startswith("| SPEC-001 | Baseline"))
+    assert row.rstrip().endswith("| 0 [0–0] |")  # a true 0 by design
+    who = next(ln for ln in cost.splitlines() if ln.startswith("| human gate minutes | SPEC-001"))
+    assert "| Baseline |" in who
+    assert "no human acceptance step" in cost
     methods = _section(md, "Methods")
     assert "adjudication" in methods and "45" in methods
 
@@ -333,3 +411,157 @@ def test_cli_report_writes_out(tmp_path, capsys):
     out = tmp_path / "R.md"
     assert cli.main(["report", "--repo", str(repo), "--out", str(out)]) == 0
     assert out.read_text(encoding="utf-8").startswith("# ")
+
+
+# ------------------------------------------------------------------ fix round 1
+
+def _runs3(cost_by_run, arm, spec="SPEC-001", role="baseline"):
+    return [_s(arm, run, spec, role, 1, c, 600) for run, c in enumerate(cost_by_run, start=1)]
+
+
+def test_wholly_unknown_run_is_lower_bound_zero_and_undecided(tmp_path):
+    # reviewer's probe: baseline $3, unknown, $3 against CL-SDD $2.50 each run
+    rows = _runs3(["3.00", "", "3.00"], "baseline") + \
+        _runs3(["2.50", "2.50", "2.50"], "clsdd", role="builder")
+    md = report.render(make_repo(tmp_path, **{"sessions.csv": rows, "verify.csv": [],
+                                              "referee.csv": [], "adjudication.csv": [],
+                                              "human-time.csv": []}))
+    cost = _section(md, "What adopting costs")
+    row = next(ln for ln in cost.splitlines() if ln.startswith("| SPEC-001 | Baseline"))
+    assert "| 3 |" in row  # the denominator: all 3 runs
+    assert "2.00 [0.00–3.00] (lower bound)" in row
+    who = next(ln for ln in cost.splitlines() if ln.startswith("| known cost"))
+    assert "undecided" in who
+    assert "over all runs" in cost
+
+
+def test_severity_counted_once_at_highest(tmp_path):
+    adj = list(ADJ)
+    adj[1] = adj[1].replace(",real,S1,", ",real,S3,")  # same defect id, lower severity
+    md = report.render(make_repo(tmp_path, **{"adjudication.csv": adj}))
+    esc = _section(md, "Results")
+    assert re.search(r"\| SPEC-001 \| Baseline \| 2 \| 0\.5 \[0–1\] \| 0 \[0–0\] \| 0 \[0–0\] \| "
+                     r"0\.5 \[0–1\] \|", esc)
+    assert "baseline-1-SPEC-001-D1" in esc and "highest" in esc
+
+
+TRACE_FAIL = "clsdd,{run},{spec},{cycle},,,,,,,,verify not run: trace exit 1,false"
+
+
+def test_first_pass_yield_trace_failure_and_denominator(tmp_path):
+    verify = [r for r in VERIFY if not r.startswith("clsdd,2,SPEC-001")]
+    verify += [TRACE_FAIL.format(run=2, spec="SPEC-001", cycle=1),
+               "clsdd,2,SPEC-001,2,black-box,Pass,Pass,,h9,0,,,false"]
+    rows = _sessions() + [_s("clsdd", 3, "SPEC-001", "builder", 1, "1.00", 60)]  # no verify rows
+    md = report.render(make_repo(tmp_path, **{"verify.csv": verify, "sessions.csv": rows}))
+    res = _section(md, "Results")
+    assert re.search(r"\| SPEC-001 \| 0 of 3 \|", res)
+
+
+def test_caught_before_delivery_rules(tmp_path):
+    verify = [
+        # run 1: trace failure on cycle 1 (known 0), then a pass
+        TRACE_FAIL.format(run=1, spec="SPEC-001", cycle=1),
+        "clsdd,1,SPEC-001,2,black-box,Pass,Pass,,h2,0,,,false",
+        # run 2: count blank but ACs listed -> 3
+        "clsdd,2,SPEC-001,1,black-box,Fail,Fail,AC1;AC2;AC4,h3,,,,false",
+        "clsdd,2,SPEC-001,2,black-box,Pass,Pass,,h4,0,,,false",
+        # SPEC-002 run 1: app-start-failure cycle excluded, footnoted
+        "clsdd,1,SPEC-002,1,,Fail,,all,,5,,app-start-failure: the delivered app did not start,"
+        "false",
+        "clsdd,1,SPEC-002,2,black-box,Pass,Pass,,h5,0,,,false",
+        # SPEC-002 run 2: nothing knowable on its only non-final cycle
+        "clsdd,2,SPEC-002,1,,,,,,,,no verdict recorded,false",
+        "clsdd,2,SPEC-002,2,black-box,Pass,Pass,,h6,0,,,false",
+    ]
+    md = report.render(make_repo(tmp_path, **{"verify.csv": verify}))
+    res = _section(md, "Results")
+    assert re.search(r"\| SPEC-001 \| 2 \| 1\.5 \[0–3\] \|", res)
+    assert re.search(r"\| SPEC-002 \| 2 \| 0 \[0–0\] n/a×1 \|", res)
+    assert re.search(r"1 app-start-failure cycle[^\n]*not counted", res)
+
+
+@pytest.mark.parametrize("row, needle", [
+    ("2026-12-07,gate 4 acceptance,SPEC-001,1,12", "task"),
+    ("2026-12-07,gate4,,1,12", "spec"),
+    ("2026-12-07,gate1,,,12", "spec"),
+    ("2026-12-07,adjudication,,,about an hour", "minutes"),
+    ("2026-12-07,other,,,", "minutes"),
+])
+def test_human_time_vocabulary_refuses(tmp_path, row, needle):
+    with pytest.raises(SystemExit) as e:
+        report.render(make_repo(tmp_path, **{"human-time.csv": HUMAN + [row]}))
+    msg = str(e.value.code)
+    assert "human-time.csv" in msg and needle in msg
+
+
+def test_human_time_vocabulary_accepted(tmp_path):
+    rows = HUMAN + ["2026-12-08,Referee Review,,,60", "2026-12-08,report-review,,,30",
+                    "2026-12-08,OTHER,,,5"]
+    md = report.render(make_repo(tmp_path, **{"human-time.csv": rows}))
+    assert "60" in _section(md, "Methods")
+
+
+def _ref_with(*extra):
+    return _referee() + list(extra)
+
+
+def test_adjudication_inconsistent_across_arms_refuses(tmp_path):
+    ref = _ref_with("clsdd,2,SPEC-002,referee/test_b.py::test_z,SPEC-002,AC1,fail,spec,,false")
+    adj = ADJ + ["clsdd,2,SPEC-002,referee/test_b.py::test_z,SPEC-002,AC1,fail,"
+                 "clsdd-2-SPEC-002-D1,real,S2,wrong status"]
+    with pytest.raises(SystemExit) as e:
+        report.render(make_repo(tmp_path, **{"referee.csv": ref, "adjudication.csv": adj}))
+    assert "test_z" in str(e.value.code) and "real" in str(e.value.code)
+
+
+def test_superseded_needs_clause(tmp_path):
+    ref = _ref_with("clsdd,2,SPEC-002,referee/test_b.py::test_w,SPEC-001,AC3,fail,spec,,false")
+    bad = ADJ + ["clsdd,2,SPEC-002,referee/test_b.py::test_w,SPEC-001,AC3,fail,,superseded,,"
+                 "later spec changed it"]
+    with pytest.raises(SystemExit) as e:
+        report.render(make_repo(tmp_path, **{"referee.csv": ref, "adjudication.csv": bad}))
+    assert "superseded" in str(e.value.code)
+    good = ADJ + ["clsdd,2,SPEC-002,referee/test_b.py::test_w,SPEC-001,AC3,fail,,superseded,,"
+                  "SPEC-002 delta D6 widens readers"]
+    tmp2 = tmp_path / "ok"
+    tmp2.mkdir()
+    report.render(make_repo(tmp2, **{"referee.csv": ref, "adjudication.csv": good}))
+
+
+def test_adjudication_without_referee_failure_refuses(tmp_path):
+    adj = ADJ + ["clsdd,1,SPEC-001,referee/test_a.py::test_ok,SPEC-001,AC1,fail,,referee-error,,"
+                 "x"]  # that test passed
+    with pytest.raises(SystemExit) as e:
+        report.render(make_repo(tmp_path, **{"adjudication.csv": adj}))
+    assert "test_ok" in str(e.value.code)
+
+
+def test_duplicate_adjudication_rows_refuse(tmp_path):
+    with pytest.raises(SystemExit) as e:
+        report.render(make_repo(tmp_path, **{"adjudication.csv": ADJ + [ADJ[2]]}))
+    assert "duplicate" in str(e.value.code)
+
+
+TOKEN_HEAD = HEADERS["sessions.csv"] + ",input_tokens,cache_creation_input_tokens," \
+                                       "cache_read_input_tokens,output_tokens"
+
+
+def test_tokens_reported_with_unknowns(tmp_path):
+    rows = [r + (",,,," if ",false,1800.4," in r or r.split(",")[7] == "" else ",10,20,30,40")
+            for r in _sessions()]
+    repo = make_repo(tmp_path, **{"sessions.csv": rows})
+    p = repo / "data" / "sessions.csv"
+    p.write_text(p.read_text(encoding="utf-8").replace(HEADERS["sessions.csv"], TOKEN_HEAD, 1),
+                 encoding="utf-8")
+    md = report.render(repo)
+    cost = _section(md, "What adopting costs")
+    row = next(ln for ln in cost.splitlines() if ln.startswith("| SPEC-002 | CL-SDD"))
+    assert "200 [200–200] (lower bound)" in row  # 2 sessions x 100 tokens per run
+    assert "800 known tokens, plus 1 session of unknown tokens" in cost
+
+
+def test_tokens_absent_columns_are_na(tmp_path):
+    md = report.render(make_repo(tmp_path))
+    cost = _section(md, "What adopting costs")
+    assert "token columns" in cost

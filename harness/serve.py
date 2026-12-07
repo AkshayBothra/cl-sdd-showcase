@@ -22,6 +22,17 @@ GATE4_SPECS = ("SPEC-001", "SPEC-002", "SPEC-004")  # SPEC-003 excluded by the p
 GATE4_RUNS = (1, 2, 3)
 GATE4_ARM = "clsdd"
 IDENTITY_HEADER = "X-User-Id"  # skeleton/contracts/api.md section 4
+# data/human-time.csv `task` vocabulary (harness/report.py refuses any other value). Matched
+# case-insensitively with whitespace and hyphens ignored.
+HUMAN_TASKS = {
+    "gate1": "Gate 1 spec approval: shared by both arms (needs spec)",
+    "gate4": "Gate 4 acceptance of one CL-SDD delivery: adoption cost (needs spec and run)",
+    "adjudication": "classifying referee failures: evaluation cost",
+    "referee-review": "reviewing the referee tests: evaluation cost",
+    "report-review": "reviewing the report: evaluation cost",
+    "other": "anything else (listed, not counted as gate time)",
+}
+
 CSV_HEADERS = {"acceptance.csv": "run,spec,decision,minutes,findings",
                "human-time.csv": "date,task,spec,run,minutes"}
 
@@ -183,6 +194,10 @@ def gate4(runs: Path, data: Path, out=print) -> int:
             out(f"      serve:  {serve_command(runs, GATE4_ARM, run, spec)}")
             out(f"      script: {script if script else '(none found)'}")
             out(f"      verdict: {verdict}")
+    out("human-time.csv: one row per task, `minutes` a number. `task` must be one of "
+        "(case-insensitive; spaces and hyphens ignored):")
+    for task, meaning in HUMAN_TASKS.items():
+        out(f"  {task:<15} {meaning}")
     data.mkdir(parents=True, exist_ok=True)
     for name, header in CSV_HEADERS.items():
         p = data / name
