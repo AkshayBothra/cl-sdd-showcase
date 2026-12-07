@@ -1,0 +1,32 @@
+{
+  "prompt_sha256": "8d04fbbf88e9ef3c3b27925d44457034fbe0ee0a4a38a9c85567b27beadb6b40",
+  "model": "claude-opus-5-5",
+  "budget_usd": 15.0,
+  "timeout_s": 3600,
+  "cwd": "C:\\work-ref\\df40c8e3",
+  "argv": [
+    "C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+    "-p",
+    "--output-format",
+    "json",
+    "--model",
+    "claude-opus-5-5",
+    "--max-budget-usd",
+    "15.0",
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    "Read,Write,Edit,Glob,Grep,Bash(python:*),Bash(pytest:*),Bash(curl:*)",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\":{}}"
+  ],
+  "exit_code": 1,
+  "ok": false,
+  "infra_error": false,
+  "subtype": "success",
+  "cost_usd": 0.0,
+  "duration_s": 2.38,
+  "num_turns": 1,
+  "session_id": "d07e5689-c7ce-4b0a-93dc-efa2e67b1eef"
+}

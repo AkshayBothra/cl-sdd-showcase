@@ -1,0 +1,134 @@
+{
+  "duration_api_ms": 482014,
+  "stop_reason": "end_turn",
+  "session_id": "22d0831a-b33c-4bb9-bccc-5bce0f4b8ef0",
+  "total_cost_usd": 2.5265728000000003,
+  "usage": {
+    "input_tokens": 46,
+    "cache_creation_input_tokens": 111354,
+    "cache_read_input_tokens": 1862184,
+    "output_tokens": 63156,
+    "output_tokens_details": {
+      "thinking_tokens": 14855
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 111354,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 1189,
+        "cache_read_input_tokens": 128498,
+        "cache_creation_input_tokens": 444,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 444
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 46,
+      "outputTokens": 63156,
+      "cacheReadInputTokens": 1862184,
+      "cacheCreationInputTokens": 111354,
+      "webSearchRequests": 0,
+      "costUSD": 2.5265728000000003,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 14855,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 111354,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01Wj83pQu4FB5N3DYLUnHSk5",
+      "tool_input": {
+        "command": "find contracts seed specs -type f | xargs wc -c",
+        "description": "List spec, contract, seed files"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01Y6CSiMzokF9hQygGa78uGz",
+      "tool_input": {
+        "command": "mkdir -p /c/work-ref/scratch_df40 && cat > /c/work-ref/scratch_df40/audit_plugin.py <<'EOF'\nimport collections\ndef pytest_collection_finish(session):\n    cov = collections.defaultdict(set); problems = []; sup = collections.Counter()\n    for it in session.items:\n        specs = [m.args for m in it.iter_markers(\"spec\")]\n        acs = [m.args for m in it.iter_markers(\"ac\")]\n        if len(specs) != 1 or len(specs[0]) != 1: problems.append((\"spec\", it.nodeid, specs))\n        if not acs or any(len(a) != 1 for a in acs): problems.append((\"ac\", it.nodeid, acs))\n        if not (it.function.__doc__ or \"\").strip(): problems.append((\"doc\", it.nodeid))\n        for a in acs: cov[specs[0][0]].add(a[0])\n        for m in it.iter_markers(\"superseded_by\"): sup[(specs[0][0], m.args[0])] += 1\n    print(\"\\nPROBLEMS\", problems[:10], len(problems))\n    for k in sorted(cov): print(k, sorted(cov[k]))\n    print(\"SUPERSEDED\", dict(sup))\nEOF\nPYTHONPATH=/c/work-ref/scratch_df40 python -m pytest referee_out --collect-only -q -p audit_plugin 2>&1 | grep -A6 PROBLEMS",
+        "description": "Audit markers, docstrings and AC coverage"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01Wn6Er9f8JFYnbNbzZdG7ag",
+      "tool_input": {
+        "command": "PYTHONPATH=/c/work-ref/scratch_df40 python -m pytest referee_out --collect-only -q -p audit_plugin 2>&1 | grep -A6 PROBLEMS",
+        "description": "Run marker audit plugin during collection"
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_015wgYiGWWVjZc1o3Jce9UZT",
+      "tool_input": {
+        "command": "$env:PYTHONPATH = 'C:\\work-ref\\scratch_df40'; python -m pytest C:\\work-ref\\df40c8e3\\referee_out --collect-only -q -p audit_plugin | Select-String -Pattern 'PROBLEMS|SPEC-00|SUPERSEDED'",
+        "description": "Run marker audit plugin during collection"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 35,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "I've written the tests in `referee_out/`: a `conftest.py` and one file per spec, 328 tests in total. They collect cleanly. Since there's no app yet, I checked them against a small throwaway reference server I wrote from the contracts. It has three modes: SPEC-001 only, with SPEC-002 added, and with SPEC-004 added.\n\n| File | Tests | `superseded_by` |\n|---|---|---|\n| `test_spec001_expenses.py` | 143 | 5 \u2192 SPEC-002: a manager in the submitter's chain getting 404 on the expense and its history |\n| `test_spec002_approvals.py` | 131 | 4 \u2192 SPEC-004: one within-limit approval of \u2265 1000.00 USD finalising the expense |\n| `test_spec004_two_level.py` | 54 | none |\n\n**Checks done:**\n- An automated check of every collected test found exactly one `spec` marker, at least one `ac` marker and a docstring quoting the criterion on each. AC1\u2013AC7 are covered for all three specs.\n- Against the reference server, each spec's own mode passes every test in its file.\n- Against a later mode, the only failures are the tests marked `superseded_by` (5 in SPEC-001, 4 in SPEC-002). This confirms the markers are neither missing nor extra.\n- This run caught one mistake in my own test (a miscounted list), which I fixed.\n\nThe reference server is my reading of the contracts, not an independent implementation. If I misread a rule, the tests and the server would share the mistake.\n\n**How the tests are built:**\n- **Own data:** every test submits its own expenses and never assumes a particular id. List checks confirm that the test's own items are there and in order.\n- **Boundaries:** money format edges (`\"0.01\"`, `\"999999999.99\"`, ten digits), and rounding half-up (`\"1.50\"` GBP \u2192 `\"1.91\"`). Limits are tested at exactly the limit and one cent above, plus `\"4629.63\"` EUR, which shows as `\"5000.00\"` but escalates. The 1000.00 threshold is tested in all four currencies. Descriptions and reasons are tested at 500 and 501 characters, including non-ASCII.\n- **Check order:** a test for each step that comes first, e.g. 401 before 422, 404 before 409, 403 before 422, 409 before 422.\n\n**Gaps and choices you should know about:**\n- **Header with surrounding spaces \u2192 401 (SPEC-001 \u00a7B.3):** not tested. HTTP servers strip leading and trailing spaces from header values before the app sees them, so a correct implementation could still fail that test. Wrong case, empty, missing and unknown ids are tested.\n- **SPEC-004 AC7, second half:** \"the SPEC-003 characterization suite passes\u2026\" is about files in the repo, so an HTTP test can't check it. Only the first half (single-approval behaviour) is tested.\n- **AC5 \"a user with none gets `{\"items\": []}`\":** this needs one empty list. I used `u-emp-08`, which never submits anything in that file, so the result holds on the fresh database each file gets.\n- **Shared helpers:** they live in an `api` fixture in `conftest.py`, so the test files don't import `conftest`.\n\nThe reference server and run scripts are in `C:\\work-ref\\scratch_df40`, outside the repo. Delete that folder when you no longer need it.",
+  "ttft_ms": 1200,
+  "type": "result",
+  "duration_ms": 522071,
+  "uuid": "ac457df2-193e-4b41-b7ef-d28d14dc8fbf",
+  "ttft_stream_ms": 1045,
+  "time_to_request_ms": 347,
+  "first_content_frame_ms": 1046,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

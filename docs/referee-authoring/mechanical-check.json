@@ -1,0 +1,65 @@
+{
+  "ok": true,
+  "problems": [],
+  "tests": 328,
+  "counts": {
+    "SPEC-001": {
+      "AC1": 25,
+      "AC2": 21,
+      "AC3": 38,
+      "AC4": 30,
+      "AC5": 3,
+      "AC6": 15,
+      "AC7": 11
+    },
+    "SPEC-002": {
+      "AC1": 14,
+      "AC2": 8,
+      "AC3": 13,
+      "AC4": 31,
+      "AC5": 17,
+      "AC6": 35,
+      "AC7": 19
+    },
+    "SPEC-004": {
+      "AC1": 14,
+      "AC2": 8,
+      "AC3": 3,
+      "AC4": 6,
+      "AC5": 11,
+      "AC6": 5,
+      "AC7": 7
+    }
+  },
+  "superseded_by": {
+    "test_spec001_expenses.py::test_get_expense_by_submitters_manager_is_404[u-mgr-eng]": [
+      "SPEC-002"
+    ],
+    "test_spec001_expenses.py::test_get_expense_by_submitters_manager_is_404[u-vp-ops]": [
+      "SPEC-002"
+    ],
+    "test_spec001_expenses.py::test_get_expense_by_submitters_manager_is_404[u-ceo]": [
+      "SPEC-002"
+    ],
+    "test_spec001_expenses.py::test_audit_by_submitters_manager_is_404[u-mgr-eng]": [
+      "SPEC-002"
+    ],
+    "test_spec001_expenses.py::test_audit_by_submitters_manager_is_404[u-ceo]": [
+      "SPEC-002"
+    ],
+    "test_spec002_approvals.py::test_approve_at_exactly_the_limit_finalises[u-emp-01-u-mgr-eng-5000.00-USD]": [
+      "SPEC-004"
+    ],
+    "test_spec002_approvals.py::test_approve_at_exactly_the_limit_finalises[u-emp-04-u-mgr-fin-2500.00-USD]": [
+      "SPEC-004"
+    ],
+    "test_spec002_approvals.py::test_approve_converted_amount_just_below_limit_finalises": [
+      "SPEC-004"
+    ],
+    "test_spec002_approvals.py::test_escalated_expense_approved_by_next_manager": [
+      "SPEC-004"
+    ]
+  },
+  "collect_exit": 0,
+  "collect_tail": "test_spec004_two_level.py::test_act_on_approved_two_approval_expense_is_409[reject-u-ceo]\ntest_spec004_two_level.py::test_first_approval_by_user_without_manager_is_403[1000.00]\ntest_spec004_two_level.py::test_first_approval_by_user_without_manager_is_403[925.93 EUR]\ntest_spec004_two_level.py::test_first_approval_by_user_without_manager_is_403[20000.00]\ntest_spec004_two_level.py::test_first_approval_by_user_without_manager_is_403[100000.00]\ntest_spec004_two_level.py::test_no_manager_approver_may_still_reject_two_approval_expense\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-01-u-mgr-eng-999.99-USD]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-01-u-mgr-eng-925.92-EUR]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-01-u-mgr-eng-83333.33-INR]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-emp-04-u-mgr-fin-10.00-USD]\ntest_spec004_two_level.py::test_single_approval_expense_approved_by_one_approver[u-vp-ops-u-ceo-999.99-USD]\ntest_spec004_two_level.py::test_single_approval_appends_approved_event\ntest_spec004_two_level.py::test_single_approval_after_escalation_lists_only_approver\n\n328 tests collected in 0.34s"
+}
