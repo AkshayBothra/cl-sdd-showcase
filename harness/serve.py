@@ -53,6 +53,10 @@ def describe_users(seed: Path) -> list[str]:
     return out
 
 
+def _say(msg: str) -> None:
+    print(msg, flush=True)  # the owner may pipe or redirect: never sit in a buffer
+
+
 def _wait_for_interrupt() -> None:
     while True:
         time.sleep(3600)
@@ -60,7 +64,7 @@ def _wait_for_interrupt() -> None:
 
 def serve(runs: Path, arm: str, run: int, spec: str, *, port: int | None = None,
           python: Path | None = None, seed: Path | None = None, tmp_root: Path | None = None,
-          health_timeout: float = HEALTH_TIMEOUT_S, wait=_wait_for_interrupt, out=print) -> int:
+          health_timeout: float = HEALTH_TIMEOUT_S, wait=_wait_for_interrupt, out=_say) -> int:
     runs = Path(runs)
     sdir = spec_dir(runs, arm, run, spec)
     code = sdir / "code"
