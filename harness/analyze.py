@@ -134,7 +134,8 @@ def sessions_rows(runs_root: Path) -> list[dict]:
 
 # ------------------------------------------------------------------ verify.csv
 
-_AC_CELL_RE = re.compile(r"(?:SPEC-\d{3}-)?AC(\d+)", re.I)
+# the AC id, then end of cell or a separator ("AC1 — `GET /health` ..." from a real verifier)
+_AC_CELL_RE = re.compile(r"(?:SPEC-\d{3}-)?AC(\d+)(?!\w)", re.I)
 _FIELD_AC_RE = re.compile(r"\bAC(\d+)\s*:\s*(Pass|Fail|Unverified)\b", re.I)
 
 
@@ -187,7 +188,7 @@ def parse_criteria(text: str) -> dict[str, tuple[str | None, str]] | None:
             continue
         for line in block[1:]:
             cells = _row_cells(line)
-            m = _AC_CELL_RE.fullmatch(_clean(cells[0]))
+            m = _AC_CELL_RE.match(_clean(cells[0]))
             if not m:
                 continue
             raw = _clean(cells[col]) if col < len(cells) else ""

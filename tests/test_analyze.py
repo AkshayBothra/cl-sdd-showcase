@@ -492,3 +492,13 @@ def test_cli_analyze_referee_dir(monkeypatch, tmp_path):
     seen.clear()
     assert cli.main(["analyze", "--runs", str(tmp_path / "r")]) == 0
     assert seen["ref"][1]["referee_dir"] is None and seen["ext"][1]["referee_dir"] is None
+
+
+def test_parse_criteria_ac_cell_with_description():
+    """Dry run: a real verifier wrote `| AC1 — `GET /health` -> 200 ... | evidence | Pass |`."""
+    text = ("| Criterion | Evidence | Result |\n| :--- | :--- | :--- |\n"
+            "| AC1 — `GET /health` -> 200 | ok | Pass |\n"
+            "| `SPEC-000-AC2`: ping | bad | Fail |\n"
+            "| AC10x | not an AC id | Pass |\n")
+    crit = analyze.parse_criteria(text)
+    assert {k: v[0] for k, v in crit.items()} == {"AC1": "pass", "AC2": "fail"}
