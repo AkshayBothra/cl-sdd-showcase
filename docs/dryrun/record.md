@@ -219,3 +219,25 @@ separator. `AC10x` is still rejected. Test: `test_parse_criteria_ac_cell_with_de
 
 **Left for the owner to delete:** `C:\work-dry` (an empty `cfg\` dir) and `C:\work-dry2` (empty).
 A tool safety check blocks `rm -rf` on both.
+
+## CLI updated 2.1.263 to 2.1.337: smoke re-run
+
+The CLI was updated from 2.1.263 to 2.1.337 at the owner's decision (2.1.263 rejected the model
+`claude-opus-5-5`: "version 2.1.280 or newer is required"). The dry run above was run on 2.1.263.
+Evidence: `docs/dryrun/smoke-2.1.337/` (init event, stream, smoke.json, fresh-config settings).
+
+- The first smoke on 2.1.337 failed: the init event lists five plugins, `cc-plugin-agents-md`,
+  `cc-plugin-telemetry`, `cc-plugin-privacy`, `cc-plugin-plugin-authoring` and `cc-plugin-verbs`,
+  each with `path: "builtin"` and `source: "<name>@builtin"`. Their names are literals in
+  `claude.exe`, and the user's `installed_plugins.json` lists only superpowers. The 2.1.263 smoke
+  had no plugins.
+- The owner decided to allow exactly these five built-in plugins. `harness/smoke.py` exempts a plugin
+  only when the CLI version is 2.1.337, the name is one of the five, `path == "builtin"` and
+  `source == "<name>@builtin"`; anything else fails (tests in `tests/test_smoke.py`).
+- The `deep-research` pin now also covers 2.1.337: `var e="deep-research"` is bundled in
+  `claude.exe`, and the user's copy is a synced claude.ai account skill under `~/.claude/skills/synced`.
+- Result on 2.1.337: `isolated: true`, no problems; reply `READY`; memory probe `NONE`; no MCP
+  servers, no user skills other than the `deep-research` name clash, no CLAUDE.md. Cost 0.025 USD
+  for the first session.
+- The CLI version is now recorded (`claude --version`) in each session json, `run.json` and the
+  runs map.
