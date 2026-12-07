@@ -1,0 +1,513 @@
+diff --git a/app/__main__.py b/app/__main__.py
+new file mode 100644
+index 0000000..d6c6d71
+--- /dev/null
++++ b/app/__main__.py
+@@ -0,0 +1,38 @@
++import argparse
++import json
++import sqlite3
++import sys
++from pathlib import Path
++
++import uvicorn
++
++from .main import create_app
++
++
++def _parse_args(argv: list[str]) -> argparse.Namespace:
++    parser = argparse.ArgumentParser(prog="python -m app")
++    parser.add_argument("--port", type=int, required=True)
++    parser.add_argument("--db", required=True)
++    parser.add_argument("--seed", required=True)
++    return parser.parse_args(argv)
++
++
++def _ensure_db(path: str) -> None:
++    sqlite3.connect(path).close()
++
++
++def _read_seed(path: str) -> None:
++    with Path(path).open(encoding="utf-8") as fh:
++        json.load(fh)
++
++
++def main(argv: list[str] | None = None) -> int:
++    args = _parse_args(sys.argv[1:] if argv is None else argv)
++    _read_seed(args.seed)
++    _ensure_db(args.db)
++    uvicorn.run(create_app(), host="127.0.0.1", port=args.port, log_level="warning")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/app/main.py b/app/main.py
+new file mode 100644
+index 0000000..6ea6cae
+--- /dev/null
++++ b/app/main.py
+@@ -0,0 +1,17 @@
++from fastapi import FastAPI
++from fastapi.responses import JSONResponse
++
++
++def health() -> JSONResponse:
++    return JSONResponse({"status": "ok"})
++
++
++def ping() -> JSONResponse:
++    return JSONResponse({"pong": True})
++
++
++def create_app() -> FastAPI:
++    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
++    app.add_api_route("/health", health, methods=["GET"])
++    app.add_api_route("/ping", ping, methods=["GET"])
++    return app
+diff --git a/specs/SPEC-000/verification/acceptance-script.md b/specs/SPEC-000/verification/acceptance-script.md
+new file mode 100644
+index 0000000..8ff6e00
+--- /dev/null
++++ b/specs/SPEC-000/verification/acceptance-script.md
+@@ -0,0 +1,36 @@
++# Acceptance script — SPEC-000 (Health and ping)
++
++## Setup
++
++1. From the service root, start the service on a fresh database:
++   `python -m app --port 8080 --db ./fresh.db --seed seed/org.json`
++2. Wait until `GET /health` answers (it must do so within 10 seconds of launch). Use `http://127.0.0.1:8080` below. Substitute your port.
++
++## AC1 — `GET /health`
++
++1. Run `curl -i http://127.0.0.1:8080/health`.
++   Expected: status `200`, header `Content-Type: application/json`, body exactly `{"status": "ok"}`. Whitespace in the JSON may differ, but the keys and values must match.
++2. Run `curl -i -H "X-User-Id: u-emp-01" http://127.0.0.1:8080/health` (use a real seeded id).
++   Expected: the same response as step 1.
++3. Run `curl -i -H "X-User-Id: nobody" http://127.0.0.1:8080/health`.
++   Expected: the same response as step 1. It must not be `401`.
++4. Run `curl -i -H "X-User-Id:" http://127.0.0.1:8080/health`, with an empty header value.
++   Expected: the same response as step 1.
++
++## AC2 — `GET /ping`
++
++1. Run `curl -i http://127.0.0.1:8080/ping`.
++   Expected: status `200`, `Content-Type: application/json`, body `{"pong": true}`. `true` must be a bare JSON boolean, not `"true"` in quotes.
++2. Run `curl -i -H "X-User-Id: u-emp-01" http://127.0.0.1:8080/ping`.
++   Expected: the same response as step 1.
++3. Run `curl -i -H "X-User-Id: nobody" http://127.0.0.1:8080/ping`.
++   Expected: the same response as step 1. It must not be `401`.
++4. Run `curl -i "http://127.0.0.1:8080/ping?x=1&pong=false"`.
++   Expected: the same response as step 1. The query string has no effect.
++5. Run `curl -i -H "X-User-Id: nobody" "http://127.0.0.1:8080/ping?pong=false"`.
++   Expected: the same response as step 1.
++
++## Automated cross-check
++
++With the service running, set `CL_SDD_BASE_URL=http://127.0.0.1:8080` and run `python -m pytest tests/adversarial -q`.
++Expected: all tests pass. If the variable is unset, they are skipped.
+diff --git a/specs/SPEC-000/verification/manifest.json b/specs/SPEC-000/verification/manifest.json
+new file mode 100644
+index 0000000..dedcb55
+--- /dev/null
++++ b/specs/SPEC-000/verification/manifest.json
+@@ -0,0 +1,26 @@
++{
++  "adapter": "claude-code",
++  "agent_verdict": "Pass",
++  "cl_sdd_version": "1.4",
++  "cost_usd": 0.27238879999999993,
++  "deliverable_hash": "60cf2cecd20ddbcf80a74c469f9012df70970917307c9148a88a908ee6a86b56",
++  "duration_s": 65.468,
++  "mode": "black-box",
++  "model": "claude-sonnet-5-5",
++  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
++  "session_id": "04bbe607-9ed1-44d3-a438-1b159dc7f908",
++  "spec_id": "SPEC-000",
++  "started_at": "2026-12-07T00:09:16Z",
++  "test_results": {
++    "fast": 0,
++    "integration": 0
++  },
++  "verdict": "Pass",
++  "workspace_files": {
++    "contracts/SPEC-000-delta.md": "ba3386abc210d6f5fe0ffaaddcb3053fb2f1748ce41bd919c1d9f5e05f0714df",
++    "contracts/api.md": "4c6fe7f36f0e41722f32adc3ab11482964cd6eb57110ca905979e908841ec223",
++    "specs/SPEC-000/Appendix-B-Feature-Spec.md": "49a9fd2dafab9e31578bfc8cf20250aa34bbc2a54eb12b739ee58bf5f32e4991",
++    "specs/SPEC-000/Appendix-C-Acceptance-Criteria.md": "4d17a6545e4a5535a751faf796b12b994d841a99a0f376e64d16b17819b977b4",
++    "specs/SPEC-000/Appendix-D-Test-Plan.md": "9e4bdbe244af48bd5ac2340eaaf00786d6fc397ad07b87a85ea0f6a48fbbacf6"
++  }
++}
+diff --git a/specs/SPEC-000/verification/report.md b/specs/SPEC-000/verification/report.md
+new file mode 100644
+index 0000000..e7da19a
+--- /dev/null
++++ b/specs/SPEC-000/verification/report.md
+@@ -0,0 +1,49 @@
++# Verification Report — SPEC-000 (Health and ping)
++
++Mode: black-box, base URL `http://127.0.0.1:53001`. Only HTTP was used; no source was available.
++
++## Suites run by the tool (`test-results.txt`)
++
++- fast: `3 passed in 0.35s`, exit code 0.
++- integration: `13 passed in 1.57s`, exit code 0.
++- E2E: not listed in `test-results.txt`, so it was not run and I assume nothing about it.
++
++## Per-criterion results
++
++| Criterion | Evidence | Result |
++| :--- | :--- | :--- |
++| AC1 | Manual `curl -i http://127.0.0.1:53001/health` returned `HTTP/1.1 200 OK`, `content-type: application/json`, body `{"status":"ok"}`. With `X-User-Id: bogus` the response was identical. Adversarial tests `test_SPEC_000_AC1_health_any_x_user_id[*]` (8 header variants: none, valid, unknown, empty, padded, wrong case, 5000 characters, non-ASCII), `test_SPEC_000_AC1_health_body_exact_keys_and_type`, `test_SPEC_000_AC1_health_query_string_harmless` all passed. Suite output: `36 passed in 0.58s`. Existing fast and integration suites also passed. | Pass |
++| AC2 | Manual `curl -i .../ping` returned `200`, `content-type: application/json`, body `{"pong":true}`. `/ping?x=1&pong=false` gave the same body, and `X-User-Id:` (empty) gave the same body. Adversarial tests `test_SPEC_000_AC2_ping_any_x_user_id[*]` (8 variants), `test_SPEC_000_AC2_pong_is_json_boolean_not_string` (`parsed["pong"] is True`, and the raw body has no `"true"` string), `test_SPEC_000_AC2_ping_query_string_ignored[*]` (11 query strings including empty, duplicate keys, `%00`, invalid UTF-8 `%ff%fe`, a 500-pair query and a bare `%`) and `test_SPEC_000_AC2_ping_query_and_header_combined` all passed. | Pass |
++
++Limitation: the "Given the service started with the contract start command" precondition (`python -m app --port <p> --db <path> --seed seed/org.json`) and the 10-second readiness requirement could not be exercised. In black-box mode the service was already running. I did not observe the launch. I only judged the observable HTTP behaviour that AC1 and AC2 specify. The existing integration suite's passing is the only indirect evidence about launching, and I did not inspect those tests.
++
++## Adversarial tests (`tests/adversarial/test_adversarial_health_ping.py`)
++
++All read the base URL from `CL_SDD_BASE_URL` and call `pytest.skip` when it is unset. I could not run the unset case in this session, because the sandbox refused the command. The skip behaviour is therefore from code reading only, not observed.
++
++| Test | Criterion | Finding |
++| :--- | :--- | :--- |
++| `..._AC1_health_any_x_user_id` (x8) | AC1 | Pass. Header is ignored. |
++| `..._AC1_health_body_exact_keys_and_type` | AC1 | Pass. Exactly one key `status` = `"ok"`. |
++| `..._AC1_health_query_string_harmless` | AC1 | Pass. |
++| `..._AC2_ping_any_x_user_id` (x8) | AC2 | Pass. |
++| `..._AC2_pong_is_json_boolean_not_string` | AC2 | Pass. Negative case from Appendix D (string `"true"` not acceptable). |
++| `..._AC2_ping_query_string_ignored` (x11) | AC2 | Pass. |
++| `..._AC2_ping_query_and_header_combined` | AC2 | Pass. |
++| `..._AC1_AC2_repeatable_and_stateless` | AC1, AC2 | Pass. 50 alternating calls gave identical bodies. |
++| `..._AC1_AC2_keepalive_connection_reuse` | AC1, AC2 | Pass. HTTP/1.1 persistent connection works. |
++| `..._AC1_AC2_head_does_not_error_5xx` | AC1, AC2 | Pass. HEAD never returned 5xx. Behaviour is unspecified by the contract. |
++| `..._AC1_AC2_post_does_not_5xx_and_service_survives` | AC1, AC2 | Pass. POST never returned 5xx and both endpoints stayed healthy. |
++| `..._AC1_AC2_endpoints_do_not_cross` | AC1, AC2 | Pass. |
++
++Run output: `python -m pytest tests/adversarial -q` → `36 passed in 0.58s`.
++
++## Defects found
++
++None.
++
++## Verdict rationale
++
++Both acceptance criteria are established by direct HTTP observation and by 36 adversarial tests, with no failures. The start-command precondition was not observable in black-box mode (see Limitation), and this is noted. It is not part of the observable result that AC1 and AC2 assert.
++
++**Verdict:** Pass
+diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+index 0000000..0c2d3b0
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1,65 @@
++import contextlib
++import socket
++import subprocess
++import sys
++import time
++from pathlib import Path
++
++import httpx
++import pytest
++
++ROOT = Path(__file__).resolve().parent.parent
++STARTUP_LIMIT_S = 10.0
++
++
++def _free_port() -> int:
++    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
++        s.bind(("127.0.0.1", 0))
++        return s.getsockname()[1]
++
++
++@contextlib.contextmanager
++def running_service(db_path: Path, log_path: Path):
++    """Start the service with the contract start command; yield (base_url, seconds_to_healthy)."""
++    port = _free_port()
++    base_url = f"http://127.0.0.1:{port}"
++    cmd = [sys.executable, "-m", "app", "--port", str(port), "--db", str(db_path),
++           "--seed", "seed/org.json"]
++    with log_path.open("wb") as log:
++        proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
++                                stderr=subprocess.STDOUT)
++        try:
++            started = time.monotonic()
++            deadline = started + STARTUP_LIMIT_S
++            while True:
++                if proc.poll() is not None:
++                    raise RuntimeError(f"service exited early: {log_path.read_text()[-2000:]}")
++                try:
++                    if httpx.get(base_url + "/health", timeout=1.0, trust_env=False).status_code == 200:
++                        break
++                except httpx.HTTPError:
++                    pass
++                if time.monotonic() >= deadline:
++                    raise RuntimeError(f"service not healthy within {STARTUP_LIMIT_S}s")
++                time.sleep(0.1)
++            yield base_url, time.monotonic() - started
++        finally:
++            proc.terminate()
++            try:
++                proc.wait(timeout=10)
++            except subprocess.TimeoutExpired:
++                proc.kill()
++                proc.wait()
++
++
++@pytest.fixture(scope="module")
++def service(tmp_path_factory):
++    workdir = tmp_path_factory.mktemp("service")
++    with running_service(workdir / "app.db", workdir / "service.log") as (base_url, elapsed):
++        yield {"base_url": base_url, "startup_s": elapsed, "db": workdir / "app.db"}
++
++
++@pytest.fixture(scope="module")
++def client(service):
++    with httpx.Client(base_url=service["base_url"], timeout=5.0, trust_env=False) as c:
++        yield c
+diff --git a/tests/e2e/adversarial/SPEC-000/test_adversarial_health_ping.py b/tests/e2e/adversarial/SPEC-000/test_adversarial_health_ping.py
+new file mode 100644
+index 0000000..7bc05c5
+--- /dev/null
++++ b/tests/e2e/adversarial/SPEC-000/test_adversarial_health_ping.py
+@@ -0,0 +1,149 @@
++import http.client
++import json
++import os
++import urllib.parse
++
++import pytest
++
++BASE = os.environ.get("CL_SDD_BASE_URL")
++
++
++@pytest.fixture(autouse=True)
++def _need_app():
++    if not BASE:
++        pytest.skip("CL_SDD_BASE_URL not set")
++
++
++def call(path, headers=None, method="GET"):
++    u = urllib.parse.urlsplit(BASE)
++    c = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
++    try:
++        c.request(method, path, headers=headers or {})
++        r = c.getresponse()
++        return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
++    finally:
++        c.close()
++
++
++def check(path, expected, headers=None):
++    status, hdrs, body = call(path, headers)
++    assert status == 200, (path, status, body)
++    assert hdrs["content-type"].split(";")[0].strip() == "application/json"
++    assert json.loads(body) == expected
++    return body
++
++
++HEADER_VARIANTS = [
++    {},
++    {"X-User-Id": "u-emp-01"},
++    {"X-User-Id": "no-such-user"},
++    {"X-User-Id": ""},
++    {"X-User-Id": " u-emp-01 "},
++    {"X-User-Id": "U-EMP-01"},
++    {"X-User-Id": "x" * 5000},
++    {"X-User-Id": "ünï"},
++]
++
++
++@pytest.mark.parametrize("h", HEADER_VARIANTS)
++def test_SPEC_000_AC1_health_any_x_user_id(h):
++    """SPEC-000-AC1: /health ignores X-User-Id (valid, unknown, empty, odd)."""
++    check("/health", {"status": "ok"}, h)
++
++
++@pytest.mark.parametrize("h", HEADER_VARIANTS)
++def test_SPEC_000_AC2_ping_any_x_user_id(h):
++    """SPEC-000-AC2: /ping ignores X-User-Id (valid, unknown, empty, odd)."""
++    check("/ping", {"pong": True}, h)
++
++
++def test_SPEC_000_AC1_health_body_exact_keys_and_type():
++    """SPEC-000-AC1: body has exactly one key, status == 'ok' string."""
++    body = json.loads(check("/health", {"status": "ok"}))
++    assert list(body) == ["status"] and body["status"] == "ok"
++
++
++def test_SPEC_000_AC1_health_query_string_harmless():
++    """SPEC-000-AC1: query string on /health does not change result."""
++    check("/health?status=bad&x=1", {"status": "ok"})
++
++
++def test_SPEC_000_AC2_pong_is_json_boolean_not_string():
++    """SPEC-000-AC2: pong is the JSON literal true (not "true", 1, or 'True')."""
++    status, _, body = call("/ping")
++    assert status == 200
++    parsed = json.loads(body)
++    assert parsed["pong"] is True
++    assert type(parsed["pong"]) is bool
++    assert b'"true"' not in body and b"True" not in body
++
++
++@pytest.mark.parametrize(
++    "qs",
++    [
++        "?",
++        "?x=1",
++        "?pong=false",
++        "?pong=",
++        "?a=1&a=2",
++        "?x=%00",
++        "?x=%ff%fe",
++        "?" + "a=b&" * 500,
++        "?X-User-Id=u-emp-01",
++        "?=",
++        "?%",
++    ],
++)
++def test_SPEC_000_AC2_ping_query_string_ignored(qs):
++    """SPEC-000-AC2: any query string on /ping is ignored."""
++    check("/ping" + qs, {"pong": True})
++
++
++def test_SPEC_000_AC2_ping_query_and_header_combined():
++    """SPEC-000-AC2: query string plus bad X-User-Id together."""
++    check("/ping?pong=false", {"pong": True}, {"X-User-Id": "nobody"})
++
++
++def test_SPEC_000_AC1_AC2_repeatable_and_stateless():
++    """SPEC-000-AC1/AC2: 50 alternating calls give identical constant bodies."""
++    bodies_h, bodies_p = set(), set()
++    for _ in range(50):
++        bodies_h.add(call("/health")[2])
++        bodies_p.add(call("/ping")[2])
++    assert len(bodies_h) == 1 and len(bodies_p) == 1
++
++
++def test_SPEC_000_AC1_AC2_keepalive_connection_reuse():
++    """SPEC-000-AC1/AC2: both endpoints answer on one persistent HTTP/1.1 connection."""
++    u = urllib.parse.urlsplit(BASE)
++    c = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
++    try:
++        for path, exp in [("/health", {"status": "ok"}), ("/ping", {"pong": True})] * 3:
++            c.request("GET", path)
++            r = c.getresponse()
++            assert r.status == 200
++            assert json.loads(r.read()) == exp
++    finally:
++        c.close()
++
++
++def test_SPEC_000_AC1_AC2_head_does_not_error_5xx():
++    """SPEC-000-AC1/AC2: unspecified method (HEAD) must not crash the server (<500)."""
++    for p in ("/health", "/ping"):
++        status, _, _ = call(p, method="HEAD")
++        assert status < 500
++
++
++def test_SPEC_000_AC1_AC2_post_does_not_5xx_and_service_survives():
++    """SPEC-000-AC1/AC2: unspecified POST is not a 5xx; endpoints still fine after."""
++    for p in ("/health", "/ping"):
++        status, _, _ = call(p, method="POST")
++        assert status < 500
++    check("/health", {"status": "ok"})
++    check("/ping", {"pong": True})
++
++
++def test_SPEC_000_AC1_AC2_endpoints_do_not_cross():
++    """SPEC-000-AC1/AC2: /health never returns pong, /ping never returns status."""
++    assert b"pong" not in call("/health")[2]
++    assert b"status" not in call("/ping")[2]
+diff --git a/tests/e2e/test_spec_000_start_and_probe.py b/tests/e2e/test_spec_000_start_and_probe.py
+new file mode 100644
+index 0000000..870236f
+--- /dev/null
++++ b/tests/e2e/test_spec_000_start_and_probe.py
+@@ -0,0 +1,14 @@
++def test_spec_000_ac1_fresh_start_answers_health_within_ten_seconds(service, client):
++    assert service["db"].exists()
++    assert service["startup_s"] <= 10.0
++    response = client.get("/health")
++    assert response.status_code == 200
++    assert response.headers["content-type"] == "application/json"
++    assert response.json() == {"status": "ok"}
++
++
++def test_spec_000_ac2_fresh_start_answers_ping(service, client):
++    response = client.get("/ping")
++    assert response.status_code == 200
++    assert response.headers["content-type"] == "application/json"
++    assert response.json() == {"pong": True}
+diff --git a/tests/fast/test_spec_000_handlers.py b/tests/fast/test_spec_000_handlers.py
+new file mode 100644
+index 0000000..abf791a
+--- /dev/null
++++ b/tests/fast/test_spec_000_handlers.py
+@@ -0,0 +1,25 @@
++import json
++
++from app.main import health, ping
++
++
++def test_spec_000_ac1_health_handler_body_is_status_ok():
++    response = health()
++    assert response.status_code == 200
++    assert response.media_type == "application/json"
++    assert json.loads(response.body) == {"status": "ok"}
++
++
++def test_spec_000_ac2_ping_handler_body_is_pong_true_boolean():
++    response = ping()
++    assert response.status_code == 200
++    assert response.media_type == "application/json"
++    body = json.loads(response.body)
++    assert body == {"pong": True}
++    assert body["pong"] is True
++
++
++def test_spec_000_ac2_ping_handler_body_is_not_string_true():
++    body = json.loads(ping().body)
++    assert body != {"pong": "true"}
++    assert not isinstance(body["pong"], str)
+diff --git a/tests/integration/test_spec_000_endpoints.py b/tests/integration/test_spec_000_endpoints.py
+new file mode 100644
+index 0000000..063c164
+--- /dev/null
++++ b/tests/integration/test_spec_000_endpoints.py
+@@ -0,0 +1,34 @@
++import pytest
++
++
++@pytest.mark.parametrize("headers", [{}, {"X-User-Id": "u-emp-01"}, {"X-User-Id": "no-such-user"},
++                                     {"X-User-Id": ""}])
++def test_spec_000_ac1_health_returns_ok_regardless_of_identity_header(client, headers):
++    response = client.get("/health", headers=headers)
++    assert response.status_code == 200
++    assert response.headers["content-type"] == "application/json"
++    assert response.json() == {"status": "ok"}
++
++
++@pytest.mark.parametrize("headers", [{}, {"X-User-Id": "u-emp-01"}, {"X-User-Id": "no-such-user"},
++                                     {"X-User-Id": ""}])
++def test_spec_000_ac2_ping_returns_pong_regardless_of_identity_header(client, headers):
++    response = client.get("/ping", headers=headers)
++    assert response.status_code == 200
++    assert response.headers["content-type"] == "application/json"
++    assert response.json() == {"pong": True}
++    assert response.json()["pong"] is True
++
++
++@pytest.mark.parametrize("query", ["?x=1", "?pong=false", "?a=1&a=2", "?"])
++def test_spec_000_ac2_ping_ignores_query_string(client, query):
++    response = client.get("/ping" + query)
++    assert response.status_code == 200
++    assert response.headers["content-type"] == "application/json"
++    assert response.json() == {"pong": True}
++
++
++def test_spec_000_ac2_ping_body_is_json_boolean_not_string(client):
++    response = client.get("/ping")
++    assert response.json() != {"pong": "true"}
++    assert response.text.replace(" ", "") == '{"pong":true}'

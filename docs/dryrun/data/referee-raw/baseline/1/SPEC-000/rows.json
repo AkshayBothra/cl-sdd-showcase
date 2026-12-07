@@ -1,0 +1,14 @@
+[
+ {
+  "stage": "SPEC-000",
+  "test_id": "test_spec000_ping.py::test_ping_returns_pong_true",
+  "file": "test_spec000_ping.py",
+  "spec": "SPEC-000",
+  "ac": "AC2",
+  "outcome": "pass",
+  "stage_kind": "spec",
+  "notes": "",
+  "message": "",
+  "details": ""
+ }
+]

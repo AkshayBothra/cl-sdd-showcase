@@ -1,0 +1,6 @@
+# Traceability matrix: SPEC-000
+
+| Criterion | Test(s) | Code / change | Verification result | ADR(s) | Regulatory Control ID |
+|---|---|---|---|---|---|
+| SPEC-000 AC1 | `tests/e2e/test_spec_000_start_and_probe.py::test_spec_000_ac1_fresh_start_answers_health_within_ten_seconds`, `tests/fast/test_spec_000_handlers.py::test_spec_000_ac1_health_handler_body_is_status_ok`, `tests/integration/test_spec_000_endpoints.py::test_spec_000_ac1_health_returns_ok_regardless_of_identity_header` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-000 AC2 | `tests/e2e/test_spec_000_start_and_probe.py::test_spec_000_ac2_fresh_start_answers_ping`, `tests/fast/test_spec_000_handlers.py::test_spec_000_ac2_ping_handler_body_is_not_string_true`, `tests/fast/test_spec_000_handlers.py::test_spec_000_ac2_ping_handler_body_is_pong_true_boolean`, `tests/integration/test_spec_000_endpoints.py::test_spec_000_ac2_ping_body_is_json_boolean_not_string`, `tests/integration/test_spec_000_endpoints.py::test_spec_000_ac2_ping_ignores_query_string`, `tests/integration/test_spec_000_endpoints.py::test_spec_000_ac2_ping_returns_pong_regardless_of_identity_header` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |

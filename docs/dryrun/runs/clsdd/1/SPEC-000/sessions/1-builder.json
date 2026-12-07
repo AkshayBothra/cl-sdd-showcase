@@ -1,0 +1,16 @@
+{
+  "role": "builder",
+  "cycle": 1,
+  "ok": true,
+  "exit_code": 0,
+  "infra_error": false,
+  "infra_retry": false,
+  "cost_usd": 0.22497379999999997,
+  "duration_s": 34.68,
+  "num_turns": 18,
+  "session_id": "f89a7ac5-7b71-466b-bddc-1c34ee687ffd",
+  "prompt_sha256": "870a71996a80bbbbf93d14dd608d12a558b0a36c5b416ebd8ac3ef5509854d2d",
+  "model": "claude-sonnet-5-5",
+  "raw_log": "logs/session-001-raw.json",
+  "attempt": 1
+}

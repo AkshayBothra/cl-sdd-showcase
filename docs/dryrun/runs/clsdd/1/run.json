@@ -1,0 +1,28 @@
+{
+  "arm": "clsdd",
+  "run": 1,
+  "workspace_id": "92dca3ef",
+  "map_entry": {
+    "arm": "clsdd",
+    "run": 1,
+    "workspace": "C:\\work-dry\\expense-svc-92dca3ef",
+    "created_at": "2026-12-07T00:06:35+00:00",
+    "clsdd_commit": "068308f3167da366488fad4c846f77a2302df623",
+    "clsdd_repo": "C:\\Workspaces\\CD-SDD",
+    "skeleton_sha256": "f3d60f403fd7738746cad9ad3f78d60ae2f829d315725a8a89b01111841e60bb",
+    "specs_sha256": {
+      "SPEC-000": "8c43a844c7e4fb7f9b3d089104c5bb665d99a540719b3bff52d2defe50d250c2"
+    },
+    "specs_dir": "C:\\Workspaces\\cl-sdd-showcase\\docs\\dryrun\\specs"
+  },
+  "model": "claude-sonnet-5-5",
+  "budget_usd": 5.0,
+  "timeout_s": 1800,
+  "specs": [
+    "SPEC-000"
+  ],
+  "specs_dir": "C:\\Workspaces\\cl-sdd-showcase\\docs\\dryrun\\specs",
+  "max_infra_retries": 5,
+  "harness_commit": "a2ec41c1958c46ce02876e0a2307ec674befdcc6",
+  "started_at": "2026-12-07T00:06:35+00:00"
+}

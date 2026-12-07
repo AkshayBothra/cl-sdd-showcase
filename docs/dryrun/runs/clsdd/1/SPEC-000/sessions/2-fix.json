@@ -1,0 +1,16 @@
+{
+  "role": "fix",
+  "cycle": 2,
+  "ok": true,
+  "exit_code": 0,
+  "infra_error": false,
+  "infra_retry": false,
+  "cost_usd": 0.44689399999999996,
+  "duration_s": 122.38,
+  "num_turns": 37,
+  "session_id": "ce720330-d846-46e6-943f-3a27d678e0ae",
+  "prompt_sha256": "245e758b32aeddbf4bd351d22bd7f60df60c525b67feaf860ef6efe921318120",
+  "model": "claude-sonnet-5-5",
+  "raw_log": "logs/session-002-raw.json",
+  "attempt": 1
+}

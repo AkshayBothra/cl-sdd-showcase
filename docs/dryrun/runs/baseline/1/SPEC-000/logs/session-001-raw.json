@@ -1,0 +1,110 @@
+{
+  "duration_api_ms": 26359,
+  "stop_reason": "end_turn",
+  "session_id": "e34d50be-edaf-4d87-9b28-314fb2784e86",
+  "total_cost_usd": 0.181143,
+  "usage": {
+    "input_tokens": 14,
+    "cache_creation_input_tokens": 22789,
+    "cache_read_input_tokens": 271200,
+    "output_tokens": 3468,
+    "output_tokens_details": {
+      "thinking_tokens": 301
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 22789,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 461,
+        "cache_read_input_tokens": 46411,
+        "cache_creation_input_tokens": 285,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 285
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard"
+  },
+  "modelUsage": {
+    "claude-haiku-4-5-20251001": {
+      "inputTokens": 969,
+      "outputTokens": 14,
+      "cacheReadInputTokens": 0,
+      "cacheCreationInputTokens": 0,
+      "webSearchRequests": 0,
+      "costUSD": 0.001039,
+      "contextWindow": 200000,
+      "maxOutputTokens": 32000,
+      "thinkingTokens": 0,
+      "canonicalModel": "claude-haiku-4-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    },
+    "claude-sonnet-5-5": {
+      "inputTokens": 14,
+      "outputTokens": 3468,
+      "cacheReadInputTokens": 271200,
+      "cacheCreationInputTokens": 22789,
+      "webSearchRequests": 0,
+      "costUSD": 0.180104,
+      "contextWindow": 200000,
+      "maxOutputTokens": 32000,
+      "thinkingTokens": 301,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "unknown"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "is_error": false,
+  "num_turns": 19,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "`GET /health` and `GET /ping` are implemented, and `python -m pytest` passes (14 tests). Startup took about 1.2s in the test run, well inside the 10-second limit.\n\n- **Service:** `python -m app --port <p> --db <path> --seed seed/org.json` listens on 127.0.0.1. It creates an empty SQLite file at `--db` if there isn't one. The handlers are in `app/main.py` and the start command is in `app/__main__.py`.\n- **Endpoints:** `/health` returns `{\"status\": \"ok\"}` and `/ping` returns `{\"pong\": true}`. Both are public and ignore `X-User-Id` and any query string.\n- **Tests:** the unit tests check both handler bodies. The HTTP tests start the real service on a fresh database. They call both endpoints with no header, a valid header, an unknown header and an empty header. They also try several query strings on `/ping`.\n- **Seed file:** it is accepted as an argument but not read, because users, identity and expenses are outside this spec's scope.\n\n`contracts/SPEC-000-delta.md` and `specs/SPEC-000/contract-delta.md` are identical, and I followed it.\n\nI haven't committed anything.",
+  "ttft_ms": 1591,
+  "type": "result",
+  "duration_ms": 51860,
+  "uuid": "845ae934-1c77-4fd1-9c33-e1a84ea38131",
+  "ttft_stream_ms": 1187,
+  "time_to_request_ms": 197,
+  "first_content_frame_ms": 1187,
+  "queued_turn_count": 0
+}

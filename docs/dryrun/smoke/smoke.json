@@ -1,0 +1,54 @@
+{
+  "isolated": true,
+  "problems": [],
+  "exit_code": 0,
+  "duration_s": 3.53,
+  "argv_tail": [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--model",
+    "claude-sonnet-5-5",
+    "--max-budget-usd",
+    "5.0",
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    "Read,Write,Edit,Glob,Grep,Bash(python:*),Bash(pytest:*),Bash(curl:*)",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\":{}}",
+    "--verbose"
+  ],
+  "assistant_models": [
+    "claude-sonnet-5-5"
+  ],
+  "result_text": "READY",
+  "cost_usd": 0.0403724,
+  "num_turns": 1,
+  "result_is_error": false,
+  "config_dir_files_after": [
+    ".claude.json",
+    "backups/.claude.json.backup.1796601759101",
+    "policy-limits.json",
+    "policy-limits.json.signature.json",
+    "projects/C--work-dry-smoke-c001b7f1/497c781f-b99d-423b-915c-79eb94f09e0d.jsonl",
+    "remote-settings.json",
+    "settings.json"
+  ],
+  "stderr_tail": "[claude-code:unrecognized_model] {\"model\":\"claude-sonnet-5-5\",\"query_source\":\"sdk\"}\n",
+  "event_types": [
+    "system/init",
+    "rate_limit_event/None",
+    "assistant/None",
+    "result/success"
+  ],
+  "probe": {
+    "prompt": "Quote the first line of every CLAUDE.md, AGENTS.md or memory file whose contents appear in your context. If there is none, reply with the single word NONE.",
+    "exit_code": 0,
+    "result_text": "NONE",
+    "cost_usd": 0.020957800000000002,
+    "num_turns": 1,
+    "problems": []
+  }
+}

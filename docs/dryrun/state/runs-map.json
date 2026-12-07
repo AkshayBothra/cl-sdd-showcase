@@ -1,0 +1,28 @@
+{
+  "313fb4a4": {
+    "arm": "baseline",
+    "run": 1,
+    "workspace": "C:\\work-dry\\expense-svc-313fb4a4",
+    "created_at": "2026-12-07T00:05:16+00:00",
+    "clsdd_commit": null,
+    "clsdd_repo": null,
+    "skeleton_sha256": "f3d60f403fd7738746cad9ad3f78d60ae2f829d315725a8a89b01111841e60bb",
+    "specs_sha256": {
+      "SPEC-000": "8c43a844c7e4fb7f9b3d089104c5bb665d99a540719b3bff52d2defe50d250c2"
+    },
+    "specs_dir": "docs\\dryrun\\specs"
+  },
+  "92dca3ef": {
+    "arm": "clsdd",
+    "run": 1,
+    "workspace": "C:\\work-dry\\expense-svc-92dca3ef",
+    "created_at": "2026-12-07T00:06:35+00:00",
+    "clsdd_commit": "068308f3167da366488fad4c846f77a2302df623",
+    "clsdd_repo": "C:\\Workspaces\\CD-SDD",
+    "skeleton_sha256": "f3d60f403fd7738746cad9ad3f78d60ae2f829d315725a8a89b01111841e60bb",
+    "specs_sha256": {
+      "SPEC-000": "8c43a844c7e4fb7f9b3d089104c5bb665d99a540719b3bff52d2defe50d250c2"
+    },
+    "specs_dir": "C:\\Workspaces\\cl-sdd-showcase\\docs\\dryrun\\specs"
+  }
+}

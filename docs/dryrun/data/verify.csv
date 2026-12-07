@@ -1,0 +1,3 @@
+arm,run,spec,cycle,mode,verdict,agent_verdict,failed_acs,deliverable_hash,failed_acs_count,unverified_acs,notes
+clsdd,1,SPEC-000,1,,,,,,,,verify not run: trace exit 1
+clsdd,1,SPEC-000,2,black-box,Pass,Pass,,60cf2cecd20ddbcf80a74c469f9012df70970917307c9148a88a908ee6a86b56,,,SPEC-000 ACs not loadable from repo specs: table completeness unchecked

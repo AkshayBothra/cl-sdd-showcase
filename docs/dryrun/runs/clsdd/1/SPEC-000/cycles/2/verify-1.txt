@@ -1,0 +1,1 @@
+SPEC-000: verifier verdict Pass (black-box)

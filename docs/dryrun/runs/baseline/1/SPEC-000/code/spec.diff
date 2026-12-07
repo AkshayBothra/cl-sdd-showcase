@@ -1,0 +1,151 @@
+diff --git a/app/__main__.py b/app/__main__.py
+new file mode 100644
+index 0000000..f3ac742
+--- /dev/null
++++ b/app/__main__.py
+@@ -0,0 +1,21 @@
++import argparse
++import sqlite3
++
++import uvicorn
++
++from app.main import app
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(prog="python -m app")
++    parser.add_argument("--port", type=int, required=True)
++    parser.add_argument("--db", required=True)
++    parser.add_argument("--seed", required=True)
++    args = parser.parse_args()
++
++    sqlite3.connect(args.db).close()
++    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/app/main.py b/app/main.py
+new file mode 100644
+index 0000000..703a296
+--- /dev/null
++++ b/app/main.py
+@@ -0,0 +1,13 @@
++from fastapi import FastAPI
++
++app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
++
++
++@app.get("/health")
++def health() -> dict:
++    return {"status": "ok"}
++
++
++@app.get("/ping")
++def ping() -> dict:
++    return {"pong": True}
+diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+index 0000000..d9303cb
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1,43 @@
++import socket
++import subprocess
++import sys
++import time
++from pathlib import Path
++
++import httpx
++import pytest
++
++ROOT = Path(__file__).resolve().parent.parent
++
++
++def _free_port() -> int:
++    with socket.socket() as s:
++        s.bind(("127.0.0.1", 0))
++        return s.getsockname()[1]
++
++
++@pytest.fixture(scope="session")
++def base_url(tmp_path_factory):
++    port = _free_port()
++    db = tmp_path_factory.mktemp("db") / "svc.sqlite"
++    proc = subprocess.Popen(
++        [sys.executable, "-m", "app", "--port", str(port), "--db", str(db),
++         "--seed", "seed/org.json"],
++        cwd=ROOT,
++    )
++    url = f"http://127.0.0.1:{port}"
++    deadline = time.time() + 10
++    try:
++        while True:
++            try:
++                httpx.get(url + "/health", timeout=1)
++                break
++            except httpx.TransportError:
++                if proc.poll() is not None or time.time() > deadline:
++                    raise RuntimeError("service did not become ready within 10s")
++                time.sleep(0.1)
++        yield url
++    finally:
++        proc.terminate()
++        proc.wait(timeout=10)
++    assert db.exists()
+diff --git a/tests/test_http.py b/tests/test_http.py
+new file mode 100644
+index 0000000..c869e47
+--- /dev/null
++++ b/tests/test_http.py
+@@ -0,0 +1,33 @@
++import httpx
++import pytest
++
++HEADERS = [
++    {},
++    {"X-User-Id": "u-emp-01"},
++    {"X-User-Id": "no-such-user"},
++    {"X-User-Id": ""},
++]
++
++
++def _check_json(r, expected):
++    assert r.status_code == 200
++    assert r.headers["content-type"].split(";")[0].strip() == "application/json"
++    assert r.json() == expected
++
++
++@pytest.mark.parametrize("headers", HEADERS)
++def test_health(base_url, headers):
++    _check_json(httpx.get(base_url + "/health", headers=headers), {"status": "ok"})
++
++
++@pytest.mark.parametrize("headers", HEADERS)
++def test_ping(base_url, headers):
++    r = httpx.get(base_url + "/ping", headers=headers)
++    _check_json(r, {"pong": True})
++    assert r.json()["pong"] is True
++    assert r.json() != {"pong": "true"}
++
++
++@pytest.mark.parametrize("query", ["?x=1", "?pong=false", "?a=b&a=c", "?"])
++def test_ping_query_ignored(base_url, query):
++    _check_json(httpx.get(base_url + "/ping" + query), {"pong": True})
+diff --git a/tests/test_unit.py b/tests/test_unit.py
+new file mode 100644
+index 0000000..387715a
+--- /dev/null
++++ b/tests/test_unit.py
+@@ -0,0 +1,11 @@
++from app.main import health, ping
++
++
++def test_health_body():
++    assert health() == {"status": "ok"}
++
++
++def test_ping_body():
++    body = ping()
++    assert body == {"pong": True}
++    assert body["pong"] is True

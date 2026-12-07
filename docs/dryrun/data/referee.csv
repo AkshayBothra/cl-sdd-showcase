@@ -1,0 +1,3 @@
+arm,run,stage,test_id,spec,ac,outcome,stage_kind,notes
+baseline,1,SPEC-000,test_spec000_ping.py::test_ping_returns_pong_true,SPEC-000,AC2,pass,spec,
+clsdd,1,SPEC-000,test_spec000_ping.py::test_ping_returns_pong_true,SPEC-000,AC2,pass,spec,
