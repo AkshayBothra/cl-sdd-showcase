@@ -55,12 +55,34 @@ def test_parse_ignores_noise_and_dedupes():
 
 
 def test_command_quotes_node_ids_and_keeps_x_q():
-    cmd = mg.test_command(["tests/a.py::t[a b]"], ["tests/z.py"])
+    cmd = mg.test_command(["tests/a.py::t[a b]"], ["tests/z.py"], windows=False)
     assert cmd.startswith("python -m pytest tests --deselect ")
     assert cmd.endswith(" -x -q")
     assert shlex.split(cmd) == ["python", "-m", "pytest", "tests", "--deselect", "tests/a.py::t[a b]",
                                 "--ignore", "tests/z.py", "-x", "-q"]
     assert mg.test_command([], []) == "python -m pytest tests -x -q"
+
+
+def test_windows_quoting_is_double_quotes_never_single():
+    cmd = mg.test_command(["tests/a.py::t[1]", "tests/a.py::t[a b]", "tests/a.py::plain"],
+                          ["tests/z.py"], windows=True)
+    assert "'" not in cmd
+    assert '--deselect "tests/a.py::t[1]"' in cmd      # brackets: double-quoted
+    assert '--deselect "tests/a.py::t[a b]"' in cmd    # space: double-quoted
+    assert "--deselect tests/a.py::plain " in cmd      # nothing to protect: bare
+    assert "--ignore tests/z.py -x -q" in cmd
+    assert mg.quote_arg("a\"b c", windows=True) == '"a\\"b c"'  # list2cmdline escaping kept
+    assert "'" in mg.test_command(["tests/a.py::t[a b]"], [], windows=False)
+
+
+def test_probe_and_written_command_share_one_quoting(tmp_path):
+    for win in (True, False):
+        run = Script((1, "FAILED tests/t.py::a[x y] - e\nERROR tests/d d.py - m"), (0, "ok"))
+        res = mg.find_green_command(run, Path("."), {}, [], windows=win)
+        probe = run.calls[1]
+        # byte-identical but for the flags: -x -q (written) vs -q -p no:cacheprovider -rfE (probe)
+        assert probe.removesuffix(" -q -p no:cacheprovider -rfE") + " -x -q" == res["command"]
+        assert res["command"] == mg.test_command(res["deselects"], res["ignores"], win)
 
 
 # ------------------------------------------------------------------ iteration
@@ -81,8 +103,8 @@ def test_already_green_has_no_exclusions_and_unchanged_command():
     res = mg.find_green_command(run, Path("."), {}, log)
     assert res["green"] and res["deselects"] == [] and res["ignores"] == []
     assert res["command"] == "python -m pytest tests -x -q"
-    assert run.calls[0] == ["python", "-m", "pytest", "tests", "-q", "-p", "no:cacheprovider", "-rfE"]
-    assert "-x" not in run.calls[0]
+    assert run.calls[0] == "python -m pytest tests -q -p no:cacheprovider -rfE"
+    assert "-x" not in run.calls[0].split()
 
 
 def test_green_on_second_pass_and_exposed_file():
@@ -96,7 +118,8 @@ def test_green_on_second_pass_and_exposed_file():
     assert res["deselects"] == ["tests/b/test_f.py::test_g[1]"]
     # exclusions accumulate into the next pass
     assert "--ignore" in run.calls[1] and "--deselect" in run.calls[2] and "--ignore" in run.calls[2]
-    assert shlex.split(res["command"])[-2:] == ["-x", "-q"]
+    assert "--deselect" not in run.calls[1]
+    assert res["command"].endswith(" -x -q")
     text = "\n".join(log)
     assert "ignore tests/a/test_dup.py" in text and "reason: ERROR tests/a/test_dup.py - import" in text
     assert "deselect tests/b/test_f.py::test_g[1]" in text
@@ -237,3 +260,8 @@ def test_cli_registers_mutation_green(tmp_path, monkeypatch):
     assert cli.main(["mutation-green", "--runs", str(tmp_path), "--out", str(tmp_path),
                      "--only", "clsdd-1", "clsdd-3"]) == 0
     assert got["only"] == ["clsdd-1", "clsdd-3"] and got["out"] == tmp_path
+
+
+def test_default_runner_runs_the_command_string_through_a_shell(tmp_path):
+    code, out = mg._default_runner()(tmp_path, dict(__import__("os").environ), "echo hello-shell")
+    assert code == 0 and "hello-shell" in out

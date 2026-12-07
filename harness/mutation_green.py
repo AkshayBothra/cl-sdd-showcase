@@ -8,6 +8,7 @@ Nothing here touches data/mutation.csv, data/mutation/ or the primary code path.
 from __future__ import annotations
 
 import csv
+import os
 import re
 import secrets
 import shlex
@@ -28,8 +29,8 @@ NOT_RUN_NOTE = "not run"
 _TEST_CMD_LINE = re.compile(r'^test_command = .*$', re.M)
 _STATUS_RE = re.compile(r"^(FAILED|ERROR) (.+)$")
 
-# runner(copy, env, args) -> (exit code, combined output); args[0] == "python"
-PytestRunner = Callable[[Path, dict, list], "tuple[int, str]"]
+# runner(copy, env, command string) -> (exit code, output); run with shell=True like cl-sdd verify
+PytestRunner = Callable[[Path, dict, str], "tuple[int, str]"]
 
 
 def _split_nodeid(rest: str) -> str:
@@ -85,29 +86,48 @@ def _args(deselects: list[str], ignores: list[str], flags: list[str]) -> list[st
     return out + flags
 
 
-def test_command(deselects: list[str], ignores: list[str]) -> str:
+_CMD_SPECIAL = set("[]()&|^<>%!;,= '")
+
+
+def quote_arg(a: str, windows: bool | None = None) -> str:
+    """One shell argument. cmd.exe (what cl-sdd's shell=True uses on Windows) does not honour
+    single quotes: use subprocess.list2cmdline, and always double-quote an argument holding
+    brackets or other cmd/pytest-id characters. POSIX: shlex.quote. `windows` overrides os.name."""
+    if not (os.name == "nt" if windows is None else windows):
+        return shlex.quote(a)
+    q = subprocess.list2cmdline([a])
+    return '"' + q + '"' if not q.startswith('"') and _CMD_SPECIAL & set(a) else q
+
+
+def command_string(deselects: list[str], ignores: list[str], flags: list[str],
+                   windows: bool | None = None) -> str:
+    args = _args(deselects, ignores, flags)
+    return " ".join(a if i < len(BASE_ARGS) else quote_arg(a, windows) for i, a in enumerate(args))
+
+
+def test_command(deselects: list[str], ignores: list[str], windows: bool | None = None) -> str:
     """The [mutate].test_command to score with: the pre-registered command plus the exclusions."""
-    return " ".join(shlex.quote(a) if i >= len(BASE_ARGS) else a
-                    for i, a in enumerate(_args(deselects, ignores, FINAL_FLAGS)))
+    return command_string(deselects, ignores, FINAL_FLAGS, windows)
 
 
 def _nothing_collected(code: int, output: str) -> bool:
     return code == 5 or bool(re.search(r"no tests ran|collected 0 items", output))
 
 
-def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str]) -> dict:
+def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str],
+                       windows: bool | None = None) -> dict:
     """Iterate the exclusion rule. Returns {green, deselects, ignores, note, command}.
     `log` receives every pass, every exclusion and its reason line."""
     des: dict[str, str] = {}
     ign: dict[str, str] = {}
     for n in range(MAX_REPEATS + 1):
-        args = _args(list(des), list(ign), EXPLORE_FLAGS)
-        code, output = run(copy, env, args)
-        log.append(f"== pass {n + 1}: {' '.join(args)}\nexit {code}")
+        cmd = command_string(list(des), list(ign), EXPLORE_FLAGS, windows)
+        code, output = run(copy, env, cmd)
+        log.append(f"== pass {n + 1}: {cmd}\nexit {code}")
         if code == 0:
             log.append("green")
             return {"green": True, "deselects": list(des), "ignores": list(ign), "note": "",
-                    "command": test_command(list(des), list(ign))}
+                    "command": test_command(list(des), list(ign), windows)}
         if _nothing_collected(code, output):
             log.append("nothing collected")
             return {"green": False, "deselects": list(des), "ignores": list(ign),
@@ -135,9 +155,11 @@ def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str])
     raise AssertionError("unreachable")
 
 
-def _default_runner(python: Path) -> PytestRunner:
-    def run(copy: Path, env: dict, args: list) -> tuple[int, str]:
-        r = subprocess.run([str(python), *args[1:]], cwd=str(copy), env=env,
+def _default_runner() -> PytestRunner:
+    """The probe runs the command string exactly as `cl-sdd mutate` will: shell=True, the same
+    env (arm venv first on PATH, so `python` resolves identically)."""
+    def run(copy: Path, env: dict, cmd: str) -> tuple[int, str]:
+        r = subprocess.run(cmd, shell=True, cwd=str(copy), env=env, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return r.returncode, r.stdout.decode("utf-8", errors="replace")
     return run
@@ -145,11 +167,12 @@ def _default_runner(python: Path) -> PytestRunner:
 
 def run_mutation_green(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: Path,
                        tmp_root: Path = TMP_ROOT, log: Path | None = None,
-                       pytest_runner: PytestRunner | None = None) -> dict:
+                       pytest_runner: PytestRunner | None = None,
+                       windows: bool | None = None) -> dict:
     """Green-subset mutation of one final snapshot, in the same sandbox as analyze.run_mutation.
     Returns total/killed/timeouts/excluded_tests/excluded_files/notes (scores None when there is
     no green subset or `cl-sdd mutate` fails)."""
-    runner = pytest_runner or _default_runner(Path(python))
+    runner = pytest_runner or _default_runner()
     base = Path(tmp_root) / f"mutate-green-{secrets.token_hex(4)}"
     res = {"total": None, "killed": None, "timeouts": None, "excluded_tests": None,
            "excluded_files": None}
@@ -168,7 +191,7 @@ def run_mutation_green(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: 
             lines.append(f"CL-SDD install failed: {e}")
             flush()
             return {**res, "notes": f"CL-SDD install failed: {e}"}
-        found = find_green_command(runner, copy, env, lines)
+        found = find_green_command(runner, copy, env, lines, windows)
         res["excluded_tests"] = len(found["deselects"])
         res["excluded_files"] = len(found["ignores"])
         if not found["green"]:

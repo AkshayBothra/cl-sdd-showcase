@@ -15,7 +15,7 @@ One rule, the same for every run and both arms:
    (the pre-registered command without `-x`) on the unmutated code.
 2. `FAILED <nodeid>` and `ERROR <nodeid>` (fixture or setup error) add `--deselect <nodeid>`;
    `ERROR <path>` (collection error) adds `--ignore <path>`.
-3. Rerun, at most 3 times after the first run, until green. Still red, or nothing left to
+3. Rerun until green, at most 3 reruns after the first run (so at most 4 pytest runs per test run; `MAX_REPEATS`). Still red, or nothing left to
    collect: a note and no score.
 4. Score with `cl-sdd mutate SPEC-004` using `[mutate].test_command = python -m pytest tests -x -q`
    plus the exclusions.
@@ -28,3 +28,10 @@ is not comparable with a run scored on its full suite without stating the exclus
 `--only` runs just the named runs. Others reuse their `mutation.csv` row when the pre-registered
 command was green (a score and no note), with 0 exclusions and the note
 `pre-registered command green; primary result reused`; any other gets empty values and `not run`.
+
+Quoting and execution: `cl-sdd verify` runs `test_command` with `shell=True` (cmd.exe on Windows,
+which ignores single quotes). The exclusion arguments are therefore quoted with
+`subprocess.list2cmdline` (plus double quotes around ids holding `[`, `]` and similar) on Windows
+and `shlex.quote` on POSIX, and the probe runs the same command string with `shell=True` and the
+same environment. Only the flags differ: `-q -p no:cacheprovider -rfE` in the probe, `-x -q` in the
+scored command.
