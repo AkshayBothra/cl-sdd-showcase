@@ -63,6 +63,11 @@ def test_structure(tmp_path):
     ('import os\nU = dict(os.environ)\n', True),
     ('import os\nk = "A"\nU = os.environ[k]\n', True),
     ('from os import environ\nU = environ.get("X")\n', True),
+    ('from os import getenv as g\nU = g("HOME")\n', True),
+    ('from os import getenv as g\nU = g("REFEREE_BASE_URL")\n', False),
+    ('from os import environ as E\nU = E["HOME"]\n', True),
+    ('from os import environ as E\nU = E.get("REFEREE_BASE_URL")\n', False),
+    ('import os as o\nU = o.getenv("HOME")\n', True),
 ])
 def test_env_use(tmp_path, src, bad):
     f = tmp_path / "test_x.py"
@@ -101,3 +106,10 @@ def test_run_checks_collection_error_and_missing_ac(tmp_path):
     res = rc.run_checks(d, PY, {"SPEC-001": ["AC1"]})
     assert not res["ok"] and any("syntax error" in p or "collection failed" in p
                                  for p in res["problems"])
+
+
+def test_evaluate_refuses_bare_superseded_by():
+    m = good_markers()
+    m["test_spec001_a.py::t2"]["superseded_by"] = [None]
+    text = "\n".join(rc.evaluate(m, REQ)[0])
+    assert "test_spec001_a.py::t2: bare superseded_by()" in text

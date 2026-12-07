@@ -50,6 +50,8 @@ class SessionResult:
     infra_error: bool
     raw_path: Path
     config_error: bool = False
+    cfg_dir: Path | None = None
+    transcripts: dict | None = None   # archive manifest (archive_transcripts), if archived
 
 
 def load_prompt(name: str, spec_id: str) -> str:
@@ -74,20 +76,20 @@ def resolve_claude_cmd() -> list[str]:
     return [exe]
 
 
-_VERSION: str | None = None
+_VERSIONS: dict[tuple[str, ...], str | None] = {}
 
 
 def cli_version() -> str | None:
-    """`claude --version` of the binary this module runs (cached); None if it cannot be read."""
-    global _VERSION
-    if _VERSION is None:
+    """`claude --version` of the binary this module runs; None if it cannot be read. Cached per
+    process and per command, failures included: a failed read is never retried per session."""
+    cmd = tuple(resolve_claude_cmd())
+    if cmd not in _VERSIONS:
         try:
-            r = subprocess.run([*resolve_claude_cmd(), "--version"], capture_output=True,
-                               text=True, timeout=60)
-            _VERSION = r.stdout.strip() or None if r.returncode == 0 else None
+            r = subprocess.run([*cmd, "--version"], capture_output=True, text=True, timeout=60)
+            _VERSIONS[cmd] = (r.stdout.strip() or None) if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
-            return None
-    return _VERSION
+            _VERSIONS[cmd] = None
+    return _VERSIONS[cmd]
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -115,6 +117,38 @@ def _fresh_config_dir(config_root: Path, run_id: str) -> Path:
     return cfg
 
 
+def archive_transcripts(cfg: Path, dest: Path, session_id: str | None = None,
+                        redact: str | None = None) -> dict:
+    """Copy every transcript jsonl under <cfg>/projects into dest (relative layout kept, `redact`
+    replaced by [REDACTED]) and write dest/transcripts.json. Call it before the config dir is
+    recreated or deleted. Returns the manifest: files (relative to dest), session_found
+    (a file named <session_id>.jsonl was among them) and a note when nothing was found."""
+    src = Path(cfg) / "projects"
+    dest = Path(dest)
+    files = sorted(src.rglob("*.jsonl")) if src.is_dir() else []
+    copied = []
+    for f in files:
+        rel = f.relative_to(src)
+        out = dest / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        data = f.read_bytes()
+        if redact:
+            data = data.replace(redact.encode("utf-8"), b"[REDACTED]")
+        out.write_bytes(data)
+        copied.append(rel.as_posix())
+    found = bool(session_id) and any(Path(c).name == f"{session_id}.jsonl" for c in copied)
+    note = None
+    if not copied:
+        note = f"no transcript jsonl under {src}"
+    elif session_id and not found:
+        note = f"no {session_id}.jsonl among the transcripts under {src}"
+    manifest = {"source": str(src), "files": copied, "session_id": session_id,
+                "session_found": found, "note": note}
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "transcripts.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
+
 def build_env(repo: Path, token: str, cfg: Path, venv: Path = ARM_VENV) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items()
            if k.upper() != "CLSDD_CLAUDE_TOKEN"
@@ -132,7 +166,9 @@ def _num(v) -> float | None:
 
 def run(prompt: str, cwd: Path, model: str, budget: float, timeout_s: int, log_dir: Path,
         repo: Path = REPO, config_root: Path = CONFIG_ROOT,
-        venv: Path = ARM_VENV) -> SessionResult:
+        venv: Path = ARM_VENV, transcript_dir: Path | None = None) -> SessionResult:
+    """transcript_dir: archive the session's transcript jsonl into <transcript_dir>/<session-NNN>/
+    as soon as the process ends (the config dir is recreated by the next session)."""
     token = os.environ.get("CLSDD_CLAUDE_TOKEN")
     if not token:
         sys.exit("CLSDD_CLAUDE_TOKEN is not set: export a Claude OAuth token for the runs "
@@ -201,11 +237,15 @@ def run(prompt: str, cwd: Path, model: str, budget: float, timeout_s: int, log_d
     config = not ok and not timed_out and bool(CONFIG_RE.search(joined))
     infra = not ok and not timed_out and not config and bool(_INFRA_RE.search(joined))
     turns = (raw or {}).get("num_turns")
+    sid = (raw or {}).get("session_id") if isinstance((raw or {}).get("session_id"), str) else None
+    manifest = None
+    if transcript_dir is not None:
+        manifest = archive_transcripts(cfg, Path(transcript_dir) / stem, sid, redact=token)
     result = SessionResult(
         ok=ok, exit_code=code, cost_usd=_num((raw or {}).get("total_cost_usd")),
         duration_s=duration, num_turns=int(turns) if isinstance(turns, int) else None,
-        session_id=(raw or {}).get("session_id") if isinstance((raw or {}).get("session_id"), str) else None,
-        result_text=text, infra_error=infra, raw_path=raw_path, config_error=config)
+        session_id=sid, result_text=text, infra_error=infra, raw_path=raw_path,
+        config_error=config, cfg_dir=cfg, transcripts=manifest)
     (log_dir / f"{stem}-session.json").write_text(json.dumps({
         "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "model": model, "budget_usd": budget, "timeout_s": timeout_s, "cwd": str(cwd),

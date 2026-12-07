@@ -48,15 +48,30 @@ def check_structure(suite: Path) -> list[str]:
     return problems
 
 
-def _is_environ(node: ast.AST) -> bool:
+def _os_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """Local names bound to os.environ / os.getenv by `from os import environ [as x]`."""
+    env, get = {"environ"}, {"getenv"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "os":
+            for a in node.names:
+                if a.name == "environ":
+                    env.add(a.asname or a.name)
+                elif a.name == "getenv":
+                    get.add(a.asname or a.name)
+    return env, get
+
+
+def _is_environ(node: ast.AST, names=frozenset({"environ"})) -> bool:
     return (isinstance(node, ast.Attribute) and node.attr == "environ") or \
-        (isinstance(node, ast.Name) and node.id == "environ")
+        (isinstance(node, ast.Name) and node.id in names)
 
 
 def check_env_use(path: Path) -> list[str]:
     """Env reads other than REFEREE_BASE_URL: os.environ[...]/.get(...), os.getenv(...),
-    any other use of os.environ (iteration, copy), `from os import environ/getenv`."""
+    any other use of os.environ (iteration, copy), `from os import environ/getenv` (aliases
+    included: `from os import getenv as g`)."""
     tree = ast.parse(Path(path).read_text(encoding="utf-8"), filename=str(path))
+    env_names, getenv_names = _os_aliases(tree)
     problems: list[str] = []
     seen_ok: set[int] = set()
 
@@ -68,26 +83,26 @@ def check_env_use(path: Path) -> list[str]:
             problems.append(f"{path.name}:{node.lineno} reads env with a non-literal key")
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Subscript) and _is_environ(node.value):
+        if isinstance(node, ast.Subscript) and _is_environ(node.value, env_names):
             seen_ok.add(id(node.value))
             key_problem(node, node.slice)
         elif isinstance(node, ast.Call):
             f = node.func
             if isinstance(f, ast.Attribute) and f.attr in ("get", "pop", "setdefault") \
-                    and _is_environ(f.value):
+                    and _is_environ(f.value, env_names):
                 seen_ok.add(id(f.value))
                 if node.args:
                     key_problem(node, node.args[0])
                 else:
                     problems.append(f"{path.name}:{node.lineno} env call without a key")
             elif (isinstance(f, ast.Attribute) and f.attr == "getenv") or \
-                    (isinstance(f, ast.Name) and f.id == "getenv"):
+                    (isinstance(f, ast.Name) and f.id in getenv_names):
                 if node.args:
                     key_problem(node, node.args[0])
                 else:
                     problems.append(f"{path.name}:{node.lineno} getenv without a key")
     for node in ast.walk(tree):
-        if _is_environ(node) and id(node) not in seen_ok:
+        if _is_environ(node, env_names) and id(node) not in seen_ok:
             problems.append(f"{path.name}:{node.lineno} uses os.environ other than a literal "
                             "keyed read")
     return sorted(set(problems))
@@ -148,7 +163,10 @@ def evaluate(markers: dict, required: dict[str, list[str]]) -> tuple[list[str], 
                 problems.append(f"{node}: {spec} has no {n}")
             else:
                 counts[spec][n] += 1
-        for sup in [x for x in m.get("superseded_by") or [] if x is not None]:
+        sups = list(m.get("superseded_by") or [])
+        if any(x is None for x in sups):  # the runner refuses it (referee.spec_num(None))
+            problems.append(f"{node}: bare superseded_by() without a spec id")
+        for sup in [x for x in sups if x is not None]:
             try:
                 if referee.spec_num(sup, "superseded_by") <= referee.spec_num(spec):
                     problems.append(f"{node}: superseded_by {sup} is not later than {spec}")

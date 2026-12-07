@@ -15,6 +15,14 @@ empty MCP). Logs: `docs/referee-authoring/session-00N-*`.
 | 1 | failed at once: `API Error: 400 Claude Code 2.1.263 does not support this model; version 2.1.280 or newer is required` (not infra) | 2.1.263 | 0.0 | 2.38 | 1 | d07e5689-c7ce-4b0a-93dc-efa2e67b1eef |
 | 2 | ok | 2.1.337 (Claude Code) | 2.5266 | 523.54 | 35 | 22d0831a-b33c-4bb9-bccc-5bce0f4b8ef0 |
 
+Session 1's CLI version (2.1.263) is **inferred** from its error message: `claude_run` did not
+record `claude_version` yet (`session-001-session.json` has no such field; the field was added in
+885379e). Prompt sha256 per session (`prompt_sha256` in each `session-*-session.json`): sessions 1
+and 2 `8d04fbbf88e9ef3c3b27925d44457034fbe0ee0a4a38a9c85567b27beadb6b40`
+(`harness/prompts/referee.md`); session 3 (the follow-up below)
+`ab60a082f09f665782c7a38588945f01557b97b855c2406440798f9d768df22c`
+(`harness/prompts/referee-followup.md`).
+
 Session 1 was a configuration failure. The owner had the CLI updated 2.1.263 to 2.1.337, and
 `claude_run` now flags such errors as `config_error` (commit 885379e). Session 2 passed every mechanical
 check on the first try, so no follow-up session was run. Total cost 2.53 USD.
