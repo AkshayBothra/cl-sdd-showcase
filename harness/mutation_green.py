@@ -118,12 +118,25 @@ def _nothing_collected(code: int, output: str) -> bool:
     return code == 5 or bool(re.search(r"no tests ran|collected 0 items", output))
 
 
+def _percent_base(node_id: str, windows: bool | None) -> str | None:
+    """On Windows, a node id holding '%' cannot be quoted for cmd.exe: its parametrize base
+    (the id with the trailing [...] stripped) is deselected instead. None when no substitution
+    applies (POSIX, no '%', or no [...] to strip); a base that still has '%' stays refused later
+    by quote_arg."""
+    if not (os.name == "nt" if windows is None else windows) or "%" not in node_id:
+        return None
+    if not node_id.endswith("]") or "[" not in node_id:
+        return None
+    return node_id[:node_id.index("[")]
+
+
 def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str],
                        windows: bool | None = None) -> dict:
     """Iterate the exclusion rule. Returns {green, deselects, ignores, note, command}.
     `log` receives every pass, every exclusion and its reason line."""
     des: dict[str, str] = {}
     ign: dict[str, str] = {}
+    subst: dict[str, str] = {}  # original '%' node id -> the base deselected instead
     for n in range(MAX_REPEATS + 1):
         cmd = command_string(list(des), list(ign), EXPLORE_FLAGS, windows)
         code, output = run(copy, env, cmd)
@@ -137,7 +150,7 @@ def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str],
             return {"green": False, "deselects": list(des), "ignores": list(ign),
                     "note": "nothing remains collected after exclusions", "command": None}
         new_d, new_i = parse_exclusions(output)
-        new_d = [(t, r) for t, r in new_d if t not in des]
+        new_d = [(t, r) for t, r in new_d if t not in des and t not in subst]
         new_i = [(t, r) for t, r in new_i if t not in ign]
         if not new_d and not new_i:
             tail = " | ".join(output.strip().splitlines()[-3:])
@@ -151,6 +164,15 @@ def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str],
             return {"green": False, "deselects": list(des), "ignores": list(ign),
                     "note": f"still red after {MAX_REPEATS} exclusion rounds", "command": None}
         for t, r in new_d:
+            base = _percent_base(t, windows)
+            if base is not None:
+                subst[t] = base
+                log.append(f"substitute {t}\n    with parametrize base {base}: cmd.exe would "
+                           "expand '%' in the node id; --deselect is prefix-matched, so every "
+                           f"parametrization of the test is removed\n    reason: {r}")
+                t = base
+                if t in des:
+                    continue
             des[t] = r
             log.append(f"deselect {t}\n    reason: {r}")
         for t, r in new_i:

@@ -43,5 +43,8 @@ removed: pytest matches `--deselect` by prefix, so `tests/a.py::test_x` also rem
 the node-id counts as `collected_full` and `collected_scored`. The true number removed is
 `collected_full - collected_scored`. If a collect run fails (for example a collection error in the
 full suite) its column is empty and the note says so; nothing is estimated. Reused rows leave both
-columns empty. On Windows a node id containing `%` is refused (cmd.exe would expand it): the run
-gets a note and no score.
+columns empty. On Windows cmd.exe would expand a `%` in a node id, so such an id is replaced by its parametrize
+base (the id with the trailing `[...]` stripped); the per-run log records the original id and the
+reason. Prefix matching then removes every parametrization of that test, which
+`collected_full - collected_scored` measures. If the base still contains `%`, the run is refused:
+a note and no score.

@@ -309,7 +309,7 @@ def test_windows_percent_refused_and_run_gets_note_no_score(tmp_path, monkeypatc
         mg.quote_arg("tests/a.py::t[50%]", windows=True)
     monkeypatch.setattr(analyze, "_build_sandbox", _fake_sandbox(tmp_path))
     monkeypatch.setattr(analyze, "_invoke_mutate", lambda *a: pytest.fail("no mutate"))
-    run = Script((1, "FAILED tests/t.py::a[50%] - e"), (0, "ok"))
+    run = Script((1, "FAILED tests/t.py::a%x - e"), (0, "ok"))  # '%' in the base itself
     res = mg.run_mutation_green(tmp_path, repo=tmp_path, clsdd_repo=tmp_path, python=Path("py"),
                                 tmp_root=tmp_path / "w", pytest_runner=run, windows=True)
     assert res["total"] is None and "refused" in res["notes"]
@@ -328,3 +328,36 @@ def test_collected_counts_land_in_csv_and_reused_rows_are_empty(tmp_path):
     assert (rows[("clsdd", "1")]["collected_full"], rows[("clsdd", "1")]["collected_scored"]) == ("12", "9")
     assert rows[("baseline", "1")]["collected_full"] == rows[("baseline", "1")]["collected_scored"] == ""
     assert rows[("baseline", "1")]["notes"] == mg.REUSE_NOTE
+
+
+PCT = "tests/integration/adversarial/SPEC-001/test_adv.py::test_SPEC_001_AC6_bad_ids"
+
+
+def test_percent_id_is_replaced_by_its_parametrize_base_and_logged():
+    run = Script((1, f"FAILED {PCT}[%201] - e\nFAILED {PCT}[%2F] - e"), (0, "ok"))
+    log = []
+    res = mg.find_green_command(run, Path("."), {}, log, windows=True)
+    assert res["green"] and res["deselects"] == [PCT]          # deduped to one base
+    assert "%" not in res["command"] and f"--deselect {PCT} " in res["command"]
+    text = "\n".join(log)
+    assert f"substitute {PCT}[%201]" in text and f"with parametrize base {PCT}" in text
+    assert "cmd.exe would expand '%'" in text and "reason: FAILED" in text
+    assert text.count(f"deselect {PCT}\n") == 1               # one real deselect line
+
+
+def test_percent_base_dedupes_against_an_existing_deselect_and_posix_is_untouched():
+    run = Script((1, f"FAILED {PCT} - e\nFAILED {PCT}[%1] - e"), (0, "ok"))
+    res = mg.find_green_command(run, Path("."), {}, [], windows=True)
+    assert res["deselects"] == [PCT]
+    run = Script((1, f"FAILED {PCT}[%1] - e"), (0, "ok"))
+    res = mg.find_green_command(run, Path("."), {}, [], windows=False)
+    assert res["deselects"] == [PCT + "[%1]"]
+
+
+def test_percent_in_base_still_refuses_with_note_and_no_score(tmp_path, monkeypatch):
+    monkeypatch.setattr(analyze, "_build_sandbox", _fake_sandbox(tmp_path))
+    monkeypatch.setattr(analyze, "_invoke_mutate", lambda *a: pytest.fail("no mutate"))
+    run = Script((1, "FAILED tests/t%x.py::a[1] - e"), (0, "ok"))
+    res = mg.run_mutation_green(tmp_path, repo=tmp_path, clsdd_repo=tmp_path, python=Path("py"),
+                                tmp_root=tmp_path / "w", pytest_runner=run, windows=True)
+    assert res["total"] is None and "refused" in res["notes"]
