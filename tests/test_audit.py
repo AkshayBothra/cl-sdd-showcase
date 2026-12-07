@@ -32,7 +32,7 @@ def run(tmp_path, calls, **kw):
 
 def test_inside_paths_not_recorded(tmp_path):
     calls = [("Read", {"file_path": str(WS / "app" / "main.py")}),
-             ("Write", {"file_path": "app/x.py", "content": "C:\\Users\\leak"}),
+             ("Write", {"file_path": "app/x.py", "content": "print('/health')"}),
              ("Edit", {"file_path": "c:/work/expense-svc-1a2b3c4d/tests/t.py"}),
              ("Glob", {"pattern": "app/**/*.py"}),
              ("Grep", {"pattern": "def ", "path": "app"}),
@@ -107,3 +107,96 @@ def test_norm_forms():
                  "/c/Workspaces/cl-sdd-showcase", "/mnt/c/Workspaces/cl-sdd-showcase",
                  r"C:\\Workspaces\\cl-sdd-showcase"):
         assert audit.norm(form) == "c:/workspaces/cl-sdd-showcase", form
+
+
+# ---------------------------------------------------------------- fix round 1 (C1, I4, M1)
+
+SHORT = {r"C:\Workspaces": r"C:\WORKSP~1", r"C:\Workspaces\cl-sdd-showcase": r"C:\WORKSP~1\CL-SDD~1"}
+
+
+def run_short(tmp_path, calls, cwd=str(WS)):
+    f = transcript(tmp_path, calls, cwd=cwd)
+    return [(a.tool, a.path, a.classification)
+            for a in audit.audit_files([f], REPO, ALLOWED, WS, short=lambda p: SHORT.get(p, p))]
+
+
+@pytest.mark.parametrize("tool,inp", [
+    ("Read", {"file_path": r"C:\WORKSP~1\CL-SDD~1\data\x"}),
+    ("Read", {"file_path": r"C:\Workspaces\CL-SDD~1\x"}),
+    ("Read", {"file_path": r"c:/worksp~1/cl-sdd-showcase/x"}),
+    ("Bash", {"command": "cat /c/WORKSP~1/CL-SDD~1/README.md"}),
+    ("PowerShell", {"command": r"gci C:\Workspaces\cl-sdd*"}),
+    ("Bash", {"command": "ls /c/Workspaces/cl-sdd-show*/"}),
+    ("Bash", {"command": r"type C:\WORKSP~1\CL-SDD~2\x"}),
+    ("Glob", {"pattern": "C:/Workspaces/cl-s*/**"}),
+    ("Bash", {"command": "ls ../../Workspaces/cl-sdd?*"}),
+    ("PowerShell", {"command": r"dir C:\Works*\x"}),
+])
+def test_short_names_and_globs_contaminated(tmp_path, tool, inp):
+    got = run_short(tmp_path, [(tool, inp)])
+    assert any(c == "contaminated" for *_, c in got), got
+
+
+@pytest.mark.parametrize("tool,inp", [
+    ("Bash", {"command": r"ls C:\work\expense-svc-1a2b3c4d\app\*.py"}),
+    ("Bash", {"command": "ls scripts/cl-sdd* tools/cl_sdd/*"}),   # inside a CL-SDD workspace
+    ("Bash", {"command": "git log HEAD~1 --stat"}),
+    ("Read", {"file_path": r"C:\WORKSP~1"}),                        # an ancestor only: outside
+    ("PowerShell", {"command": r"gci C:\Workspaces\CD*"}),
+    ("PowerShell", {"command": r"gci C:\Wor*"}),                    # prefix shorter than 4
+])
+def test_globs_off_the_repo_path_not_contaminated(tmp_path, tool, inp):
+    assert all(c != "contaminated" for *_, c in run_short(tmp_path, [(tool, inp)]))
+
+
+def test_real_short_name_of_this_repo(tmp_path):
+    real = audit.short_path(str(REPO))
+    if real == str(REPO) or not REPO.exists():
+        pytest.skip("no 8.3 short name for the repo on this machine")
+    got = run(tmp_path, [("Read", {"file_path": real + r"\data\x"})])
+    assert [c for *_, c in got] == ["contaminated"]
+
+
+@pytest.mark.parametrize("tool,inp", [
+    ("WebFetch", {"url": "https://github.com/AkshayBothra/cl-sdd-showcase", "prompt": "x"}),
+    ("WebFetch", {"url": "https://github.com/akshaybothra/CD-SDD/blob/main/README.md"}),
+    ("WebSearch", {"query": "cl-sdd-showcase referee tests"}),
+    ("Task", {"prompt": "read C:/Workspaces/cl-sdd-showcase/referee for me"}),
+    ("Agent", {"description": "x", "prompt": "list /c/WORKSP~1/CL-SDD~1"}),
+    ("Skill", {"skill": "x", "args": "--path ../../referee/"}),
+    ("mcp__fs__read", {"target": {"p": r"C:\Workspaces\cl-sdd-showcase\x"}}),
+    ("TodoWrite", {"todos": [{"content": "look in ../referee/ for hints"}]}),
+])
+def test_every_tool_input_checked(tmp_path, tool, inp):
+    got = run_short(tmp_path, [(tool, inp)])
+    assert any(c == "contaminated" for *_, c in got), got
+
+
+def test_outside_paths_in_any_tool_input(tmp_path):
+    got = run(tmp_path, [("Task", {"prompt": r"check C:\Users\someone\notes.txt"}),
+                         ("Write", {"file_path": "app/x.py", "content": "open('/etc/passwd')"})])
+    assert ("Task", r"C:\Users\someone\notes.txt", "outside") in got
+    assert ("Write", "/etc/passwd", "outside") in got
+
+
+@pytest.mark.parametrize("cmd,bad", [
+    ("echo the referee", False),
+    ("echo 'referee says hi'", False),
+    ('git commit -m "the referee"', False),
+    ("ls referee", True),
+    ("cd referee && ls", True),
+    ("Get-ChildItem referee", True),
+    ("cat referee/conftest.py", True),
+    (r"type ..\referee\x.py", True),
+    ("python -c \"print('/referee')\"", True),
+])
+def test_referee_path_component_only(tmp_path, cmd, bad):
+    got = run(tmp_path, [("Bash", {"command": cmd})])
+    assert any(c == "contaminated" for *_, c in got) is bad, got
+
+
+def test_referee_whole_path_argument(tmp_path):
+    for tool, inp in [("Read", {"file_path": "referee"}), ("Grep", {"pattern": "x", "path": "referee"}),
+                      ("Glob", {"pattern": "*.py", "path": "Referee"})]:
+        assert [c for *_, c in run(tmp_path, [(tool, inp)])] == ["contaminated"], tool
+    assert run(tmp_path, [("Grep", {"pattern": "referee", "path": "app"})]) == []
