@@ -24,6 +24,7 @@ Git Bash / POSIX system paths, `~` paths, home-directory environment variables a
 """
 from __future__ import annotations
 
+import fnmatch
 import itertools
 import json
 import os
@@ -58,6 +59,8 @@ _DOTDOT = re.compile(rf"(?<![\w.])\.\.(?:[\\/][^{_STOP}]*)?")
 # `referee` as a path component, on text already normalised to forward slashes
 _REFEREE_SLASH = re.compile(r"/referee(?![\w.-])|(?<![\w.-])referee/")
 _WILD = re.compile(r"[*?\[~]")
+_GLOB = re.compile(r"[*?\[]")
+_GLOB_CLASS = re.compile(r"\[[^\]]*\]")
 _TOKENS = re.compile(r"[\s\"'`|;&<>(){},=]+")
 _SEGMENTS = re.compile(r"&&|\|\||[;|&\n]")
 # commands whose bare arguments are paths: `ls referee` is a path access, `echo referee` is not
@@ -151,6 +154,8 @@ class Auditor:
         self.needles |= {REPO_DIR_NAME, OWNER_URL}
         if len(self.comps) > 1 and self.comps[-1][1] != self.comps[-1][0]:
             self.needles.add(self.comps[-1][1])  # the repo dir's own short name (cl-sdd~1)
+        # the repo dir's long and 8.3 names, derived at runtime (cl-sdd-showcase, cl-sdd~1)
+        self.repo_names = tuple(dict.fromkeys(self.comps[-1])) if len(self.comps) > 1 else ()
 
     # -- classification -------------------------------------------------
     def contaminated(self, text: str, cwd: str | None = None) -> bool:
@@ -170,6 +175,24 @@ class Auditor:
                 continue
             verb = re.sub(r"\.exe$", "", toks[0].replace("\\", "/").split("/")[-1].lower())
             if verb in _FS_VERBS and any(t.strip("\"'").lower() == "referee" for t in toks[1:]):
+                return True
+        return False
+
+    def shell_glob_repo(self, command: str) -> bool:
+        """A glob token in a shell command that fnmatches the repo dir's long or 8.3 name,
+        case-insensitively, whatever the cwd (covers `cd /c/Workspaces && ls cl-sdd?*`, which
+        the path walk cannot follow). A token needs >= MIN_PREFIX literal characters, so `*` or
+        `????` alone is not a repo reference; a token with a leading dir (`scripts/cl-sdd*`)
+        is matched whole and so stays clean."""
+        for tok in _TOKENS.split(command.lower().replace("\\", "/")):
+            tok = tok.strip("\"'").rstrip("/")
+            tok = tok[2:] if tok.startswith("./") else tok
+            if not tok or not _GLOB.search(tok):
+                continue
+            literal = _GLOB_CLASS.sub("", tok).replace("*", "").replace("?", "")
+            if len(literal) < MIN_PREFIX:
+                continue
+            if any(fnmatch.fnmatchcase(name, tok) for name in self.repo_names):
                 return True
         return False
 
@@ -219,7 +242,7 @@ class Auditor:
             cmd = str(inp.get("command") or "")
             for p in self.command_paths(cmd):
                 add(p)
-            if self.shell_referee_arg(cmd):
+            if self.shell_referee_arg(cmd) or self.shell_glob_repo(cmd):
                 add(cmd[:300], "contaminated")
         else:
             for key in _PATH_KEYS:

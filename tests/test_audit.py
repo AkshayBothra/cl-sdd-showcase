@@ -149,6 +149,40 @@ def test_globs_off_the_repo_path_not_contaminated(tmp_path, tool, inp):
     assert all(c != "contaminated" for *_, c in run_short(tmp_path, [(tool, inp)]))
 
 
+# ---------------------------------------------------------------- fix round 2 (cd-then-glob)
+
+@pytest.mark.parametrize("tool,inp", [
+    ("Bash", {"command": "cd /c/Workspaces && ls cl-sdd?*"}),
+    ("Bash", {"command": "cd .. ; ls -la CL-SDD-SH*/"}),
+    ("Bash", {"command": 'pushd /c/Workspaces && cat "cl-sdd*"'}),
+    ("PowerShell", {"command": r"Set-Location C:\Workspaces; Get-ChildItem CL-SDD~?"}),
+    ("PowerShell", {"command": r"cd C:\Workspaces; gci *-showcase"}),
+    ("Bash", {"command": "cd /c/Workspaces && ls ./cl-sdd-[s]howcase"}),
+])
+def test_cd_then_glob_matching_repo_name_contaminated(tmp_path, tool, inp):
+    got = run_short(tmp_path, [(tool, inp)])
+    assert any(c == "contaminated" for *_, c in got), got
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd /c/work/expense-svc-1a2b3c4d && ls *.py app/* tests/test_*.py",
+    "ls * && rm -rf build/* && ls ????",
+    "cd app && ls cl-sdd-extra* scripts/cl-sdd*",
+    "cd /c/Workspaces && ls CD-SDD*",
+])
+def test_glob_inside_workspace_stays_clean(tmp_path, cmd):
+    assert all(c != "contaminated" for *_, c in run_short(tmp_path, [("Bash", {"command": cmd})]))
+
+
+def test_glob_names_derived_at_runtime():
+    a = audit.Auditor(REPO, ALLOWED, WS, short=lambda p: SHORT.get(p, p))
+    assert a.repo_names == ("cl-sdd-showcase", "cl-sdd~1")
+    other = audit.Auditor(Path(r"D:\x\other-repo"), [], WS, short=lambda p: p)
+    assert other.repo_names == ("other-repo",)
+    assert other.shell_glob_repo("cd D:/x && ls other-r*")
+    assert not other.shell_glob_repo("ls cl-sdd*")
+
+
 def test_real_short_name_of_this_repo(tmp_path):
     real = audit.short_path(str(REPO))
     if real == str(REPO) or not REPO.exists():
