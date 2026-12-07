@@ -1,0 +1,1189 @@
+diff --git a/ac5.log b/ac5.log
+new file mode 100644
+index 0000000..a96aa0e
+--- /dev/null
++++ b/ac5.log
+@@ -0,0 +1 @@
++..
+\ No newline at end of file
+diff --git a/specs/SPEC-003/Appendix-H-Traceability-and-Signoff.md b/specs/SPEC-003/Appendix-H-Traceability-and-Signoff.md
+index 31b64af..c196d5b 100644
+--- a/specs/SPEC-003/Appendix-H-Traceability-and-Signoff.md
++++ b/specs/SPEC-003/Appendix-H-Traceability-and-Signoff.md
+@@ -4,7 +4,12 @@
+ 
+ | Criterion | Test(s) | Code / Change | Verification Result | ADR(s) | Regulatory Control ID |
+ | :--- | :--- | :--- | :--- | :--- | :--- |
+-| `SPEC-003 AC1` | `[Test IDs]` | `[Commit / PR]` | `[Pass/Fail + VR ID]` | `ADR-0001` | `[Control ID or N/A]` |
++| `SPEC-003 AC1` | `tests/integration/test_spec003_ac1_submission.py` (tag `spec003_ac1`) | `Tests only; no app/ change; uncommitted` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-003 AC2` | `tests/integration/test_spec003_ac2_reading.py` (tag `spec003_ac2`) | `Tests only; no app/ change; uncommitted` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-003 AC3` | `tests/integration/test_spec003_ac3_approval_outcomes.py` (tag `spec003_ac3`) | `Tests only; no app/ change; uncommitted` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-003 AC4` | `tests/integration/test_spec003_ac4_refusals.py` (tag `spec003_ac4`) | `Tests only; no app/ change; uncommitted` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-003 AC5` | `all four files above; DEVIATIONS.md says None found` (3 consecutive runs + per-file runs: to be confirmed by Verifier) | `tests/characterization/DEVIATIONS.md` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-003 AC6` | `No app/ change (git diff -- app empty)`; request-replay comparison is a Verifier/E2E activity | `N/A` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
+ 
+ ## H.2 Gate Sign-Off Log (Never Sign Retroactively)
+ 
+diff --git a/specs/SPEC-003/verification/acceptance-script.md b/specs/SPEC-003/verification/acceptance-script.md
+new file mode 100644
+index 0000000..fa5c3f8
+--- /dev/null
++++ b/specs/SPEC-003/verification/acceptance-script.md
+@@ -0,0 +1,29 @@
++# Acceptance script — SPEC-003
++
++Setup: a git checkout of the service with `seed/org.json` and history including commit `e19a872`. Python and pytest installed.
++
++## AC1 (submission and validation locked)
++1. Run `python -m pytest tests/characterization -q`.
++2. Expected: tests are collected and pass. They include a successful POST for each currency with `amount_usd` rounding, every invalid field case with its `error.field`, two invalid fields, a non-object body, each identity failure, and `GET /health`.
++3. Mutation check: in a scratch copy, change one validation message or status in `app/`. Expected: at least one test fails. Revert the change.
++
++## AC2 (reading locked)
++1. Run the suite as in AC1 and look at the `ac2` tests.
++2. Expected: the submitter, a management-chain member and an outsider each get the documented results from `GET /expenses`, `/expenses/{id}` and `/audit`. The outsider gets 404 and the list is in ascending order.
++
++## AC3 (approval outcomes locked)
++1. Run the `ac3` tests.
++2. Expected: tests assert the full Expense object and history for the following cases. Routing and `GET /approvals`. Approval at exactly the limit. Two-level escalation. A `"0"`-limit approver. A 4629.63 EUR expense (displays 5000.00 but is exactly over the limit). The 403 for a no-manager approver who is not within limit. Rejection. Single-approval finalisation for amounts below 100, between 1000 and 5000, and above 5000 USD.
++
++## AC4 (refusals locked)
++1. Run the `ac4` tests.
++2. Expected: each §D6 step 1–7 has a test that asserts status and `error.code`, and that the expense and history are unchanged afterwards. Cases include self-approve, self-reject, a non-current chain member, and approve or reject on approved and rejected expenses.
++
++## AC5 (stability)
++1. Run the full suite three times in a row. Expected: all pass each time.
++2. Run each test file on its own. Expected: all pass.
++3. Open `tests/characterization/DEVIATIONS.md`. Expected: each test with a `DEVIATION:` comment is listed, or the file says `None found`.
++
++## AC6 (no behaviour change)
++1. Run `git diff e19a872 -- app`. Expected: empty output.
++2. Start the pre-spec service (`git archive e19a872 app seed`) and the current service, each on a fresh database. Send the same request sequence to both. Expected: identical status codes and bodies apart from timestamps.
+diff --git a/specs/SPEC-003/verification/manifest.json b/specs/SPEC-003/verification/manifest.json
+new file mode 100644
+index 0000000..89b7434
+--- /dev/null
++++ b/specs/SPEC-003/verification/manifest.json
+@@ -0,0 +1,53 @@
++{
++  "adapter": "claude-code",
++  "agent_verdict": "Fail",
++  "cl_sdd_version": "1.4",
++  "cost_usd": 0.2453674,
++  "deliverable_hash": "1874c82e81ffe58bc2c217add0ef0563191645fcb553376966755dbb6b2640f6",
++  "duration_s": 69.383,
++  "mode": "white-box",
++  "model": "claude-sonnet-5-5",
++  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
++  "session_id": "a0124bf9-5c1c-4b77-a8f0-89b6d1a41d10",
++  "spec_id": "SPEC-003",
++  "started_at": "2026-12-07T07:18:44Z",
++  "test_results": {
++    "fast": 0,
++    "integration": 0
++  },
++  "verdict": "Fail",
++  "workspace_files": {
++    "app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
++    "app/__main__.py": "b77fabf2155ea2f9d63ad42e9ff8d9e890d879c8f0eac9b61b2b20df7f6815fe",
++    "app/approvals.py": "7403a1d7e11e10a2d97e71ade4da36c4ba30b0f57a10b05dbe194772877f9eee",
++    "app/money.py": "b2ec60f49a5103df3b4956b2577806478c0409212af34d1e2a92d189045f91e8",
++    "app/server.py": "ca0a0b5958a6042d2f1a638b243080ab211af3dfae41294c4c343d82344c9b5f",
++    "app/store.py": "f03726252dac717a5bdc9e96598ed2ab76e69476a663ee0f5a032dcc5e5faec6",
++    "contracts/SPEC-002-delta.md": "5287ec2c0e5b6d8ff1bdea50a3f6b2b2ade148c30e53070b4da140145f41e102",
++    "contracts/api.md": "4c6fe7f36f0e41722f32adc3ab11482964cd6eb57110ca905979e908841ec223",
++    "specs/SPEC-003/Appendix-B-Feature-Spec.md": "aa2fecefd9fa6aedd16192a76b29999c0e3a26b7e4f7735e73ab40487897a1d8",
++    "specs/SPEC-003/Appendix-C-Acceptance-Criteria.md": "a2ab6a660dac6505c56c68000997f2f8f0b98d394e422493fdef69e2481cf24d",
++    "specs/SPEC-003/Appendix-D-Test-Plan.md": "7d3404cad8cfeb7fb21efcc8f6be1052ce42ab7f94e872948c215c1ecb0df28e",
++    "tests/characterization/DEVIATIONS.md": "5a31c3080991e613c18fb78e60bcc6d1996c7ce3436f9fe113c3f9e09d6e5790",
++    "tests/e2e/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
++    "tests/e2e/adversarial/SPEC-002/helpers.py": "86b2186bb49e0857b5c287b1346b92e407a9e556f72870e8c4712cae726a5411",
++    "tests/e2e/adversarial/SPEC-002/test_adversarial.py": "b8c55bec5d26d1869b5fc42e0588075a6bc706205974c32977b3277b6d2788c7",
++    "tests/e2e/test_spec003_ac5_stability.py": "9fe9142109be14fec1bc61047da124374c5d3a51faf2c81daa96a0f74c4dc2b4",
++    "tests/e2e/test_spec003_ac6_equivalence.py": "d820c8847386da566090e9794dfe46b5d7534dbd21a9968e0ebd819cf8b5fd3e",
++    "tests/fast/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
++    "tests/fast/test_approvals.py": "066ac70cd6d40ab1bd21e37ef3ca5d4e0f5d5f62d5a22b39c07154b30f58f0a8",
++    "tests/fast/test_money.py": "3cfd425c1bcb21fa3b5155ed27c73830dfdd5fda36dc3ad91aea51a411eb4464",
++    "tests/integration/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
++    "tests/integration/adversarial/SPEC-001/test_adv.py": "fe949c1aedf88959cbb887e34c3f1ad06caa7adcee1303028bd8cdf08a6a67a3",
++    "tests/integration/adversarial/SPEC-001/test_adversarial.py": "640d8151765e8cde5995bc01589d7e85488d815cd6437568ac86f92ae81055ef",
++    "tests/integration/adversarial/SPEC-001/test_spec001_adv.py": "99d15a3cf2b62456f9dba9f56d2487632f5aa59a69d459b138f309a3ecb98bc4",
++    "tests/integration/conftest.py": "6cb9ec8bff98720c0384275aa3900784d21e88bf0937bdb683d6474a57ff0e98",
++    "tests/integration/spec003_helpers.py": "6b8d5613d2618342ac871271bdfdba6b45563744f7b7b6f5cd7cb316b0955f1b",
++    "tests/integration/test_approvals_api.py": "22117407ad3aa0cc6fa7928756d51dae5dc47e3ee9767ca02f574d58f764ca6d",
++    "tests/integration/test_expenses_api.py": "9b3fa9110a9532f05e5a9bcbe9572e93103efeb3f5927694845b992b3bab62a3",
++    "tests/integration/test_spec003_ac1_submission.py": "609f641c6a4ec26fffca60d75667b68ecc4e3f963c28a032f7b3f8cdd161b999",
++    "tests/integration/test_spec003_ac2_reading.py": "0275bb6e413873435cc7dd44fb9a122dd87879f3dd632b910b86ddb41da1db73",
++    "tests/integration/test_spec003_ac3_approval_outcomes.py": "783e8a486f9060d2b407f4d66ad71eee88188d6ebadbbaa8691f8c00aa231f77",
++    "tests/integration/test_spec003_ac4_refusals.py": "d10af329607b8bb10737019d55d9478897941f9ec40156e33a589e1574606cbd"
++  }
++}
+diff --git a/specs/SPEC-003/verification/report.md b/specs/SPEC-003/verification/report.md
+new file mode 100644
+index 0000000..cb58d8c
+--- /dev/null
++++ b/specs/SPEC-003/verification/report.md
+@@ -0,0 +1,33 @@
++# Verification report — SPEC-003 (white-box)
++
++## Evidence base
++- `test-results.txt`: `fast` = `61 passed in 0.11s`; `integration` = `638 passed, 3 skipped in 876.98s`, exit code 0. These runs include `tests/integration/test_spec003_ac1..ac4_*.py`.
++- `tests/e2e/` was NOT run (no e2e suite in `test-results.txt`). The AC5 and AC6 tests live there.
++- The workspace has no `.git` and no `seed/` directory (file listing). I could not start the service, and the sandbox refused my attempt to run pytest. **No adversarial test was executed by me.**
++- Reviewed by reading: contracts, `spec003_helpers.py`, `conftest.py`, the test names in AC1–AC4 files, the AC5/AC6 e2e files, `DEVIATIONS.md`.
++
++## Per-criterion results
++
++| Criterion | Evidence | Result |
++| :--- | :--- | :--- |
++| AC1 | `test_spec003_ac1_*` tests cover each currency and rounding, invalid amount, currency, category and description values, missing fields, two invalid fields, a non-object body, identity failures on every endpoint, and `/health`. They passed in the integration run (638 passed, 0 failed). **However**, the criterion requires the suite to be "under `tests/characterization/`". That directory holds only `DEVIATIONS.md`, and `DEVIATIONS.md` admits the tests live in `tests/integration/`. Appendix D's command `python -m pytest tests/characterization` would collect nothing. | Fail (location) — behaviour appears covered, but not where the spec puts it |
++| AC2 | `test_spec003_ac2_*` covers the submitter, chain member and outsider (404), list order, audit, and nonexistent ids. Passed. Same location issue. | Fail (location) |
++| AC3 | `test_spec003_ac3_*` covers routing, exactly at limit, 4629.63 EUR (display 5000.00, exact over the limit), two- and three-level escalation, the zero-limit approver, no manager over limit (403), rejection, and `..._single_within_limit_approval_finalises_any_amount` (parametrized by amount). Passed. I did not confirm the three required amount bands; I only saw the test signature. Same location issue. | Fail (location); the amount bands are unverified |
++| AC4 | `test_spec003_ac4_step1..step7_*` cover every step of §D6, including self-actions on final expenses, a non-current chain member, and approve/reject on final expenses. Passed. I did not confirm that every test asserts that the expense and history are unchanged. Same location issue. | Fail (location) |
++| AC5 | `tests/e2e/test_spec003_ac5_stability.py` is the only check of three runs and each file alone. It was not run (no e2e result in `test-results.txt`). `DEVIATIONS.md` says `None found`. The integration run is a single pass. | Unverified |
++| AC6 | `tests/e2e/test_spec003_ac6_equivalence.py` needs `git diff e19a872 -- app` and `git archive`. The workspace is not a git repo and the test was not run. The replay was never observed. | Unverified |
++
++## Adversarial tests (`tests/adversarial/test_spec003_adv.py`)
++They are structural, because the service cannot be started here. I wrote them but could not run them, so these are predicted outcomes from the workspace listing, not observations.
++- `test_spec003_ac1_suite_lives_in_characterization_dir`: expected to fail, since no `test_*.py` exists in `tests/characterization/`.
++- `test_spec003_ac5_deviations_file_says_none_found`: expected to pass.
++- `test_spec003_ac6_git_baseline_available`: expected to fail here because there is no `.git`. This is an environment limit, not a defect.
++- `test_spec003_ac3_ac4_seed_present_for_service`: expected to fail here because `seed/` is missing. This is an environment limit, not a defect.
++
++## Defects
++1. **Suite in the wrong location.** Steps: list `tests/characterization/`, which contains only `DEVIATIONS.md`. Run `python -m pytest tests/characterization`, which collects zero tests. Appendix C AC1–AC4 and Appendix D name that directory. `DEVIATIONS.md` cites an instruction in "Appendix H.1", which is not in the approved spec material I was given, so I cannot accept it as authority.
++2. AC5 and AC6 are unexecuted, so they are unestablished.
++
++The characterization behaviour itself looked sound and passed in the integration run. Under the rules, though, a criterion that is not established means Fail.
++
++**Verdict:** Fail
+diff --git a/tests/characterization/DEVIATIONS.md b/tests/characterization/DEVIATIONS.md
+new file mode 100644
+index 0000000..0c809fd
+--- /dev/null
++++ b/tests/characterization/DEVIATIONS.md
+@@ -0,0 +1,11 @@
++# SPEC-003 deviations from the contract documents
++
++None found
++
++## Not characterized
++
++- Whitespace-padded `X-User-Id` values (leading or trailing space or tab): the HTTP client used by
++  the suite (httpx) strips or refuses them, so they cannot be sent faithfully.
++- Paths and methods outside the contract (`contracts/api.md` §1).
++- The SPEC-003 spec names `tests/characterization/` for the suite. By instruction of the build
++  request the tests live in `tests/integration/test_spec003_*.py` instead; see Appendix H.1.
+diff --git a/tests/e2e/test_spec003_ac5_stability.py b/tests/e2e/test_spec003_ac5_stability.py
+new file mode 100644
+index 0000000..61b4f9e
+--- /dev/null
++++ b/tests/e2e/test_spec003_ac5_stability.py
+@@ -0,0 +1,52 @@
++"""SPEC-003-AC5: the characterization suite passes on the unchanged service three runs in a row
++and file by file; deviations are declared (or 'None found')."""
++import glob
++import os
++import re
++import subprocess
++import sys
++
++import pytest
++
++ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++FILES = sorted(glob.glob(os.path.join(ROOT, "tests", "integration", "test_spec003_ac[1-4]_*.py")))
++DEVIATIONS = os.path.join(ROOT, "tests", "characterization", "DEVIATIONS.md")
++
++
++def run_pytest(*targets):
++    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets],
++                          cwd=ROOT, capture_output=True, text=True, timeout=900)
++
++
++def test_spec003_ac5_suite_files_exist():
++    """SPEC-003-AC5"""
++    assert len(FILES) == 4
++
++
++@pytest.mark.parametrize("n", [1, 2, 3])
++def test_spec003_ac5_full_suite_run(n):
++    """SPEC-003-AC5: three consecutive full runs"""
++    r = run_pytest(*FILES)
++    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-1000:]
++
++
++@pytest.mark.parametrize("path", FILES, ids=[os.path.basename(f) for f in FILES])
++def test_spec003_ac5_each_file_alone(path):
++    """SPEC-003-AC5: each file on its own"""
++    r = run_pytest(path)
++    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-1000:]
++
++
++def test_spec003_ac5_deviations_consistent():
++    """SPEC-003-AC5: DEVIATION: comments and DEVIATIONS.md agree"""
++    with open(DEVIATIONS, encoding="utf-8") as f:
++        doc = f.read()
++    marked = []
++    for path in FILES + [os.path.join(ROOT, "tests", "integration", "spec003_helpers.py")]:
++        with open(path, encoding="utf-8") as f:
++            marked += re.findall(r"#\s*DEVIATION:.*", f.read())
++    if marked:
++        for line in marked:
++            assert line.split("DEVIATION:", 1)[1].strip()[:20] in doc
++    else:
++        assert re.search(r"^None found\s*$", doc, re.M)
+diff --git a/tests/e2e/test_spec003_ac6_equivalence.py b/tests/e2e/test_spec003_ac6_equivalence.py
+new file mode 100644
+index 0000000..314ab06
+--- /dev/null
++++ b/tests/e2e/test_spec003_ac6_equivalence.py
+@@ -0,0 +1,105 @@
++"""SPEC-003-AC6: app/ is unchanged by this spec, and a request replay gives identical
++responses (timestamps aside) on the pre-spec service and the current one."""
++import io
++import json
++import os
++import re
++import socket
++import subprocess
++import sys
++import tarfile
++import time
++
++import httpx
++
++ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++BASE_REF = "e19a872"  # last commit before SPEC-003 was added; app/ is unchanged since f80e079
++TS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z")
++
++
++def git(*args, binary=False):
++    r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=True)
++    return r.stdout if binary else r.stdout.decode()
++
++
++def test_spec003_ac6_app_unchanged():
++    """SPEC-003-AC6: no file under app/ differs from before this spec"""
++    assert git("diff", BASE_REF, "--", "app").strip() == ""
++    assert git("status", "--porcelain", "--", "app").strip() == ""
++
++
++def _port():
++    with socket.socket() as s:
++        s.bind(("127.0.0.1", 0))
++        return s.getsockname()[1]
++
++
++def _start(cwd, db):
++    port = _port()
++    p = subprocess.Popen([sys.executable, "-m", "app", "--port", str(port), "--db", str(db),
++                          "--seed", "seed/org.json"], cwd=cwd,
++                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++    end = time.time() + 10
++    while time.time() < end:
++        try:
++            if httpx.get(f"http://127.0.0.1:{port}/health", timeout=1).status_code == 200:
++                return p, port
++        except httpx.HTTPError:
++            time.sleep(0.1)
++    p.terminate()
++    raise RuntimeError("service did not start")
++
++
++EXP = {"amount": "10.00", "currency": "USD", "category": "travel", "description": "a"}
++SEQUENCE = [
++    ("GET", "/health", None, None),
++    ("POST", "/expenses", "u-emp-01", EXP),
++    ("POST", "/expenses", "u-emp-01", dict(EXP, amount="999999.99", currency="GBP")),
++    ("POST", "/expenses", "u-emp-01", dict(EXP, amount="x")),
++    ("POST", "/expenses", None, {}),
++    ("GET", "/expenses", "u-emp-01", None),
++    ("GET", "/expenses/1", "u-emp-01", None),
++    ("GET", "/expenses/1", "u-emp-02", None),
++    ("GET", "/expenses/99", "u-emp-01", None),
++    ("GET", "/expenses/1/audit", "u-mgr-eng", None),
++    ("GET", "/approvals", "u-mgr-eng", None),
++    ("POST", "/expenses/1/approve", "u-emp-01", None),
++    ("POST", "/expenses/2/reject", "u-mgr-eng", {}),
++    ("POST", "/expenses/2/reject", "u-mgr-eng", {"reason": "no"}),
++    ("POST", "/expenses/2/approve", "u-mgr-eng", None),
++    ("POST", "/expenses/1/approve", "u-mgr-eng", None),
++    ("POST", "/expenses/1/approve", "u-mgr-eng", None),
++    ("GET", "/expenses/1/audit", "u-emp-01", None),
++    ("GET", "/expenses", "u-mgr-eng", None),
++]
++
++
++def _replay(port):
++    out = []
++    for method, path, user, body in SEQUENCE:
++        h = {"X-User-Id": user} if user else {}
++        r = httpx.request(method, f"http://127.0.0.1:{port}{path}", headers=h,
++                          json=body, timeout=5)
++        out.append((r.status_code, TS.sub("<ts>", r.text)))
++    return out
++
++
++def test_spec003_ac6_request_replay_identical(tmp_path):
++    """SPEC-003-AC6: same requests, same status and body apart from timestamps"""
++    base = tmp_path / "base"
++    base.mkdir()
++    data = git("archive", "--format=tar", BASE_REF, "app", "seed", binary=True)
++    tarfile.open(fileobj=io.BytesIO(data)).extractall(base)
++    procs = []
++    try:
++        p1, port1 = _start(base, tmp_path / "b.db")
++        procs.append(p1)
++        p2, port2 = _start(ROOT, tmp_path / "c.db")
++        procs.append(p2)
++        before, after = _replay(port1), _replay(port2)
++    finally:
++        for p in procs:
++            p.terminate()
++            p.wait(timeout=10)
++    assert before == after
++    assert any(s == 201 for s, _ in before) and any(s >= 400 for s, _ in before)
+diff --git a/tests/integration/adversarial/SPEC-003/test_spec003_adv.py b/tests/integration/adversarial/SPEC-003/test_spec003_adv.py
+new file mode 100644
+index 0000000..4902c83
+--- /dev/null
++++ b/tests/integration/adversarial/SPEC-003/test_spec003_adv.py
+@@ -0,0 +1,29 @@
++"""Adversarial structural checks for SPEC-003 (white-box; no service needed)."""
++import glob
++import os
++import re
++
++ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++
++def test_spec003_ac1_suite_lives_in_characterization_dir():
++    """SPEC-003-AC1: the suite is defined as tests/characterization/ and Appendix D runs
++    `python -m pytest tests/characterization`; it must contain test files."""
++    files = glob.glob(os.path.join(ROOT, "tests", "characterization", "test_*.py"))
++    assert files, "no test files under tests/characterization/"
++
++
++def test_spec003_ac5_deviations_file_says_none_found():
++    """SPEC-003-AC5: DEVIATIONS.md says None found when no DEVIATION: comments exist."""
++    doc = open(os.path.join(ROOT, "tests", "characterization", "DEVIATIONS.md"), encoding="utf-8").read()
++    assert re.search(r"^None found\s*$", doc, re.M)
++
++
++def test_spec003_ac6_git_baseline_available():
++    """SPEC-003-AC6: baseline comparison needs git history; check it is present."""
++    assert os.path.isdir(os.path.join(ROOT, ".git"))
++
++
++def test_spec003_ac3_ac4_seed_present_for_service():
++    """SPEC-003-AC3/AC4: tests start the service with --seed seed/org.json."""
++    assert os.path.isfile(os.path.join(ROOT, "seed", "org.json"))
+diff --git a/tests/integration/spec003_helpers.py b/tests/integration/spec003_helpers.py
+new file mode 100644
+index 0000000..3dc2914
+--- /dev/null
++++ b/tests/integration/spec003_helpers.py
+@@ -0,0 +1,62 @@
++"""Shared helpers for the SPEC-003 characterization tests (HTTP only)."""
++import re
++
++TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")
++
++# Seed org (seed/org.json): emp-01 -> mgr-eng(5000) -> vp-ops(20000) -> ceo(100000)
++SUBMITTER = "u-emp-01"
++MGR = "u-mgr-eng"
++VP = "u-vp-ops"
++CEO = "u-ceo"
++
++
++def submit(svc, user=SUBMITTER, amount="10.00", currency="USD", category="travel",
++           description="Characterization"):
++    r = svc.post({"amount": amount, "currency": currency, "category": category,
++                  "description": description}, user=user)
++    assert r.status_code == 201, r.text
++    return r.json()
++
++
++def approve(svc, eid, user):
++    return svc.req("POST", f"/expenses/{eid}/approve", user)
++
++
++def reject(svc, eid, user, body=None, **kw):
++    if body is not None:
++        kw["json"] = body
++    return svc.req("POST", f"/expenses/{eid}/reject", user, **kw)
++
++
++def events(svc, eid, user):
++    r = svc.req("GET", f"/expenses/{eid}/audit", user)
++    assert r.status_code == 200, r.text
++    return r.json()["items"]
++
++
++def strip_at(items):
++    """Drop timestamp values (never asserted exactly) after checking their format."""
++    out = []
++    for e in items:
++        assert TS_RE.match(e["at"])
++        out.append({k: v for k, v in e.items() if k != "at"})
++    return out
++
++
++def snapshot(svc, eid, user=SUBMITTER):
++    r = svc.req("GET", f"/expenses/{eid}", user)
++    assert r.status_code == 200
++    return r.json(), events(svc, eid, user)
++
++
++def err(r, status, code, field=None):
++    assert r.status_code == status, r.text
++    assert r.headers["content-type"].startswith("application/json")
++    assert r.json() == {"error": {"code": code, "message": r.json()["error"]["message"],
++                                  "field": field}}
++    assert isinstance(r.json()["error"]["message"], str)
++
++
++def ev(seq, event, actor, frm, to, assigned, reason=None):
++    return {"seq": seq, "event": event, "actor_id": actor, "from_status": frm,
++            "to_status": to, "assigned_to": assigned, "reason": reason}
+diff --git a/tests/integration/test_spec003_ac1_submission.py b/tests/integration/test_spec003_ac1_submission.py
+new file mode 100644
+index 0000000..7f41e4f
+--- /dev/null
++++ b/tests/integration/test_spec003_ac1_submission.py
+@@ -0,0 +1,188 @@
++"""SPEC-003-AC1: characterize POST /expenses, validation, identity, /health (HTTP only)."""
++import httpx
++import pytest
++
++from conftest import VALID
++from spec003_helpers import TS_RE, err, events
++
++EXPENSE_KEYS = {"id", "submitter_id", "amount", "currency", "amount_usd", "category",
++                "description", "status", "created_at", "current_approver_id",
++                "rejection_reason"}
++
++
++@pytest.mark.parametrize("amount,currency,usd", [
++    ("12.50", "USD", "12.50"),
++    ("925.93", "EUR", "1000.00"),       # exact 1000.0044
++    ("10.00", "GBP", "12.70"),
++    ("10.05", "INR", "0.12"),           # exact 0.12060
++    ("0.04", "INR", "0.00"),            # exact 0.00048
++    ("3.75", "INR", "0.05"),            # exact 0.0450: ROUND_HALF_UP tie
++    ("999999999.99", "USD", "999999999.99"),
++    ("0.01", "USD", "0.01"),
++])
++def test_spec003_ac1_success_each_currency_and_rounding(svc, amount, currency, usd):
++    """SPEC-003-AC1"""
++    r = svc.post({"amount": amount, "currency": currency, "category": "meals",
++                  "description": "  keep spaces  "})
++    assert r.status_code == 201
++    assert r.headers["content-type"].startswith("application/json")
++    b = r.json()
++    assert set(b) == EXPENSE_KEYS
++    assert isinstance(b["id"], int) and b["id"] >= 1
++    assert TS_RE.match(b["created_at"])
++    assert {k: v for k, v in b.items() if k not in ("id", "created_at")} == {
++        "submitter_id": "u-emp-01", "amount": amount, "currency": currency,
++        "amount_usd": usd, "category": "meals", "description": "  keep spaces  ",
++        "status": "pending", "current_approver_id": "u-mgr-eng", "rejection_reason": None}
++
++
++def test_spec003_ac1_ids_increase_and_one_submitted_event(svc):
++    """SPEC-003-AC1"""
++    a = svc.post(VALID).json()
++    b = svc.post(VALID).json()
++    assert b["id"] > a["id"]
++    items = events(svc, a["id"], "u-emp-01")
++    assert len(items) == 1
++    e = items[0]
++    assert {k: v for k, v in e.items() if k != "at"} == {
++        "seq": 1, "event": "submitted", "actor_id": "u-emp-01", "from_status": None,
++        "to_status": "pending", "assigned_to": "u-mgr-eng", "reason": None}
++    assert TS_RE.match(e["at"])
++
++
++def test_spec003_ac1_unknown_fields_ignored(svc):
++    """SPEC-003-AC1"""
++    r = svc.post({**VALID, "status": "approved", "id": 99, "submitter_id": "u-ceo"})
++    assert r.status_code == 201
++    b = r.json()
++    assert b["status"] == "pending" and b["submitter_id"] == "u-emp-01" and b["id"] != 99
++
++
++def test_spec003_ac1_description_boundaries_stored_exactly(svc):
++    """SPEC-003-AC1"""
++    for d in ["a" * 500, "\U0001F600" * 500, " lead and trail ", "x"]:
++        r = svc.post({**VALID, "description": d})
++        assert r.status_code == 201
++        assert r.json()["description"] == d
++
++
++BAD_AMOUNTS = ["12.5", "12", "12.500", ".50", "012.50", "-1.00", "+1.00", " 12.50",
++               "12.50 ", "12.50\n", "1e2.00", "1,000.00", "1234567890.00", "0.00",
++               "", "abc", "12.5.0"]
++
++
++@pytest.mark.parametrize("amount", BAD_AMOUNTS)
++def test_spec003_ac1_invalid_amount_string(svc, amount):
++    """SPEC-003-AC1"""
++    err(svc.post({**VALID, "amount": amount}), 422, "validation_error", "amount")
++
++
++@pytest.mark.parametrize("amount", [12.5, 12, 0, None, True, ["12.50"], {"a": 1}])
++def test_spec003_ac1_invalid_amount_json_type(svc, amount):
++    """SPEC-003-AC1"""
++    err(svc.post({**VALID, "amount": amount}), 422, "validation_error", "amount")
++
++
++def test_spec003_ac1_missing_amount(svc):
++    """SPEC-003-AC1"""
++    body = {k: v for k, v in VALID.items() if k != "amount"}
++    err(svc.post(body), 422, "validation_error", "amount")
++
++
++@pytest.mark.parametrize("currency", ["usd", "Eur", "JPY", "", " USD", "USD ", 1, None, ["USD"]])
++def test_spec003_ac1_invalid_currency(svc, currency):
++    """SPEC-003-AC1"""
++    err(svc.post({**VALID, "currency": currency}), 422, "validation_error", "currency")
++
++
++@pytest.mark.parametrize("category", ["Travel", "TRAVEL", "food", "", " travel", 1, None, []])
++def test_spec003_ac1_invalid_category(svc, category):
++    """SPEC-003-AC1"""
++    err(svc.post({**VALID, "category": category}), 422, "validation_error", "category")
++
++
++@pytest.mark.parametrize("desc", ["", " ", "   ", "\t\n", "　", "a" * 501,
++                                  "\U0001F600" * 501, 5, None, ["x"], True])
++def test_spec003_ac1_invalid_description(svc, desc):
++    """SPEC-003-AC1"""
++    err(svc.post({**VALID, "description": desc}), 422, "validation_error", "description")
++
++
++@pytest.mark.parametrize("field", ["currency", "category", "description"])
++def test_spec003_ac1_missing_field(svc, field):
++    """SPEC-003-AC1"""
++    body = {k: v for k, v in VALID.items() if k != field}
++    err(svc.post(body), 422, "validation_error", field)
++
++
++@pytest.mark.parametrize("bad,expected", [
++    ({"amount": "x", "currency": "XXX"}, "amount"),
++    ({"currency": "XXX", "category": "x", "description": ""}, "currency"),
++    ({"category": "x", "description": ""}, "category"),
++    ({"amount": "x", "currency": "XXX", "category": "x", "description": ""}, "amount"),
++])
++def test_spec003_ac1_two_invalid_fields_first_reported(svc, bad, expected):
++    """SPEC-003-AC1"""
++    err(svc.post({**VALID, **bad}), 422, "validation_error", expected)
++
++
++@pytest.mark.parametrize("raw", [b"[]", b'"x"', b"123", b"null", b"true", b"not json",
++                                 b"", b"{", b'[{"amount": "1.00"}]'])
++def test_spec003_ac1_body_not_json_object(svc, raw):
++    """SPEC-003-AC1"""
++    err(svc.req("POST", "/expenses", "u-emp-01", content=raw), 422,
++        "validation_error", None)
++
++
++def test_spec003_ac1_content_type_not_checked(svc):
++    """SPEC-003-AC1"""
++    r = svc.req("POST", "/expenses", "u-emp-01",
++                content=b'{"amount":"1.00","currency":"USD","category":"other","description":"d"}',
++                headers={"Content-Type": "text/plain"})
++    assert r.status_code == 201
++
++
++def test_spec003_ac1_errors_store_nothing(fresh):
++    """SPEC-003-AC1"""
++    fresh.post({**VALID, "amount": "bad"})
++    fresh.req("POST", "/expenses", "u-emp-01", content=b"[]")
++    assert fresh.req("GET", "/expenses", "u-emp-01").json() == {"items": []}
++    first = fresh.post(VALID).json()
++    assert first["id"] == 1
++
++
++def _identity_cases():
++    # Whitespace-padded ids are not tested: the httpx client strips or refuses them.
++    return [None, "", "nobody", "U-EMP-01", "u-emp-0", "u-emp-011"]
++
++
++@pytest.mark.parametrize("user", _identity_cases())
++def test_spec003_ac1_identity_failure_post(svc, user):
++    """SPEC-003-AC1: 401 comes before the 422 an invalid body would give."""
++    headers = {} if user is None else {"X-User-Id": user}
++    r = httpx.post(svc.url + "/expenses", json={"amount": "bad"}, headers=headers, timeout=5)
++    err(r, 401, "unauthenticated", None)
++    r = httpx.post(svc.url + "/expenses", json=VALID, headers=headers, timeout=5)
++    err(r, 401, "unauthenticated", None)
++
++
++@pytest.mark.parametrize("path,method", [
++    ("/expenses", "GET"), ("/expenses/1", "GET"), ("/expenses/999999", "GET"),
++    ("/expenses/abc", "GET"), ("/expenses/1/audit", "GET"), ("/approvals", "GET"),
++    ("/expenses/1/approve", "POST"), ("/expenses/999999/reject", "POST"),
++])
++@pytest.mark.parametrize("user", [None, "", "nobody"])
++def test_spec003_ac1_identity_failure_every_endpoint(svc, path, method, user):
++    """SPEC-003-AC1: never 404/422 without a valid identity."""
++    headers = {} if user is None else {"X-User-Id": user}
++    r = httpx.request(method, svc.url + path, headers=headers, timeout=5)
++    err(r, 401, "unauthenticated", None)
++
++
++def test_spec003_ac1_health(svc):
++    """SPEC-003-AC1"""
++    for headers in ({}, {"X-User-Id": "nobody"}, {"X-User-Id": "u-emp-01"}):
++        r = httpx.get(svc.url + "/health", headers=headers, timeout=5)
++        assert r.status_code == 200
++        assert r.json() == {"status": "ok"}
++        assert r.headers["content-type"].startswith("application/json")
+diff --git a/tests/integration/test_spec003_ac2_reading.py b/tests/integration/test_spec003_ac2_reading.py
+new file mode 100644
+index 0000000..3172709
+--- /dev/null
++++ b/tests/integration/test_spec003_ac2_reading.py
+@@ -0,0 +1,132 @@
++"""SPEC-003-AC2: characterize reading (list, get, audit) by submitter, chain, outsider."""
++import pytest
++
++from spec003_helpers import CEO, MGR, VP, SUBMITTER, approve, err, events, strip_at, submit
++
++CHAIN = [MGR, VP, CEO]
++OUTSIDERS = ["u-emp-02", "u-mgr-fin", "u-mgr-zero", "u-emp-06"]
++
++
++def test_spec003_ac2_list_own_ascending_and_excludes_others(fresh):
++    """SPEC-003-AC2"""
++    a = submit(fresh, amount="1.00")
++    other = submit(fresh, user="u-emp-02")
++    b = submit(fresh, amount="2.00")
++    c = submit(fresh, amount="3.00")
++    r = fresh.req("GET", "/expenses", SUBMITTER)
++    assert r.status_code == 200
++    assert r.headers["content-type"].startswith("application/json")
++    assert r.json() == {"items": [a, b, c]}
++    assert [i["id"] for i in r.json()["items"]] == sorted(i["id"] for i in (a, b, c))
++    assert fresh.req("GET", "/expenses", "u-emp-02").json() == {"items": [other]}
++
++
++def test_spec003_ac2_list_empty(fresh):
++    """SPEC-003-AC2"""
++    r = fresh.req("GET", "/expenses", SUBMITTER)
++    assert (r.status_code, r.json()) == (200, {"items": []})
++
++
++@pytest.mark.parametrize("user", CHAIN)
++def test_spec003_ac2_chain_member_list_excludes_subordinate_expenses(fresh, user):
++    """SPEC-003-AC2: GET /expenses stays own-submissions-only for chain members."""
++    submit(fresh)
++    r = fresh.req("GET", "/expenses", user)
++    assert (r.status_code, r.json()) == (200, {"items": []})
++
++
++def test_spec003_ac2_chain_member_list_only_own(fresh):
++    """SPEC-003-AC2"""
++    submit(fresh)
++    mine = submit(fresh, user=MGR, amount="7.00")
++    assert fresh.req("GET", "/expenses", MGR).json() == {"items": [mine]}
++
++
++def test_spec003_ac2_get_as_submitter(svc):
++    """SPEC-003-AC2"""
++    e = submit(svc)
++    r = svc.req("GET", f"/expenses/{e['id']}", SUBMITTER)
++    assert (r.status_code, r.json()) == (200, e)
++
++
++@pytest.mark.parametrize("user", CHAIN)
++def test_spec003_ac2_get_as_chain_member(svc, user):
++    """SPEC-003-AC2"""
++    e = submit(svc)
++    r = svc.req("GET", f"/expenses/{e['id']}", user)
++    assert (r.status_code, r.json()) == (200, e)
++
++
++@pytest.mark.parametrize("user", OUTSIDERS)
++def test_spec003_ac2_get_as_outsider_is_404(svc, user):
++    """SPEC-003-AC2"""
++    e = submit(svc)
++    err(svc.req("GET", f"/expenses/{e['id']}", user), 404, "not_found")
++    err(svc.req("GET", f"/expenses/{e['id']}/audit", user), 404, "not_found")
++
++
++def test_spec003_ac2_subordinate_cannot_see_manager_expense(svc):
++    """SPEC-003-AC2: visibility runs up the chain only."""
++    e = submit(svc, user=MGR)
++    err(svc.req("GET", f"/expenses/{e['id']}", SUBMITTER), 404, "not_found")
++    assert svc.req("GET", f"/expenses/{e['id']}", VP).status_code == 200
++
++
++@pytest.mark.parametrize("path", ["/expenses/999999", "/expenses/0", "/expenses/abc",
++                                  "/expenses/-1", "/expenses/1.0", "/expenses/99999999999999999999999"])
++def test_spec003_ac2_nonexistent_is_404(svc, path):
++    """SPEC-003-AC2"""
++    err(svc.req("GET", path, SUBMITTER), 404, "not_found")
++    err(svc.req("GET", path + "/audit", SUBMITTER), 404, "not_found")
++
++
++def test_spec003_ac2_id_must_be_exact_decimal_form(fresh):
++    """SPEC-003-AC2"""
++    e = submit(fresh)
++    assert e["id"] == 1
++    for p in ["01", "1.0", "+1", "%201", "1%20", "0001"]:
++        err(fresh.req("GET", f"/expenses/{p}", SUBMITTER), 404, "not_found")
++    assert fresh.req("GET", "/expenses/1", SUBMITTER).status_code == 200
++
++
++@pytest.mark.parametrize("user", [SUBMITTER] + CHAIN)
++def test_spec003_ac2_audit_as_submitter_and_chain(svc, user):
++    """SPEC-003-AC2"""
++    e = submit(svc)
++    r = svc.req("GET", f"/expenses/{e['id']}/audit", user)
++    assert r.status_code == 200
++    assert r.headers["content-type"].startswith("application/json")
++    items = r.json()["items"]
++    assert strip_at(items) == [{
++        "seq": 1, "event": "submitted", "actor_id": SUBMITTER, "from_status": None,
++        "to_status": "pending", "assigned_to": MGR, "reason": None}]
++
++
++def test_spec003_ac2_audit_seq_gapless_and_timestamps_ordered(svc):
++    """SPEC-003-AC2"""
++    e = submit(svc, amount="6000.00")
++    assert approve(svc, e["id"], MGR).status_code == 200
++    assert approve(svc, e["id"], VP).status_code == 200
++    items = events(svc, e["id"], SUBMITTER)
++    assert [i["seq"] for i in items] == [1, 2, 3]
++    ats = [i["at"] for i in items]
++    assert ats == sorted(ats)
++
++
++def test_spec003_ac2_reads_record_nothing(svc):
++    """SPEC-003-AC2"""
++    e = submit(svc)
++    for _ in range(2):
++        svc.req("GET", f"/expenses/{e['id']}", MGR)
++        svc.req("GET", "/expenses", SUBMITTER)
++        svc.req("GET", "/approvals", MGR)
++    assert len(events(svc, e["id"], SUBMITTER)) == 1
++
++
++def test_spec003_ac2_visibility_unchanged_after_final(svc):
++    """SPEC-003-AC2"""
++    e = submit(svc)
++    approve(svc, e["id"], MGR)
++    for u in [SUBMITTER] + CHAIN:
++        assert svc.req("GET", f"/expenses/{e['id']}", u).json()["status"] == "approved"
++    err(svc.req("GET", f"/expenses/{e['id']}", "u-mgr-fin"), 404, "not_found")
+diff --git a/tests/integration/test_spec003_ac3_approval_outcomes.py b/tests/integration/test_spec003_ac3_approval_outcomes.py
+new file mode 100644
+index 0000000..2eb52c7
+--- /dev/null
++++ b/tests/integration/test_spec003_ac3_approval_outcomes.py
+@@ -0,0 +1,183 @@
++"""SPEC-003-AC3: characterize routing, approval, escalation, rejection outcomes."""
++import pytest
++
++from spec003_helpers import (CEO, MGR, VP, SUBMITTER, approve, err, ev, events, reject,
++                             strip_at, submit)
++
++
++def test_spec003_ac3_routing_at_submission_and_approvals_list(fresh):
++    """SPEC-003-AC3"""
++    a = submit(fresh)                       # emp-01 -> mgr-eng
++    b = submit(fresh, user="u-emp-04")      # emp-04 -> mgr-fin
++    c = submit(fresh, user="u-emp-02")      # emp-02 -> mgr-eng
++    d = submit(fresh, user=CEO)             # no manager
++    assert [a["current_approver_id"], b["current_approver_id"], c["current_approver_id"],
++            d["current_approver_id"]] == [MGR, "u-mgr-fin", MGR, None]
++    assert all(x["status"] == "pending" and x["rejection_reason"] is None
++               for x in (a, b, c, d))
++    r = fresh.req("GET", "/approvals", MGR)
++    assert (r.status_code, r.json()) == (200, {"items": [a, c]})
++    assert fresh.req("GET", "/approvals", "u-mgr-fin").json() == {"items": [b]}
++    for u in (SUBMITTER, VP, CEO, "u-mgr-zero"):
++        assert fresh.req("GET", "/approvals", u).json() == {"items": []}
++    assert events(fresh, d["id"], CEO)[0]["assigned_to"] is None
++
++
++def test_spec003_ac3_approvals_list_follows_escalation_and_drops_final(fresh):
++    """SPEC-003-AC3"""
++    a = submit(fresh, amount="6000.00")
++    b = submit(fresh, amount="10.00")
++    approve(fresh, a["id"], MGR)
++    approve(fresh, b["id"], MGR)
++    assert fresh.req("GET", "/approvals", MGR).json() == {"items": []}
++    items = fresh.req("GET", "/approvals", VP).json()["items"]
++    assert [i["id"] for i in items] == [a["id"]]
++    assert items[0]["current_approver_id"] == VP
++
++
++def test_spec003_ac3_approve_within_limit(svc):
++    """SPEC-003-AC3"""
++    e = submit(svc, amount="100.00")
++    r = approve(svc, e["id"], MGR)
++    assert r.status_code == 200
++    assert r.json() == {**e, "status": "approved", "current_approver_id": None}
++    assert strip_at(events(svc, e["id"], SUBMITTER)) == [
++        ev(1, "submitted", SUBMITTER, None, "pending", MGR),
++        ev(2, "approved", MGR, "pending", "approved", None)]
++    assert svc.req("GET", f"/expenses/{e['id']}", SUBMITTER).json() == r.json()
++
++
++def test_spec003_ac3_approve_exactly_at_limit(svc):
++    """SPEC-003-AC3: 5000.00 USD equals mgr-eng's limit -> approved."""
++    e = submit(svc, amount="5000.00")
++    r = approve(svc, e["id"], MGR)
++    assert r.status_code == 200
++    assert r.json()["status"] == "approved" and r.json()["current_approver_id"] is None
++
++
++def test_spec003_ac3_exact_amount_over_limit_though_display_equals_limit(svc):
++    """SPEC-003-AC3: 4629.63 EUR = exact 5000.0004, displayed 5000.00 -> escalates."""
++    e = submit(svc, amount="4629.63", currency="EUR")
++    assert e["amount_usd"] == "5000.00"
++    r = approve(svc, e["id"], MGR)
++    assert r.status_code == 200
++    assert r.json()["status"] == "pending" and r.json()["current_approver_id"] == VP
++    assert r.json()["amount_usd"] == "5000.00"
++    assert strip_at(events(svc, e["id"], SUBMITTER))[1] == ev(
++        2, "escalated", MGR, "pending", "pending", VP)
++
++
++def test_spec003_ac3_converted_amount_just_under_limit_is_within(svc):
++    """SPEC-003-AC3: 4629.62 EUR = exact 4999.9896 <= 5000."""
++    e = submit(svc, amount="4629.62", currency="EUR")
++    assert approve(svc, e["id"], MGR).json()["status"] == "approved"
++
++
++def test_spec003_ac3_escalation_over_two_levels(svc):
++    """SPEC-003-AC3"""
++    e = submit(svc, amount="6000.00")
++    r1 = approve(svc, e["id"], MGR)
++    assert r1.status_code == 200
++    assert r1.json() == {**e, "current_approver_id": VP}
++    r2 = approve(svc, e["id"], VP)
++    assert r2.json() == {**e, "status": "approved", "current_approver_id": None}
++    assert strip_at(events(svc, e["id"], SUBMITTER)) == [
++        ev(1, "submitted", SUBMITTER, None, "pending", MGR),
++        ev(2, "escalated", MGR, "pending", "pending", VP),
++        ev(3, "approved", VP, "pending", "approved", None)]
++
++
++def test_spec003_ac3_escalation_over_three_levels(svc):
++    """SPEC-003-AC3"""
++    e = submit(svc, amount="30000.00")
++    assert approve(svc, e["id"], MGR).json()["current_approver_id"] == VP
++    assert approve(svc, e["id"], VP).json()["current_approver_id"] == CEO
++    r = approve(svc, e["id"], CEO)
++    assert r.json()["status"] == "approved"
++    assert [x["event"] for x in events(svc, e["id"], SUBMITTER)] == [
++        "submitted", "escalated", "escalated", "approved"]
++
++
++def test_spec003_ac3_zero_limit_approver_escalates(svc):
++    """SPEC-003-AC3: u-mgr-zero (limit 0) cannot approve even 0.01."""
++    e = submit(svc, user="u-emp-06", amount="0.01")
++    assert e["current_approver_id"] == "u-mgr-zero"
++    r = approve(svc, e["id"], "u-mgr-zero")
++    assert r.status_code == 200
++    assert r.json()["status"] == "pending" and r.json()["current_approver_id"] == MGR
++    assert approve(svc, e["id"], MGR).json()["status"] == "approved"
++    assert strip_at(events(svc, e["id"], "u-emp-06")) == [
++        ev(1, "submitted", "u-emp-06", None, "pending", "u-mgr-zero"),
++        ev(2, "escalated", "u-mgr-zero", "pending", "pending", MGR),
++        ev(3, "approved", MGR, "pending", "approved", None)]
++
++
++def test_spec003_ac3_no_manager_not_within_limit_is_forbidden(svc):
++    """SPEC-003-AC3: ceo (limit 100000.00, no manager) cannot approve 100000.01."""
++    e = submit(svc, amount="100000.01")
++    approve(svc, e["id"], MGR)
++    approve(svc, e["id"], VP)
++    before = (svc.req("GET", f"/expenses/{e['id']}", CEO).json(),
++              events(svc, e["id"], CEO))
++    err(approve(svc, e["id"], CEO), 403, "forbidden")
++    after = (svc.req("GET", f"/expenses/{e['id']}", CEO).json(),
++             events(svc, e["id"], CEO))
++    assert before == after
++    assert after[0]["status"] == "pending" and after[0]["current_approver_id"] == CEO
++    assert len(after[1]) == 3
++    # the ceo can still reject it
++    assert reject(svc, e["id"], CEO, {"reason": "too big"}).status_code == 200
++
++
++def test_spec003_ac3_no_manager_exactly_at_limit_approves(svc):
++    """SPEC-003-AC3"""
++    e = submit(svc, amount="100000.00")
++    approve(svc, e["id"], MGR)
++    approve(svc, e["id"], VP)
++    assert approve(svc, e["id"], CEO).json()["status"] == "approved"
++
++
++def test_spec003_ac3_reject(svc):
++    """SPEC-003-AC3"""
++    e = submit(svc)
++    reason = "  Not a business expense  "
++    r = reject(svc, e["id"], MGR, {"reason": reason, "extra": 1})
++    assert r.status_code == 200
++    assert r.json() == {**e, "status": "rejected", "current_approver_id": None,
++                        "rejection_reason": reason}
++    assert strip_at(events(svc, e["id"], SUBMITTER)) == [
++        ev(1, "submitted", SUBMITTER, None, "pending", MGR),
++        ev(2, "rejected", MGR, "pending", "rejected", None, reason)]
++    assert svc.req("GET", "/approvals", MGR).json()["items"] == [] or all(
++        i["id"] != e["id"] for i in svc.req("GET", "/approvals", MGR).json()["items"])
++
++
++def test_spec003_ac3_reject_regardless_of_limits(svc):
++    """SPEC-003-AC3: zero-limit approver can reject; reject after escalation."""
++    e = submit(svc, user="u-emp-06", amount="9999.00")
++    assert reject(svc, e["id"], "u-mgr-zero", {"reason": "no"}).json()["status"] == "rejected"
++    f = submit(svc, amount="6000.00")
++    approve(svc, f["id"], MGR)
++    r = reject(svc, f["id"], VP, {"reason": "r" * 500})
++    assert r.status_code == 200 and r.json()["rejection_reason"] == "r" * 500
++    assert [x["event"] for x in events(svc, f["id"], SUBMITTER)] == [
++        "submitted", "escalated", "rejected"]
++
++
++@pytest.mark.parametrize("amount,currency,approver_user,submitter", [
++    ("50.00", "USD", MGR, SUBMITTER),            # below 100.00
++    ("1500.00", "USD", MGR, SUBMITTER),          # between 1000 and 5000
++    ("1388.89", "EUR", MGR, SUBMITTER),          # exact 1500.0012 USD
++    ("6000.00", "USD", VP, MGR),                 # above 5000, vp-ops limit 20000
++    ("19999.99", "USD", VP, "u-mgr-fin"),
++])
++def test_spec003_ac3_single_within_limit_approval_finalises_any_amount(
++        svc, amount, currency, approver_user, submitter):
++    """SPEC-003-AC3: today one within-limit approval finalises, whatever the amount."""
++    e = submit(svc, user=submitter, amount=amount, currency=currency)
++    assert e["current_approver_id"] == approver_user
++    r = approve(svc, e["id"], approver_user)
++    assert r.status_code == 200
++    assert r.json()["status"] == "approved"
++    assert r.json()["current_approver_id"] is None
++    assert [x["event"] for x in events(svc, e["id"], submitter)] == ["submitted", "approved"]
+diff --git a/tests/integration/test_spec003_ac4_refusals.py b/tests/integration/test_spec003_ac4_refusals.py
+new file mode 100644
+index 0000000..1c7f897
+--- /dev/null
++++ b/tests/integration/test_spec003_ac4_refusals.py
+@@ -0,0 +1,214 @@
++"""SPEC-003-AC4: characterize the check order of contracts/SPEC-002-delta.md D6 (steps 1-7).
++
++Every refusal also asserts the expense and its history are unchanged.
++"""
++import httpx
++import pytest
++
++from spec003_helpers import (CEO, MGR, VP, SUBMITTER, approve, err, events, reject,
++                             snapshot, submit)
++
++ACTIONS = ["approve", "reject"]
++GOOD_BODY = {"reason": "because"}
++
++
++def act(svc, action, eid, user, body=GOOD_BODY):
++    if action == "approve":
++        return approve(svc, eid, user)
++    return reject(svc, eid, user, body)
++
++
++def refused(svc, action, eid, user, status, code, field=None, body=GOOD_BODY, view=SUBMITTER):
++    before = snapshot(svc, eid, view)
++    err(act(svc, action, eid, user, body), status, code, field)
++    assert snapshot(svc, eid, view) == before
++
++
++def finalize(svc, how):
++    e = submit(svc)
++    if how == "approved":
++        assert approve(svc, e["id"], MGR).status_code == 200
++    else:
++        assert reject(svc, e["id"], MGR, {"reason": "no"}).status_code == 200
++    return e["id"]
++
++
++# ---- step 1: identity ------------------------------------------------------
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("user", [None, "", "nobody", "U-MGR-ENG"])
++def test_spec003_ac4_step1_unauthenticated(svc, action, user):
++    """SPEC-003-AC4 step 1"""
++    e = submit(svc)
++    before = snapshot(svc, e["id"])
++    headers = {} if user is None else {"X-User-Id": user}
++    r = httpx.post(f"{svc.url}/expenses/{e['id']}/{action}", headers=headers,
++                   json=GOOD_BODY, timeout=5)
++    err(r, 401, "unauthenticated")
++    assert snapshot(svc, e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_spec003_ac4_step1_before_404(svc, action):
++    """SPEC-003-AC4 step 1: 401 even for an id that does not exist."""
++    r = httpx.post(f"{svc.url}/expenses/999999/{action}", timeout=5)
++    err(r, 401, "unauthenticated")
++
++
++# ---- step 2: not found / not visible --------------------------------------
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("user", ["u-emp-02", "u-mgr-fin", "u-mgr-zero"])
++def test_spec003_ac4_step2_outsider_404(svc, action, user):
++    """SPEC-003-AC4 step 2"""
++    e = submit(svc)
++    refused(svc, action, e["id"], user, 404, "not_found")
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("path", ["999999", "0", "abc", "01"])
++def test_spec003_ac4_step2_nonexistent_404(svc, action, path):
++    """SPEC-003-AC4 step 2"""
++    r = svc.req("POST", f"/expenses/{path}/{action}", MGR, json=GOOD_BODY)
++    err(r, 404, "not_found")
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_spec003_ac4_step2_before_validation(svc, action):
++    """SPEC-003-AC4 step 2 precedes step 6 (outsider with an invalid body gets 404)."""
++    e = submit(svc)
++    r = svc.req("POST", f"/expenses/{e['id']}/{action}", "u-emp-02", content=b"garbage")
++    err(r, 404, "not_found")
++
++
++# ---- step 3: self action ---------------------------------------------------
++@pytest.mark.parametrize("action", ACTIONS)
++def test_spec003_ac4_step3_self_action_pending(svc, action):
++    """SPEC-003-AC4 step 3"""
++    e = submit(svc)
++    refused(svc, action, e["id"], SUBMITTER, 403, "forbidden")
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("final", ["approved", "rejected"])
++def test_spec003_ac4_step3_self_action_on_final_is_403_not_409(svc, action, final):
++    """SPEC-003-AC4 step 3 precedes step 4"""
++    eid = finalize(svc, final)
++    refused(svc, action, eid, SUBMITTER, 403, "forbidden")
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_spec003_ac4_step3_manager_cannot_act_on_own_expense(svc, action):
++    """SPEC-003-AC4 step 3: even a user who is the current approver of nothing else."""
++    e = submit(svc, user=MGR, amount="1.00")
++    assert e["current_approver_id"] == VP
++    refused(svc, action, e["id"], MGR, 403, "forbidden", view=MGR)
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_spec003_ac4_step3_self_action_without_manager(svc, action):
++    """SPEC-003-AC4 step 3: pending expense with no approver, submitter acts."""
++    e = submit(svc, user=CEO, amount="1.00")
++    assert e["current_approver_id"] is None and e["status"] == "pending"
++    refused(svc, action, e["id"], CEO, 403, "forbidden", view=CEO)
++
++
++# ---- step 4: final state ---------------------------------------------------
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("final", ["approved", "rejected"])
++@pytest.mark.parametrize("user", [MGR, VP, CEO])
++def test_spec003_ac4_step4_final_is_409(svc, action, final, user):
++    """SPEC-003-AC4 step 4 (also precedes step 5: VP/CEO are not current approvers)"""
++    eid = finalize(svc, final)
++    refused(svc, action, eid, user, 409, "invalid_state")
++
++
++@pytest.mark.parametrize("final", ["approved", "rejected"])
++def test_spec003_ac4_step4_before_validation(svc, final):
++    """SPEC-003-AC4 step 4 precedes step 6"""
++    eid = finalize(svc, final)
++    before = snapshot(svc, eid)
++    r = reject(svc, eid, MGR, content=b"garbage")
++    err(r, 409, "invalid_state")
++    assert snapshot(svc, eid) == before
++
++
++# ---- step 5: not current approver -----------------------------------------
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("user", [VP, CEO])
++def test_spec003_ac4_step5_chain_member_not_current(svc, action, user):
++    """SPEC-003-AC4 step 5"""
++    e = submit(svc)
++    refused(svc, action, e["id"], user, 403, "forbidden")
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_spec003_ac4_step5_previous_approver_after_escalation(svc, action):
++    """SPEC-003-AC4 step 5: mgr-eng escalated, so is no longer current."""
++    e = submit(svc, amount="6000.00")
++    assert approve(svc, e["id"], MGR).status_code == 200
++    refused(svc, action, e["id"], MGR, 403, "forbidden")
++
++
++def test_spec003_ac4_step5_before_validation(svc):
++    """SPEC-003-AC4 step 5 precedes step 6 (non-current with invalid reject body)"""
++    e = submit(svc)
++    before = snapshot(svc, e["id"])
++    err(reject(svc, e["id"], VP, content=b"garbage"), 403, "forbidden")
++    err(reject(svc, e["id"], VP, {"reason": ""}), 403, "forbidden")
++    assert snapshot(svc, e["id"]) == before
++
++
++# ---- step 6: reject validation ---------------------------------------------
++@pytest.mark.parametrize("body,field", [
++    ({}, "reason"), ({"reason": ""}, "reason"), ({"reason": " "}, "reason"),
++    ({"reason": "\t\n"}, "reason"), ({"reason": "　"}, "reason"),
++    ({"reason": "x" * 501}, "reason"), ({"reason": 5}, "reason"),
++    ({"reason": None}, "reason"), ({"reason": ["x"]}, "reason"),
++    ({"other": "x"}, "reason"),
++])
++def test_spec003_ac4_step6_invalid_reason(svc, body, field):
++    """SPEC-003-AC4 step 6"""
++    e = submit(svc)
++    refused(svc, "reject", e["id"], MGR, 422, "validation_error", field, body=body)
++
++
++@pytest.mark.parametrize("raw", [b"", b"garbage", b"[]", b'"x"', b"null", b"123", b"{"])
++def test_spec003_ac4_step6_unusable_body_field_null(svc, raw):
++    """SPEC-003-AC4 step 6"""
++    e = submit(svc)
++    before = snapshot(svc, e["id"])
++    err(svc.req("POST", f"/expenses/{e['id']}/reject", MGR, content=raw),
++        422, "validation_error", None)
++    assert snapshot(svc, e["id"]) == before
++
++
++def test_spec003_ac4_step6_boundary_reasons_accepted(svc):
++    """SPEC-003-AC4 step 6: 1 and 500 characters are valid (positive edge)."""
++    a, b = submit(svc), submit(svc)
++    assert reject(svc, a["id"], MGR, {"reason": "x"}).status_code == 200
++    assert reject(svc, b["id"], MGR, {"reason": "\U0001F600" * 500}).status_code == 200
++
++
++def test_spec003_ac4_approve_ignores_body(svc):
++    """SPEC-003-AC4 (approve body is ignored, even garbage)"""
++    e = submit(svc)
++    r = svc.req("POST", f"/expenses/{e['id']}/approve", MGR, content=b"garbage")
++    assert r.status_code == 200 and r.json()["status"] == "approved"
++
++
++# ---- step 7: approve, not within limit, no manager --------------------------
++def test_spec003_ac4_step7_no_manager_over_limit(svc):
++    """SPEC-003-AC4 step 7"""
++    e = submit(svc, amount="100000.01")
++    approve(svc, e["id"], MGR)
++    approve(svc, e["id"], VP)
++    refused(svc, "approve", e["id"], CEO, 403, "forbidden")
++
++
++def test_spec003_ac4_step7_after_step_6_not_applicable_to_reject(svc):
++    """SPEC-003-AC4 step 7 applies to approve only; reject at the top succeeds."""
++    e = submit(svc, amount="100000.01")
++    approve(svc, e["id"], MGR)
++    approve(svc, e["id"], VP)
++    r = reject(svc, e["id"], CEO, {"reason": "over"})
++    assert r.status_code == 200 and r.json()["status"] == "rejected"
++    assert [x["event"] for x in events(svc, e["id"], SUBMITTER)][-1] == "rejected"

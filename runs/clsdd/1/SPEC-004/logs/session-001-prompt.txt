@@ -1,0 +1,1 @@
+You are the BUILDER for SPEC-004 under CLAUDE.md. Implement the spec in `specs/SPEC-004/` in `app/`; the contract in `contracts/api.md` (and `contracts/SPEC-004-delta.md` if present) is binding. Tag tests `SPEC-004-AC#`, one per acceptance criterion. Put tests in `tests/fast` and `tests/integration`, and make the fast and integration suites pass.

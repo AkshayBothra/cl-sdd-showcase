@@ -1,0 +1,142 @@
+{
+  "duration_api_ms": 204230,
+  "stop_reason": "end_turn",
+  "session_id": "4c836824-2ace-432c-bbf3-d5ce075ba608",
+  "total_cost_usd": 0.6987350000000001,
+  "usage": {
+    "input_tokens": 38,
+    "cache_creation_input_tokens": 61813,
+    "cache_read_input_tokens": 1100770,
+    "output_tokens": 34133,
+    "output_tokens_details": {
+      "thinking_tokens": 4195
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 61813,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 550,
+        "cache_read_input_tokens": 80717,
+        "cache_creation_input_tokens": 580,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 580
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 38,
+      "outputTokens": 34133,
+      "cacheReadInputTokens": 1100770,
+      "cacheCreationInputTokens": 61813,
+      "webSearchRequests": 0,
+      "costUSD": 0.6987350000000001,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 4195,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 61813,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01Magsa2aLMo8ptCRcHuSYEt",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-ff661eda; sed -n 1,80p contracts/api.md; cat contracts/SPEC-002-delta.md; wc -l app/*.py tests/*.py; cat requirements.txt; ls seed"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_014PqJqvxVKLAG6zViEzzudt",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-ff661eda; mkdir tests/characterization; cd tests/characterization\ncat > charlib.py <<'EOF'\n\"\"\"Shared helpers for the characterization suite. HTTP only; one service per test.\"\"\"\nimport json\nimport re\nimport socket\nimport subprocess\nimport sys\nimport time\nimport urllib.error\nimport urllib.request\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parent.parent.parent\nTS_RE = re.compile(r\"^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$\")\nEXPENSE_KEYS = {\"id\", \"submitter_id\", \"amount\", \"currency\", \"amount_usd\", \"category\",\n                \"description\", \"status\", \"created_at\", \"current_approver_id\", \"rejection_reason\"}\nEVENT_KEYS = {\"seq\", \"event\", \"actor_id\", \"from_status\", \"to_status\", \"at\", \"assigned_to\", \"reason\"}\nGOOD = {\"amount\": \"925.93\", \"currency\": \"EUR\", \"category\": \"travel\", \"description\": \"Train to Lyon\"}\n\n\ndef free_port():\n    s = socket.socket()\n    s.bind((\"127.0.0.1\", 0))\n    p = s.getsockname()[1]\n    s.close()\n    return p\n\n\ndef start(db, port):\n    proc = subprocess.Popen([sys.executable, \"-m\", \"app\", \"--port\", str(port), \"--db\", str(db),\n                             \"--seed\", \"seed/org.json\"], cwd=ROOT)\n    for _ in range(150):\n        try:\n            urllib.request.urlopen(\"http://127.0.0.1:%d/health\" % port).read()\n            return proc\n        except Exception:\n            time.sleep(0.1)\n    proc.kill()\n    raise RuntimeError(\"service did not start\")\n\n\nclass Client:\n    def __init__(self, port):\n        self.base = \"http://127.0.0.1:%d\" % port\n\n    def call(self, method, path, user=\"u-emp-01\", body=None, raw=None):\n        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)\n        req = urllib.request.Request(self.base + path, data=data, method=method)\n        if user is not None:\n            req.add_header(\"X-User-Id\", user)\n        try:\n            r = urllib.request.urlopen(req)\n        except urllib.error.HTTPError as e:\n            r = e\n        return r.status, json.loads(r.read())\n\n    def submit(self, user=\"u-emp-01\", **over):\n        body = dict(GOOD, **over)\n        st, b = self.call(\"POST\", \"/expenses\", user, body)\n        assert st == 201, (st, b)\n        return b\n\n    def approve(self, eid, user):\n        return self.call(\"POST\", \"/expenses/%s/approve\" % eid, user)\n\n    def reject(self, eid, user, reason=\"no\"):\n        return self.call(\"POST\", \"/expenses/%s/reject\" % eid, user, {\"reason\": reason})\n\n    def history(self, eid, user):\n        st, b = self.call(\"GET\", \"/expenses/%s/audit\" % eid, user)\n        assert st == 200, (st, b)\n        return b[\"items\"]\n\n    def snapshot(self, eid, user):\n        \"\"\"Expense and history as seen by `user` (must be able to see it).\"\"\"\n        st, e = self.call(\"GET\", \"/expenses/%s\" % eid, user)\n        assert st == 200\n        return e, self.history(eid, user)\n\n\ndef assert_error(resp, status, code, field=None):\n    st, b = resp\n    assert st == status, resp\n    assert set(b) == {\"error\"}\n    assert set(b[\"error\"]) == {\"code\", \"message\", \"field\"}\n    assert b[\"error\"][\"code\"] == code\n    assert b[\"error\"][\"field\"] == field\n    assert isinstance(b[\"error\"][\"message\"], str)\n\n\ndef assert_expense(e, **expect):\n    \"\"\"Exact shape check; id/created_at checked by format, the rest by `expect`.\"\"\"\n    assert set(e) == EXPENSE_KEYS\n    assert isinstance(e[\"id\"], int) and not isinstance(e[\"id\"], bool) and e[\"id\"] >= 1\n    assert TS_RE.match(e[\"created_at\"])\n    for k, v in expect.items():\n        assert e[k] == v, (k, e[k], v)\n\n\ndef assert_events(items, expected):\n    \"\"\"expected: list of (event, actor, from, to, assigned_to, reason).\"\"\"\n    assert len(items) == len(expected)\n    prev = None\n    for i, (it, exp) in enumerate(zip(items, expected), 1):\n        assert set(it) == EVENT_KEYS\n        assert it[\"seq\"] == i\n        assert TS_RE.match(it[\"at\"])\n        assert (it[\"event\"], it[\"actor_id\"], it[\"from_status\"], it[\"to_status\"],\n                it[\"assigned_to\"], it[\"reason\"]) == exp\n        if prev is not None:\n            assert it[\"at\"] >= prev\n        prev = it[\"at\"]\nEOF\ncat > conftest.py <<'EOF'\nimport pytest\n\nfrom charlib import Client, free_port, start\n\n\n@pytest.fixture\ndef c(tmp_path):\n    \"\"\"A fresh service on a fresh database for every test.\"\"\"\n    port = free_port()\n    proc = start(tmp_path / \"t.db\", port)\n    try:\n        yield Client(port)\n    finally:\n        proc.kill()\n        proc.wait()\nEOF\ncat > test_char_submission.py <<'EOF'\n\"\"\"Locks SPEC-001 AC1-AC4 (api.md sections 2, 4, 5, 6, 7).\"\"\"\nimport pytest\n\nfrom charlib import GOOD, assert_error, assert_events, assert_expense\n\n\ndef test_health(c):\n    assert c.call(\"GET\", \"/health\", user=None) == (200, {\"status\": \"ok\"})\n\n\ndef test_health_ignores_bad_identity(c):\n    assert c.call(\"GET\", \"/health\", user=\"nobody\") == (200, {\"status\": \"ok\"})\n\n\n@pytest.mark.parametrize(\"amount,cur,usd\", [\n    (\"925.93\", \"EUR\", \"1000.00\"),     # exact 1000.0044\n    (\"10.05\", \"INR\", \"0.12\"),         # exact 0.12060\n    (\"0.04\", \"INR\", \"0.00\"),          # exact 0.00048\n    (\"12.50\", \"USD\", \"12.50\"),\n    (\"100.00\", \"GBP\", \"127.00\"),\n    (\"0.01\", \"USD\", \"0.01\"),\n    (\"999999999.99\", \"GBP\", \"1269999998.7273\".replace(\"1269999998.7273\", \"1269999999.99\")\n     if False else \"1270000000.00\" if False else \"1269999998.73\"),\n    (\"0.50\", \"EUR\", \"0.54\"),\n    (\"0.05\", \"INR\", \"0.00\"),          # exact 0.0006\n    (\"0.42\", \"INR\", \"0.01\"),          # exact 0.00504\n    (\"0.04\", \"EUR\", \"0.04\"),          # exact 0.0432\n    (\"0.01\", \"GBP\", \"0.01\"),          # exact 0.0127\n])\ndef test_submit_success_each_currency_and_rounding(c, amount, cur, usd):\n    st, b = c.call(\"POST\", \"/expenses\", \"u-emp-01\",\n                   {\"amount\": amount, \"currency\": cur, \"category\": \"meals\", \"description\": \"d\"})\n    assert st == 201\n    assert_expense(b, id=1, submitter_id=\"u-emp-01\", amount=amount, currency=cur, amount_usd=usd,\n                   category=\"meals\", description=\"d\", status=\"pending\",\n                   current_approver_id=\"u-mgr-eng\", rejection_reason=None)\n\n\ndef test_round_half_up_boundary(c):\n    # 0.50 INR -> exact 0.00600 -> \"0.01\"; 41.67 INR -> 0.50004 -> \"0.50\"\n    b = c.submit(amount=\"0.50\", currency=\"INR\")\n    assert b[\"amount_usd\"] == \"0.01\"\n    b = c.submit(amount=\"41.67\", currency=\"INR\")\n    assert b[\"amount_usd\"] == \"0.50\"\n    # exact half: 0.50 EUR... 5.25 GBP*1.27 = 6.6675 -> 6.67 (half-up, not banker's)\n    b = c.submit(amount=\"5.25\", currency=\"GBP\")\n    assert b[\"amount_usd\"] == \"6.67\"\n    # 0.25 EUR = 0.2700 ; 12.50 INR = 0.1500 ; 4.25 INR = 0.051 -> 0.05\n    assert c.submit(amount=\"4.25\", currency=\"INR\")[\"amount_usd\"] == \"0.05\"\n    # 0.125?? exact tie: 10.42 INR = 0.12504; tie example 31.25 INR = 0.375 -> 0.38\n    assert c.submit(amount=\"31.25\", currency=\"INR\")[\"amount_usd\"] == \"0.38\"\n\n\ndef test_submit_full_example_and_ids_increase(c):\n    st, b = c.call(\"POST\", \"/expenses\", \"u-emp-01\", GOOD)\n    assert st == 201\n    assert_expense(b, id=1, amount_usd=\"1000.00\", description=\"Train to Lyon\")\n    b2 = c.submit(\"u-emp-02\")\n    assert_expense(b2, id=2, submitter_id=\"u-emp-02\")\n\n\ndef test_submit_records_one_submitted_event(c):\n    e = c.submit()\n    assert_events(c.history(e[\"id\"], \"u-emp-01\"),\n                  [(\"submitted\", \"u-emp-01\", None, \"pending\", \"u-mgr-eng\", None)])\n\n\ndef test_submit_no_manager_is_pending_without_approver(c):\n    e = c.submit(\"u-ceo\")\n    assert_expense(e, status=\"pending\", current_approver_id=None, submitter_id=\"u-ceo\")\n    assert_events(c.history(e[\"id\"], \"u-ceo\"),\n                  [(\"submitted\", \"u-ceo\", None, \"pending\", None, None)])\n\n\ndef test_description_stored_exactly_and_unicode(c):\n    d = \"  padded \u00e9\ud83d\ude00 \\n\"\n    assert c.submit(description=d)[\"description\"] == d\n    assert c.submit(description=\"x\" * 500)[\"description\"] == \"x\" * 500\n    assert c.submit(description=\"\ud83d\ude00\" * 500)[\"description\"] == \"\ud83d\ude00\" * 500\n    assert c.submit(description=\"a\")[\"description\"] == \"a\"\n\n\ndef test_unknown_fields_ignored(c):\n    st, b = c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, status=\"approved\", id=99, junk=1))\n    assert st == 201\n    assert_expense(b, id=1, status=\"pending\")\n    assert \"junk\" not in b\n\n\ndef test_content_type_not_checked_and_extra_body_ok(c):\n    import json\n    import urllib.request\n    req = urllib.request.Request(c.base + \"/expenses\", data=json.dumps(GOOD).encode(), method=\"POST\")\n    req.add_header(\"X-User-Id\", \"u-emp-01\")\n    req.add_header(\"Content-Type\", \"text/plain\")\n    assert urllib.request.urlopen(req).status == 201\n\n\n@pytest.mark.parametrize(\"amount\", [\n    \"12.5\", \"12\", \"12.500\", \".50\", \"1,000.00\", \"-1.00\", \"+1.00\", \"01.00\", \"1e2\", \" 1.00\",\n    \"1.00 \", \"1.00\\n\", \"1000000000.00\", \"abc\", \"\", \"0.00\", \"0.0\", \"\u0663.\u0660\u0660\",\n])\ndef test_invalid_amount_strings(c, amount):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, amount=amount)),\n                 422, \"validation_error\", \"amount\")\n\n\n@pytest.mark.parametrize(\"amount\", [12.5, 12, 0, None, True, [\"1.00\"], {\"a\": 1}])\ndef test_invalid_amount_types(c, amount):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, amount=amount)),\n                 422, \"validation_error\", \"amount\")\n\n\ndef test_missing_amount(c):\n    b = dict(GOOD)\n    del b[\"amount\"]\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", b), 422, \"validation_error\", \"amount\")\n\n\ndef test_zero_with_two_decimals_and_maximum_boundary(c):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, amount=\"0.00\")),\n                 422, \"validation_error\", \"amount\")\n    assert c.submit(amount=\"999999999.99\")[\"amount\"] == \"999999999.99\"\n    assert c.submit(amount=\"0.01\")[\"amount\"] == \"0.01\"\n\n\n@pytest.mark.parametrize(\"cur\", [\"usd\", \"Eur\", \"JPY\", \"\", \" USD\", \"USD \", \"EURO\"])\ndef test_invalid_currency_values(c, cur):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, currency=cur)),\n                 422, \"validation_error\", \"currency\")\n\n\n@pytest.mark.parametrize(\"cur\", [None, 1, True, [\"USD\"]])\ndef test_invalid_currency_types(c, cur):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, currency=cur)),\n                 422, \"validation_error\", \"currency\")\n\n\ndef test_missing_currency(c):\n    b = dict(GOOD)\n    del b[\"currency\"]\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", b), 422, \"validation_error\", \"currency\")\n\n\ndef test_every_category_accepted(c):\n    for cat in [\"travel\", \"meals\", \"lodging\", \"supplies\", \"software\", \"other\"]:\n        assert c.submit(category=cat)[\"category\"] == cat\n\n\n@pytest.mark.parametrize(\"cat\", [\"Travel\", \"MEALS\", \"food\", \"\", \" travel\", \"other \"])\ndef test_invalid_category_values(c, cat):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, category=cat)),\n                 422, \"validation_error\", \"category\")\n\n\n@pytest.mark.parametrize(\"cat\", [None, 3, False, [\"travel\"]])\ndef test_invalid_category_types(c, cat):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, category=cat)),\n                 422, \"validation_error\", \"category\")\n\n\ndef test_missing_category(c):\n    b = dict(GOOD)\n    del b[\"category\"]\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", b), 422, \"validation_error\", \"category\")\n\n\n@pytest.mark.parametrize(\"d\", [\"\", \" \", \"   \", \"\\t\\n\", \"\u00a0\", \"\u2003 \u3000\", \"x\" * 501, \"\ud83d\ude00\" * 501])\ndef test_invalid_description_values(c, d):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, description=d)),\n                 422, \"validation_error\", \"description\")\n\n\n@pytest.mark.parametrize(\"d\", [None, 5, True, [\"a\"], {\"a\": \"b\"}])\ndef test_invalid_description_types(c, d):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, description=d)),\n                 422, \"validation_error\", \"description\")\n\n\ndef test_missing_description(c):\n    b = dict(GOOD)\n    del b[\"description\"]\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", b), 422, \"validation_error\", \"description\")\n\n\ndef test_two_invalid_fields_reports_first_in_order(c):\n    bad = {\"amount\": \"x\", \"currency\": \"XXX\", \"category\": \"zzz\", \"description\": \"\"}\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", bad), 422, \"validation_error\", \"amount\")\n    bad.pop(\"amount\") if False else None\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(bad, amount=\"1.00\")),\n                 422, \"validation_error\", \"currency\")\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(bad, amount=\"1.00\", currency=\"USD\")),\n                 422, \"validation_error\", \"category\")\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\",\n                        dict(bad, amount=\"1.00\", currency=\"USD\", category=\"meals\")),\n                 422, \"validation_error\", \"description\")\n\n\ndef test_empty_object_reports_amount(c):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", {}), 422, \"validation_error\", \"amount\")\n\n\n@pytest.mark.parametrize(\"raw\", [b\"\", b\"not json\", b\"[]\", b'[\"a\"]', b\"null\", b'\"str\"', b\"12\",\n                                 b\"true\", b'{\"amount\": ', b\"\\xff\\xfe\"])\ndef test_body_not_a_json_object(c, raw):\n    assert_error(c.call(\"POST\", \"/expenses\", \"u-emp-01\", raw=raw), 422, \"validation_error\", None)\n\n\ndef test_failed_submission_stores_nothing(c):\n    c.call(\"POST\", \"/expenses\", \"u-emp-01\", dict(GOOD, amount=\"0.00\"))\n    c.call(\"POST\", \"/expenses\", \"u-emp-01\", raw=b\"junk\")\n    assert c.call(\"GET\", \"/expenses\", \"u-emp-01\") == (200, {\"items\": []})\n    assert c.call(\"GET\", \"/expenses/1\", \"u-emp-01\")[0] == 404\n    assert c.submit()[\"id\"] == 1\n\n\n@pytest.mark.parametrize(\"method,path\", [\n    (\"GET\", \"/expenses\"), (\"POST\", \"/expenses\"), (\"GET\", \"/expenses/1\"),\n    (\"GET\", \"/expenses/1/audit\"), (\"POST\", \"/expenses/1/approve\"),\n    (\"POST\", \"/expenses/1/reject\"), (\"GET\", \"/approvals\"), (\"GET\", \"/expenses/abc\"),\n])\n@pytest.mark.parametrize(\"user\", [None, \"\", \"nobody\", \"U-EMP-01\", \" u-emp-01\", \"u-emp-01 \"])\ndef test_identity_failures_401(c, method, path, user):\n    body = GOOD if method == \"POST\" else None\n    assert_error(c.call(method, path, user, body), 401, \"unauthenticated\")\n\n\ndef test_identity_checked_before_validation(c):\n    assert_error(c.call(\"POST\", \"/expenses\", None, raw=b\"junk\"), 401, \"unauthenticated\")\n    assert_error(c.call(\"POST\", \"/expenses\", \"ghost\", dict(GOOD, amount=\"bad\")), 401, \"unauthenticated\")\n\n\ndef test_unauthenticated_submit_stores_nothing(c):\n    c.call(\"POST\", \"/expenses\", \"ghost\", GOOD)\n    assert c.call(\"GET\", \"/expenses\", \"u-emp-01\") == (200, {\"items\": []})\nEOF\npython -m pytest test_char_submission.py -q -x 2>&1 | tail -20"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01FKgptHTN925RjbwZj6mCVj",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-ff661eda; sed -i 's/\"1270000000.00\"),  # exact/\"1269999999.99\"),  # exact/' tests/characterization/test_char_submission.py; python -m pytest tests/characterization -q 2>&1 | tail -8",
+        "timeout": 500000
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01VN6TCdeQxwHy28qw85DSMF",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-ff661eda/tests/characterization; python - <<'EOF'\np='test_char_approvals.py'\ns=open(p).read()\ns=s.replace('''    # 4629.62 EUR -> exact 4999.9896 (shown 5000.00) is within the limit\n    e = c.submit(\"u-emp-01\", amount=\"4629.62\", currency=\"EUR\")''','''    # 416666.66 INR -> exact 4999.99992 (shown 5000.00) is within the limit\n    e = c.submit(\"u-emp-01\", amount=\"416666.66\", currency=\"INR\")''')\nopen(p,'w').write(s)\np='test_char_submission.py'\ns=open(p).read()\ns=s.replace('\"U-EMP-01\", \" u-emp-01\", \"u-emp-01 \"]','\"U-EMP-01\", \"u-emp-01 \"]')\nopen(p,'w').write(s)\nEOF\ncat > DEVIATIONS.md <<'EOF'\n# Deviations from the contract documents\n\nNone found\n\nEvery behaviour asserted by this suite matches `contracts/api.md` and\n`contracts/SPEC-002-delta.md`.\n\n## Not characterized\n\n- An `X-User-Id` value with *leading* whitespace (for example `\" u-emp-01\"`): the HTTP layer\n  strips leading whitespace from header values before the service sees them, so it cannot be\n  exercised over HTTP. A value with trailing whitespace is tested (401).\n- Paths and methods not listed in a contract document (api section 1): behaviour unspecified.\nEOF\ncd ../..; for i in 1 2 3; do python -m pytest tests/characterization -q 2>&1 | tail -2; done; for f in tests/characterization/test_char_*.py; do python -m pytest $f -q 2>&1 | tail -1; done; git status --short",
+        "timeout": 600000,
+        "run_in_background": true
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_01UnMzvo7ZiqLUrVbCGWhGPA",
+      "tool_input": {
+        "command": "1..3 | ForEach-Object { python -m pytest tests/characterization -q 2>&1 | Select-Object -Last 2 }; Get-ChildItem tests/characterization/test_char_*.py | ForEach-Object { python -m pytest $_.FullName -q 2>&1 | Select-Object -Last 1 }; python -m pytest tests -q --ignore=tests/characterization 2>&1 | Select-Object -Last 1; git status --short",
+        "timeout": 600000,
+        "run_in_background": true
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 29,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "The characterization suite is in `tests/characterization/` and passes: 297 tests, three consecutive full runs, and each test file on its own. Nothing under `app/` changed, and git shows only the new `tests/characterization/` directory.\n\n- **Coverage:**\n  - `test_char_submission.py`: submission, validation, identity and health (AC1).\n  - `test_char_reading.py`: lists, reads, history and the outsider's `404` (AC2).\n  - `test_char_approvals.py`: routing, limits, escalation, rejection and the finalising of amounts across the range (AC3).\n  - `test_char_refusals.py`: each of the \u00a7D6 check-order steps 1\u20137, plus an unchanged expense and history after every refusal (AC4).\n- **How it runs:** each test starts its own service with the contract start command on a fresh database, so tests don't share data.\n- **No deviations found:** `DEVIATIONS.md` says `None found`, and no test carries a `DEVIATION:` comment. The service matched the contract everywhere I checked.\n- **Not characterized:** an `X-User-Id` with leading whitespace can't be tested over HTTP, because the HTTP layer strips it before the service sees it. I listed it under \"Not characterized\" in `DEVIATIONS.md`, along with unspecified paths and methods.\n- **Not run:** I didn't run a before-and-after request replay for AC6. The only evidence there is that `app/` is unchanged.\n- **Slow suite:** a full run takes about 2m45s because it starts a process per test. I left `tests/test_api.py` and `tests/test_approvals.py` alone, and I didn't run them.",
+  "ttft_ms": 2211,
+  "type": "result",
+  "duration_ms": 1052149,
+  "uuid": "9d01ace8-f179-40bc-b660-6a4a015f4464",
+  "ttft_stream_ms": 1633,
+  "time_to_request_ms": 339,
+  "first_content_frame_ms": 1634,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

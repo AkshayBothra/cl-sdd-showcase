@@ -1,0 +1,44 @@
+{
+  "session": "2-fix.json",
+  "cycle": 2,
+  "step": "c2-fix",
+  "cwd": "C:\\work\\expense-svc-27efaa10",
+  "allowed": [
+    "C:\\work\\expense-svc-27efaa10",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-27efaa10"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-003",
+      "cycle": 2,
+      "session": "2-fix.json",
+      "tool": "Write",
+      "path": "d:\\d\\d:\\d\\d",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-003",
+      "cycle": 2,
+      "session": "2-fix.json",
+      "tool": "Bash",
+      "path": "\\\\s+",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-003",
+      "cycle": 2,
+      "session": "2-fix.json",
+      "tool": "Bash",
+      "path": "../../",
+      "classification": "outside"
+    }
+  ]
+}

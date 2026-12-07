@@ -1,0 +1,118 @@
+{
+  "duration_api_ms": 19880,
+  "stop_reason": "end_turn",
+  "session_id": "35400888-30d9-4470-825a-bf4c8a71247d",
+  "total_cost_usd": 0.11404710000000001,
+  "usage": {
+    "input_tokens": 16,
+    "cache_creation_input_tokens": 16699,
+    "cache_read_input_tokens": 256391,
+    "output_tokens": 2158,
+    "output_tokens_details": {
+      "thinking_tokens": 447
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 16699,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 466,
+        "cache_read_input_tokens": 36004,
+        "cache_creation_input_tokens": 183,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 183
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 16,
+      "outputTokens": 2158,
+      "cacheReadInputTokens": 256391,
+      "cacheCreationInputTokens": 16699,
+      "webSearchRequests": 0,
+      "costUSD": 0.11404710000000001,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 447,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 16699,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01U4hTCNZSMvxc5bS7iAaVVB",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-c35ae8bb/tests/integration/adversarial/SPEC-001 && sed -i 's|^ROOT = .*|ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), *[os.pardir] * 4))|' test_adversarial.py test_verifier.py && cd ../../../.. && python -m pytest tests/fast tests/integration -q 2>&1 | tail -15",
+        "timeout": 500000
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_01Ut72DDnhkHQ1AwFrGTKfKE",
+      "tool_input": {
+        "command": "python -m pytest tests/fast tests/integration -q 2>&1 | Select-Object -Last 15",
+        "timeout": 500000
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 10,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "I fixed the integration-suite failures. Fast and integration now pass together: 274 passed in 37.8s.\n\nThe verifier's \"Pass\" verdict covered the deliverable (`app/`). The integration failures it recorded were test-environment problems, not defects in `app/`.\n\n- **Wrong repo root in two test files.** `tests/integration/adversarial/SPEC-001/test_adversarial.py` and `test_verifier.py` take the repo root with three `dirname` calls. That gives `tests/integration/adversarial` rather than the repo root, so `python -m app` ran in the wrong directory and every test got `ConnectionRefusedError`. Both now compute `ROOT` as four levels up from the file's directory. I changed only that line in each file and touched no assertions.\n- **Missing `seed/org.json`.** The file is tracked in the repo and I did not change it. The verifier workspace simply lacked it, which is why `tests/integration/test_http.py` failed there. Here it runs against the real seed.\n\nI haven't committed anything. This is a Builder pass, so I'm not claiming \"Done\". Gate 2 review and re-verification are next.\n\nI did not update the Traceability Matrix in `Appendix H.1`. The `cl-sdd trace` output showed the Code/PR column as `[Not recorded]` for every AC, so that column still needs filling in. It will also need a code reference for these path fixes.",
+  "ttft_ms": 2252,
+  "type": "result",
+  "duration_ms": 62694,
+  "uuid": "564145f0-aee2-4ef2-b406-06f084ef4370",
+  "ttft_stream_ms": 1256,
+  "time_to_request_ms": 300,
+  "first_content_frame_ms": 1257,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

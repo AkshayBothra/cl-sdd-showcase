@@ -1,0 +1,116 @@
+{
+  "duration_api_ms": 75098,
+  "stop_reason": "end_turn",
+  "session_id": "3dc51d39-f724-4091-be50-10eda6bd3ade",
+  "total_cost_usd": 0.33890539999999997,
+  "usage": {
+    "input_tokens": 16,
+    "cache_creation_input_tokens": 41710,
+    "cache_read_input_tokens": 332734,
+    "output_tokens": 13876,
+    "output_tokens_details": {
+      "thinking_tokens": 485
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 41710,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 721,
+        "cache_read_input_tokens": 61074,
+        "cache_creation_input_tokens": 120,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 120
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 16,
+      "outputTokens": 13876,
+      "cacheReadInputTokens": 332734,
+      "cacheCreationInputTokens": 41710,
+      "webSearchRequests": 0,
+      "costUSD": 0.33890539999999997,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 485,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 41710,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01DheYTLsKjbrurkme9G8N7R",
+      "tool_input": {
+        "command": "cat > tests/test_approvals.py <<'EOF'\nimport pytest\n\nfrom test_api import Client, free_port, start\n\nimport sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parent))\n\n\ndef exp(amount=\"100.00\", currency=\"USD\"):\n    return {\"amount\": amount, \"currency\": currency, \"category\": \"travel\", \"description\": \"t\"}\n\n\n@pytest.fixture(scope=\"module\")\ndef c(tmp_path_factory):\n    db = tmp_path_factory.mktemp(\"a\") / \"a.db\"\n    port = free_port()\n    proc = start(db, port)\n    yield Client(port)\n    proc.kill()\n    proc.wait()\n\n\ndef submit(c, user=\"u-emp-01\", **kw):\n    s, b = c.call(\"POST\", \"/expenses\", user=user, body=exp(**kw))\n    assert s == 201\n    return b[\"id\"], b\n\n\ndef act(c, user, i, what, body=None, raw=None):\n    return c.call(\"POST\", \"/expenses/%s/%s\" % (i, what), user=user, body=body, raw=raw)\n\n\ndef assert_err(r, status, code, field=None):\n    assert r[0] == status and r[1][\"error\"][\"code\"] == code and r[1][\"error\"][\"field\"] == field\n\n\ndef snapshot(c, user, i):\n    return c.call(\"GET\", \"/expenses/%d\" % i, user=user), c.call(\"GET\", \"/expenses/%d/audit\" % i, user=user)\n\n\ndef test_routing_and_approvals_list(c):\n    i, b = submit(c)\n    assert b[\"current_approver_id\"] == \"u-mgr-eng\" and b[\"rejection_reason\"] is None\n    ev = c.call(\"GET\", \"/expenses/%d/audit\" % i)[1][\"items\"][0]\n    assert ev[\"assigned_to\"] == \"u-mgr-eng\" and ev[\"reason\"] is None\n    s, a = c.call(\"GET\", \"/approvals\", user=\"u-mgr-eng\")\n    ids = [x[\"id\"] for x in a[\"items\"]]\n    assert s == 200 and i in ids and ids == sorted(ids)\n    assert all(x[\"status\"] == \"pending\" and x[\"current_approver_id\"] == \"u-mgr-eng\" for x in a[\"items\"])\n    assert c.call(\"GET\", \"/approvals\", user=\"u-emp-01\")[1] == {\"items\": []}\n    assert c.call(\"GET\", \"/approvals\", user=None)[0] == 401\n\n\ndef test_no_manager(c):\n    i, b = submit(c, user=\"u-ceo\")\n    assert b[\"current_approver_id\"] is None\n    assert c.call(\"GET\", \"/expenses/%d/audit\" % i, user=\"u-ceo\")[1][\"items\"][0][\"assigned_to\"] is None\n    before = snapshot(c, \"u-ceo\", i)\n    for who in (\"u-ceo\",):\n        for w in (\"approve\", \"reject\"):\n            assert_err(act(c, who, i, w, {\"reason\": \"x\"}), 403, \"forbidden\")\n    assert snapshot(c, \"u-ceo\", i) == before\n\n\n@pytest.mark.parametrize(\"amount,cur,expected\", [\n    (\"5000.00\", \"USD\", \"approved\"), (\"5000.01\", \"USD\", \"pending\"),\n    (\"4629.62\", \"EUR\", \"approved\"), (\"4629.63\", \"EUR\", \"pending\")])\ndef test_limit_boundary(c, amount, cur, expected):\n    i, _ = submit(c, amount=amount, currency=cur)\n    s, b = act(c, \"u-mgr-eng\", i, \"approve\")\n    assert s == 200 and b[\"status\"] == expected\n    ev = c.call(\"GET\", \"/expenses/%d/audit\" % i)[1][\"items\"][-1]\n    if expected == \"approved\":\n        assert b[\"current_approver_id\"] is None\n        assert (ev[\"seq\"], ev[\"event\"], ev[\"actor_id\"], ev[\"from_status\"], ev[\"to_status\"],\n                ev[\"assigned_to\"]) == (2, \"approved\", \"u-mgr-eng\", \"pending\", \"approved\", None)\n    else:\n        assert b[\"current_approver_id\"] == \"u-vp-ops\"\n        assert (ev[\"event\"], ev[\"actor_id\"], ev[\"assigned_to\"], ev[\"to_status\"]) == (\n            \"escalated\", \"u-mgr-eng\", \"u-vp-ops\", \"pending\")\n\n\ndef test_zero_limit_escalates_and_climb(c):\n    i, _ = submit(c, user=\"u-emp-06\", amount=\"1.00\")\n    s, b = act(c, \"u-mgr-zero\", i, \"approve\")\n    assert s == 200 and b[\"status\"] == \"pending\" and b[\"current_approver_id\"] == \"u-mgr-eng\"\n    s, b = act(c, \"u-mgr-eng\", i, \"approve\")\n    assert b[\"status\"] == \"approved\"\n    evs = c.call(\"GET\", \"/expenses/%d/audit\" % i, user=\"u-emp-06\")[1][\"items\"]\n    assert [e[\"event\"] for e in evs] == [\"submitted\", \"escalated\", \"approved\"]\n    assert [e[\"seq\"] for e in evs] == [1, 2, 3]\n    assert all(evs[k][\"at\"] <= evs[k + 1][\"at\"] for k in range(2))\n    assert c.call(\"GET\", \"/expenses/%d\" % i, user=\"u-ceo\")[0] == 200\n\n\ndef test_top_not_within_limit(c):\n    i, _ = submit(c, amount=\"150000.00\")\n    act(c, \"u-mgr-eng\", i, \"approve\")\n    act(c, \"u-vp-ops\", i, \"approve\")\n    before = snapshot(c, \"u-ceo\", i)\n    assert before[0][1][\"current_approver_id\"] == \"u-ceo\"\n    assert_err(act(c, \"u-ceo\", i, \"approve\"), 403, \"forbidden\")\n    assert snapshot(c, \"u-ceo\", i) == before\n    s, b = act(c, \"u-ceo\", i, \"reject\", {\"reason\": \"too much\"})\n    assert s == 200 and b[\"status\"] == \"rejected\"\n\n\ndef test_reject(c):\n    i, _ = submit(c, amount=\"999999.00\")\n    s, b = act(c, \"u-mgr-eng\", i, \"reject\", {\"reason\": \"  no  \"})\n    assert s == 200 and b[\"status\"] == \"rejected\" and b[\"current_approver_id\"] is None\n    assert b[\"rejection_reason\"] == \"  no  \"\n    ev = c.call(\"GET\", \"/expenses/%d/audit\" % i)[1][\"items\"][-1]\n    assert (ev[\"event\"], ev[\"reason\"], ev[\"assigned_to\"], ev[\"to_status\"]) == (\"rejected\", \"  no  \", None, \"rejected\")\n    assert c.call(\"GET\", \"/approvals\", user=\"u-mgr-eng\")[1][\"items\"] == [] or i not in [\n        x[\"id\"] for x in c.call(\"GET\", \"/approvals\", user=\"u-mgr-eng\")[1][\"items\"]]\n\n\n@pytest.mark.parametrize(\"body,raw,field\", [\n    ({}, None, \"reason\"), ({\"reason\": \"\"}, None, \"reason\"), ({\"reason\": \"   \"}, None, \"reason\"),\n    ({\"reason\": None}, None, \"reason\"), ({\"reason\": \"a\" * 501}, None, \"reason\"),\n    ({\"reason\": 5}, None, \"reason\"), (None, b\"\", None), (None, b\"nope\", None), (None, b\"[1]\", None)])\ndef test_bad_reason(c, body, raw, field):\n    i, _ = submit(c)\n    before = snapshot(c, \"u-emp-01\", i)\n    assert_err(act(c, \"u-mgr-eng\", i, \"reject\", body, raw), 422, \"validation_error\", field)\n    assert snapshot(c, \"u-emp-01\", i) == before\n    assert act(c, \"u-mgr-eng\", i, \"reject\", {\"reason\": \"a\" * 500})[0] == 200\n\n\ndef test_forbidden_cases(c):\n    i, _ = submit(c, amount=\"6000.00\")\n    before = snapshot(c, \"u-emp-01\", i)\n    for w in (\"approve\", \"reject\"):\n        assert_err(act(c, \"u-emp-01\", i, w, {\"reason\": \"x\"}), 403, \"forbidden\")   # submitter\n        assert_err(act(c, \"u-vp-ops\", i, w, {\"reason\": \"x\"}), 403, \"forbidden\")   # not reached yet\n        assert_err(act(c, \"u-ceo\", i, w, {\"reason\": \"x\"}), 403, \"forbidden\")\n        # check order: forbidden before reason validation\n        assert_err(act(c, \"u-vp-ops\", i, w, raw=b\"junk\"), 403, \"forbidden\")\n    assert snapshot(c, \"u-emp-01\", i) == before\n    act(c, \"u-mgr-eng\", i, \"approve\")  # escalate\n    for w in (\"approve\", \"reject\"):\n        assert_err(act(c, \"u-mgr-eng\", i, w, {\"reason\": \"x\"}), 403, \"forbidden\")\n\n\ndef test_final_states(c):\n    for how in (\"approve\", \"reject\"):\n        i, _ = submit(c)\n        assert act(c, \"u-mgr-eng\", i, how, {\"reason\": \"r\"})[0] == 200\n        before = snapshot(c, \"u-emp-01\", i)\n        for w in (\"approve\", \"reject\"):\n            for who in (\"u-mgr-eng\", \"u-vp-ops\", \"u-ceo\"):\n                assert_err(act(c, who, i, w, {\"reason\": \"r\"}), 409, \"invalid_state\")\n            assert_err(act(c, \"u-emp-01\", i, w, {\"reason\": \"r\"}), 403, \"forbidden\")\n        assert snapshot(c, \"u-emp-01\", i) == before\n\n\ndef test_visibility(c):\n    i, _ = submit(c, user=\"u-emp-01\")\n    for u in (\"u-emp-01\", \"u-mgr-eng\", \"u-vp-ops\", \"u-ceo\"):\n        assert c.call(\"GET\", \"/expenses/%d\" % i, user=u)[0] == 200\n        assert c.call(\"GET\", \"/expenses/%d/audit\" % i, user=u)[0] == 200\n    before = snapshot(c, \"u-emp-01\", i)\n    for u in (\"u-emp-02\", \"u-mgr-fin\", \"u-mgr-zero\", \"u-emp-05\"):\n        assert_err(c.call(\"GET\", \"/expenses/%d\" % i, user=u), 404, \"not_found\")\n        assert_err(c.call(\"GET\", \"/expenses/%d/audit\" % i, user=u), 404, \"not_found\")\n        assert_err(act(c, u, i, \"approve\"), 404, \"not_found\")\n        assert_err(act(c, u, i, \"reject\", {\"reason\": \"x\"}), 404, \"not_found\")\n    assert_err(act(c, \"u-ceo\", 99999, \"approve\"), 404, \"not_found\")\n    assert_err(act(c, \"u-ceo\", \"abc\", \"reject\", {\"reason\": \"x\"}), 404, \"not_found\")\n    assert act(c, None, i, \"approve\")[0] == 401\n    assert snapshot(c, \"u-emp-01\", i) == before\n    # GET /expenses still only own submissions\n    assert all(x[\"submitter_id\"] == \"u-mgr-eng\" for x in c.call(\"GET\", \"/expenses\", user=\"u-mgr-eng\")[1][\"items\"])\n\n\ndef test_restart_persists_approvals(tmp_path):\n    db, port = tmp_path / \"p.db\", free_port()\n    p = start(db, port)\n    try:\n        cl = Client(port)\n        i, _ = submit(cl, amount=\"6000.00\")\n        act(cl, \"u-mgr-eng\", i, \"approve\")\n    finally:\n        p.kill()\n        p.wait()\n    p = start(db, port)\n    try:\n        cl = Client(port)\n        assert cl.call(\"GET\", \"/expenses/%d\" % i)[1][\"current_approver_id\"] == \"u-vp-ops\"\n        assert len(cl.call(\"GET\", \"/expenses/%d/audit\" % i)[1][\"items\"]) == 2\n    finally:\n        p.kill()\n        p.wait()\nEOF\npython -m pytest -q 2>&1 | tail -20"
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_0191pFzJLKnN9hqtrs3b2xuv",
+      "tool_input": {
+        "command": "python -m pytest -q 2>&1 | Select-Object -Last 25"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 16,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-002 is implemented in `app/`, and `python -m pytest` passes all 59 tests: the 33 existing ones and 26 new ones in `tests/test_approvals.py`. I didn't commit anything.\n\nThe two contract documents (`contracts/SPEC-002-delta.md` and `specs/SPEC-002/contract-delta.md`) are identical, so there was no conflict to resolve.\n\n- **Core changes (`app/core.py`):**\n  - Routing at submission, `current_approver_id` and `rejection_reason`.\n  - Visibility widened to the submitter's management chain.\n  - Approve with a limit check on the exact USD amount (the unrounded `amount \u00d7 fx`), including the escalation path.\n  - Reject with its reason validation.\n  - The new `assigned_to` and `reason` fields on events.\n- **Atomicity:** each approve, reject or escalate updates the expense and records its event in a single transaction.\n- **Server changes (`app/server.py`):** it now serves `POST /expenses/{id}/approve`, `POST /expenses/{id}/reject` and `GET /approvals`.\n- **Check order:** approve and reject follow the \u00a7D6 order, 404, then 403 for the submitter, 409, 403 for a non-current approver, 422 for a bad reason, and 403 for a top-of-chain approver over their limit.\n- **Database migration:** I added a small step that adds the new columns to an existing database file. The spec says the release starts from an empty database, so this only matters for a database created before this change.\n- **New tests:** they cover:\n  - Routing and the approvals list.\n  - The limit boundary, including 4629.62 EUR and 4629.63 EUR against a 5000.00 limit.\n  - A limit of `\"0\"`.\n  - Escalation up the chain.\n  - A top-of-chain approver over their limit.\n  - Invalid reject reasons.\n  - Self-approval, a manager acting twice, and a higher manager acting early.\n  - Already-final expenses.\n  - Visibility.\n  - Survival across a restart.",
+  "ttft_ms": 1665,
+  "type": "result",
+  "duration_ms": 84114,
+  "uuid": "ad0331bb-f88e-4c81-9bbe-92919e9444e7",
+  "ttft_stream_ms": 1338,
+  "time_to_request_ms": 333,
+  "first_content_frame_ms": 1339,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

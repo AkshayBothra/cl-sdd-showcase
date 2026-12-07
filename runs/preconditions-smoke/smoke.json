@@ -1,0 +1,65 @@
+{
+  "isolated": true,
+  "problems": [],
+  "exit_code": 0,
+  "claude_version": "2.1.337 (Claude Code)",
+  "builtin_plugins_seen": [
+    "cc-plugin-agents-md",
+    "cc-plugin-telemetry",
+    "cc-plugin-privacy",
+    "cc-plugin-plugin-authoring",
+    "cc-plugin-verbs"
+  ],
+  "duration_s": 3.06,
+  "argv_tail": [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--model",
+    "claude-sonnet-5-5",
+    "--max-budget-usd",
+    "5.0",
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    "Read,Write,Edit,Glob,Grep,Bash(python:*),Bash(pytest:*),Bash(curl:*)",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\":{}}",
+    "--verbose"
+  ],
+  "assistant_models": [
+    "claude-sonnet-5-5"
+  ],
+  "result_text": "READY",
+  "cost_usd": 0.025130800000000002,
+  "num_turns": 1,
+  "result_is_error": false,
+  "config_dir_files_after": [
+    ".claude.json",
+    "backups/.claude.json.backup.1796614892668",
+    "plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json",
+    "policy-limits.json",
+    "policy-limits.json.signature.json",
+    "policy-limits.json.stamp.json",
+    "projects/C--work-dry-smoke-eed220cb/390fc3e6-75a1-4cc0-bb20-d9435cab2459.jsonl",
+    "remote-settings.json",
+    "remote-settings.json.synced-at",
+    "settings.json"
+  ],
+  "stderr_tail": "",
+  "event_types": [
+    "system/init",
+    "assistant/None",
+    "rate_limit_event/None",
+    "result/success"
+  ],
+  "probe": {
+    "prompt": "Quote the first line of every CLAUDE.md, AGENTS.md or memory file whose contents appear in your context. If there is none, reply with the single word NONE.",
+    "exit_code": 0,
+    "result_text": "NONE",
+    "cost_usd": 0.0179146,
+    "num_turns": 1,
+    "problems": []
+  }
+}

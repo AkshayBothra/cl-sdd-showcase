@@ -1,0 +1,36 @@
+{
+  "adapter": "claude-code",
+  "agent_verdict": "Pass",
+  "cl_sdd_version": "1.4",
+  "cost_usd": 0.4766857,
+  "deliverable_hash": "89f7a3a939c3f50e4c7b1bd50757b572c36bc7396ab9911b677e5b2ad7d62539",
+  "duration_s": 137.825,
+  "mode": "white-box",
+  "model": "claude-sonnet-5-5",
+  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
+  "session_id": "48ac95c3-c443-41bc-9429-3f7d32795348",
+  "spec_id": "SPEC-001",
+  "started_at": "2026-12-07T13:15:37Z",
+  "test_results": {
+    "fast": 0,
+    "integration": 1
+  },
+  "verdict": "Fail",
+  "workspace_files": {
+    "app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "app/__main__.py": "b4e12d43612e20d1908196a397429ba68fe1be5f854f1a6d03b94e5226f8eb15",
+    "app/money.py": "74b264283e7cef34d6729b8936b370ef3fb9f0da07aa71c7b683c94c7ba77367",
+    "app/server.py": "4d5812d06d06de68b45a6c60bd9beac7955af1ea045b1e8f9727a6f81966f930",
+    "app/store.py": "db9bb342d12c536538f2c738ee088098f859aaed5aa3a880dcfe3b4ae3033500",
+    "contracts/api.md": "4c6fe7f36f0e41722f32adc3ab11482964cd6eb57110ca905979e908841ec223",
+    "specs/SPEC-001/Appendix-B-Feature-Spec.md": "39ffcfc948faafc73d9fe33af5c7df3c4aea1891e2310709609b7033ad3c5978",
+    "specs/SPEC-001/Appendix-C-Acceptance-Criteria.md": "f0a59efe95759ed131f63292c307fa817495713c550e16e3c41a0614c389a1c2",
+    "specs/SPEC-001/Appendix-D-Test-Plan.md": "d7cc34aceccd3a2f98d794f96ec089770ee63d3eadee62ee52c7c1165549c8cb",
+    "tests/e2e/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fast/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fast/test_money_and_validation.py": "1af0fb9a4bed8c96f9c1e8dc9722eb215863b3aa3c9b197644dd49fb3be04357",
+    "tests/integration/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/integration/adversarial/SPEC-001/test_adversarial.py": "fda70f41c690c9b205c99d1c7b6175d0637b23ef1248f788a9dae6b8e819c4c2",
+    "tests/integration/test_http.py": "22d297630522ea45a26de479b043af3d39e52e4231776bda9c48762e9174555f"
+  }
+}

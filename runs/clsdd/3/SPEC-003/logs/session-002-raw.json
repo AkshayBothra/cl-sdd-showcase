@@ -1,0 +1,116 @@
+{
+  "duration_api_ms": 61769,
+  "stop_reason": "end_turn",
+  "session_id": "6bdd32e6-1b27-4077-a6b4-5c80d47a8ed1",
+  "total_cost_usd": 0.2572251,
+  "usage": {
+    "input_tokens": 38,
+    "cache_creation_input_tokens": 25653,
+    "cache_read_input_tokens": 715371,
+    "output_tokens": 8300,
+    "output_tokens_details": {
+      "thinking_tokens": 663
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 25653,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 713,
+        "cache_read_input_tokens": 44953,
+        "cache_creation_input_tokens": 188,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 188
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 38,
+      "outputTokens": 8300,
+      "cacheReadInputTokens": 715371,
+      "cacheCreationInputTokens": 25653,
+      "webSearchRequests": 0,
+      "costUSD": 0.2572251,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 663,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 25653,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_014hibBQVYKJB6hobfabDu33",
+      "tool_input": {
+        "command": "cd C:/work/expense-svc-c35ae8bb; grep -o '\"id\": \"u-[a-z-]*\"' seed/org.json | tr '\\n' ' '\ncat > tests/e2e/test_spec003_repeatability_and_parity.py <<'EOF'\n\"\"\"SPEC-003 AC5 / AC6 checks (tests tagged SPEC-003-AC5, SPEC-003-AC6).\"\"\"\nimport os\nimport re\nimport shutil\nimport subprocess\nimport sys\n\nimport httpx\nimport pytest\n\nROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\nsys.path.insert(0, os.path.join(ROOT, \"tests\", \"integration\"))\nfrom test_http import Server, VALID, free_port  # noqa: E402\n\nSUITE = \"tests/integration/test_spec003_characterization.py\"\nBASELINE = \"b249e9c\"  # commit that added SPEC-003 (app/ as delivered before this spec)\n\n\ndef run_pytest(*targets):\n    return subprocess.run([sys.executable, \"-m\", \"pytest\", \"-q\", \"-p\", \"no:cacheprovider\", *targets],\n                          cwd=ROOT, capture_output=True, text=True, timeout=600)\n\n\ndef test_SPEC_003_AC5_suite_repeatable_three_times_and_alone():\n    for _ in range(3):\n        r = run_pytest(SUITE)\n        assert r.returncode == 0, r.stdout + r.stderr\n    r = run_pytest(SUITE, \"-k\", \"AC1\")\n    assert r.returncode == 0, r.stdout + r.stderr\n\n\ndef test_SPEC_003_AC5_deviations_listed():\n    text = open(os.path.join(ROOT, \"tests\", \"characterization\", \"DEVIATIONS.md\"), encoding=\"utf-8\").read()\n    src = open(os.path.join(ROOT, SUITE), encoding=\"utf-8\").read()\n    marked = re.findall(r\"DEVIATION:\", src.replace('\"DEVIATION:\"', \"\"))\n    if marked:\n        assert \"None found\" not in text.split(\"\\n## \")[0]\n    else:\n        assert \"None found\" in text\n\n\ndef _git_baseline_app(dest):\n    os.makedirs(dest, exist_ok=True)\n    tar = subprocess.run([\"git\", \"archive\", BASELINE, \"app\"], cwd=ROOT, capture_output=True, check=True)\n    subprocess.run([\"tar\", \"-x\", \"-C\", str(dest)], input=tar.stdout, check=True)\n\n\ndef test_SPEC_003_AC6_app_unchanged_since_before_spec():\n    r = subprocess.run([\"git\", \"diff\", \"--stat\", BASELINE, \"--\", \"app\"], cwd=ROOT,\n                       capture_output=True, text=True, check=True)\n    assert r.stdout.strip() == \"\"\n\n\ndef _scrub(o):\n    if isinstance(o, dict):\n        return {k: (\"<ts>\" if k.endswith(\"_at\") or k == \"at\" else _scrub(v)) for k, v in o.items()}\n    if isinstance(o, list):\n        return [_scrub(v) for v in o]\n    return o\n\n\ndef _replay(base):\n    out = []\n    steps = [\n        (\"GET\", \"/health\", None, None),\n        (\"POST\", \"/expenses\", \"u-mgr-eng\", VALID),\n        (\"POST\", \"/expenses\", \"u-mgr-eng\", dict(VALID, amount=\"0\")),\n        (\"POST\", \"/expenses\", None, VALID),\n        (\"GET\", \"/expenses\", \"u-mgr-eng\", None),\n        (\"GET\", \"/expenses/1\", \"u-vp-ops\", None),\n        (\"GET\", \"/approvals\", \"u-vp-ops\", None),\n        (\"POST\", \"/expenses/1/approve\", \"u-mgr-eng\", None),\n        (\"POST\", \"/expenses/1/approve\", \"u-vp-ops\", None),\n        (\"GET\", \"/expenses/1/audit\", \"u-mgr-eng\", None),\n        (\"GET\", \"/expenses/1/audit\", \"u-mgr-fin\", None),\n    ]\n    for m, p, u, body in steps:\n        h = {\"X-User-Id\": u} if u else {}\n        r = httpx.request(m, base + p, headers=h, json=body, timeout=5)\n        try:\n            b = _scrub(r.json())\n        except ValueError:\n            b = r.text\n        out.append((r.status_code, b))\n    return out\n\n\ndef _start(cwd, db):\n    port = free_port()\n    proc = subprocess.Popen([sys.executable, \"-m\", \"app\", \"--port\", str(port), \"--db\", str(db),\n                             \"--seed\", os.path.join(ROOT, \"seed\", \"org.json\")], cwd=cwd)\n    import time\n    base = f\"http://127.0.0.1:{port}\"\n    end = time.time() + 10\n    while time.time() < end:\n        try:\n            if httpx.get(base + \"/health\", timeout=1).status_code == 200:\n                return proc, base\n        except httpx.HTTPError:\n            time.sleep(0.1)\n    proc.terminate()\n    raise RuntimeError(\"service did not start\")\n\n\ndef test_SPEC_003_AC6_replay_same_responses_as_baseline(tmp_path):\n    old = tmp_path / \"old\"\n    _git_baseline_app(old)\n    p1, b1 = _start(old, tmp_path / \"a.db\")\n    p2, b2 = _start(ROOT, tmp_path / \"b.db\")\n    try:\n        assert _replay(b1) == _replay(b2)\n    finally:\n        for p in (p1, p2):\n            p.terminate()\n            p.wait(10)\nEOF\npython -m pytest tests/e2e/test_spec003_repeatability_and_parity.py -q 2>&1 | tail -15"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01HNmxqjJbsEXxYrPpWkNvc3",
+      "tool_input": {
+        "command": "cd C:/work/expense-svc-c35ae8bb; cl-sdd trace SPEC-003 2>&1 | head -12; git status --short"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 23,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "I added the two missing tests, and all four pass. I couldn't run `cl-sdd trace SPEC-003` here because the command needed approval, so I haven't confirmed the AC5 and AC6 failures are cleared. Please re-run it.\n\nThe trace failed because no test was tagged `SPEC-003-AC5` or `SPEC-003-AC6`. I made no changes to `app/` and weakened no existing tests.\n\nThe new file is `tests/e2e/test_spec003_repeatability_and_parity.py`:\n- **`test_SPEC_003_AC5_suite_repeatable_three_times_and_alone`:** runs the characterization suite three times in a row, then once more on its own. All runs pass.\n- **`test_SPEC_003_AC5_deviations_listed`:** checks that `tests/characterization/DEVIATIONS.md` says `None found` when the suite has no `# DEVIATION:` comments.\n- **`test_SPEC_003_AC6_app_unchanged_since_before_spec`:** checks that `git diff b249e9c -- app` is empty (`b249e9c` is the \"add SPEC-003\" commit).\n- **`test_SPEC_003_AC6_replay_same_responses_as_baseline`:** starts the baseline `app/` (from `b249e9c`) and the current `app/` on fresh databases. It sends the same 11 requests to each. Status codes and bodies match once timestamps are masked.\n\nI also updated the AC5 and AC6 rows of H.1 in `specs/SPEC-003/Appendix-H-Traceability-and-Signoff.md` with these test names.\n\n- **Run time:** the AC5 test is slow. The e2e file took about 11.5 minutes in total, because each pass of the suite takes about 3 minutes.\n- **Suite location:** the characterization tests live in `tests/integration/`, not `tests/characterization/` as the spec names it. This was already so before my change and `DEVIATIONS.md` notes it. If the verifier objects, a Spec Amendment would be needed.\n\nThis is a build-side change only, so Gate 2 review is still pending. I haven't committed anything.",
+  "ttft_ms": 1757,
+  "type": "result",
+  "duration_ms": 744182,
+  "uuid": "391a4375-1e2c-4e83-893e-5a611ba665eb",
+  "ttft_stream_ms": 1373,
+  "time_to_request_ms": 328,
+  "first_content_frame_ms": 1374,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

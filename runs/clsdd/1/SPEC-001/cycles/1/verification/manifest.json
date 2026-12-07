@@ -1,0 +1,36 @@
+{
+  "adapter": "claude-code",
+  "agent_verdict": "Fail",
+  "cl_sdd_version": "1.4",
+  "cost_usd": 0.4178141,
+  "deliverable_hash": "de2f8273b0cb8050ac321ddb0d89f6157846adb20b8974e80e10a31e5248a978",
+  "duration_s": 125.751,
+  "mode": "white-box",
+  "model": "claude-sonnet-5-5",
+  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
+  "session_id": "4363335b-748a-4339-86cc-1bcd0ef84c5d",
+  "spec_id": "SPEC-001",
+  "started_at": "2026-12-07T04:12:41Z",
+  "test_results": {
+    "fast": 0,
+    "integration": 0
+  },
+  "verdict": "Fail",
+  "workspace_files": {
+    "app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "app/__main__.py": "b77fabf2155ea2f9d63ad42e9ff8d9e890d879c8f0eac9b61b2b20df7f6815fe",
+    "app/money.py": "b2ec60f49a5103df3b4956b2577806478c0409212af34d1e2a92d189045f91e8",
+    "app/server.py": "5dc92a466593106a9c0abb228b903b2cde99b07891f92afd183ad2c6542ca2ca",
+    "app/store.py": "9c9f522f451d19c45cef3f2e6edd73a92bdd5774883a43760e736c274cabb3be",
+    "contracts/api.md": "4c6fe7f36f0e41722f32adc3ab11482964cd6eb57110ca905979e908841ec223",
+    "specs/SPEC-001/Appendix-B-Feature-Spec.md": "39ffcfc948faafc73d9fe33af5c7df3c4aea1891e2310709609b7033ad3c5978",
+    "specs/SPEC-001/Appendix-C-Acceptance-Criteria.md": "f0a59efe95759ed131f63292c307fa817495713c550e16e3c41a0614c389a1c2",
+    "specs/SPEC-001/Appendix-D-Test-Plan.md": "d7cc34aceccd3a2f98d794f96ec089770ee63d3eadee62ee52c7c1165549c8cb",
+    "tests/e2e/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fast/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fast/test_money.py": "3cfd425c1bcb21fa3b5155ed27c73830dfdd5fda36dc3ad91aea51a411eb4464",
+    "tests/integration/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/integration/conftest.py": "6cb9ec8bff98720c0384275aa3900784d21e88bf0937bdb683d6474a57ff0e98",
+    "tests/integration/test_expenses_api.py": "b85d81abc0208918423117a8363fce9bbb616b1d6ae76fa2fd444113b5718ce4"
+  }
+}

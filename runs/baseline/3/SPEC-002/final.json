@@ -1,0 +1,7 @@
+{
+  "arm": "baseline",
+  "spec": "SPEC-002",
+  "session": "1-baseline.json",
+  "session_ok": true,
+  "commit": "4d9814ced6bfb25bdcedccbe3eb9b75641db211b"
+}

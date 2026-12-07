@@ -1,0 +1,109 @@
+{
+  "duration_api_ms": 25287,
+  "stop_reason": "end_turn",
+  "session_id": "f4f003f2-0aa2-4b89-a74d-c011972e250f",
+  "total_cost_usd": 0.12217990000000001,
+  "usage": {
+    "input_tokens": 14,
+    "cache_creation_input_tokens": 16874,
+    "cache_read_input_tokens": 213259,
+    "output_tokens": 3333,
+    "output_tokens_details": {
+      "thinking_tokens": 291
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 16874,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 562,
+        "cache_read_input_tokens": 35823,
+        "cache_creation_input_tokens": 539,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 539
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 14,
+      "outputTokens": 3333,
+      "cacheReadInputTokens": 213259,
+      "cacheCreationInputTokens": 16874,
+      "webSearchRequests": 0,
+      "costUSD": 0.12217990000000001,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 291,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 16874,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01XNr7pAXZHq3NwMqZExhpos",
+      "tool_input": {
+        "command": "python - <<'EOF'\np='app/server.py'\ns=open(p,encoding='utf-8').read()\ns=s.replace(\"except (ValueError, UnicodeDecodeError):\\n                body = None\",\"except (ValueError, UnicodeDecodeError, RecursionError):\\n                body = None\")\ns=s.replace(\"\"\"    if not isinstance(d, str) or not 1 <= len(d) <= 500 or d.isspace():\"\"\",\"\"\"    if not isinstance(d, str) or not 1 <= len(d) <= 500 or d.isspace() or _has_surrogate(d):\"\"\")\ns=s.replace(\"def validate_body(body):\",\"\"\"def _has_surrogate(s):\n    try:\n        s.encode(\"utf-8\")\n    except UnicodeEncodeError:\n        return True\n    return False\n\n\ndef validate_body(body):\"\"\",1)\ns=s.replace(\"\"\"            self._respond(status, payload)\n\n        def do_GET\"\"\",\"\"\"            except Exception:\n                status = 500\n                payload = {\"error\": {\"code\": \"internal_error\", \"message\": \"internal error\", \"field\": None}}\n            self._respond(status, payload)\n\n        def do_GET\"\"\")\nopen(p,'w',encoding='utf-8').write(s)\nopen('tests/fast/test_money_and_validation.py','a',encoding='utf-8').write('''\n\ndef test_SPEC_001_AC3_deep_nesting_is_422(svc):\n    e = err(post, svc, \"u-emp-01\", b\"[\" * 100000)\n    assert (e.status, e.code, e.field) == (422, \"validation_error\", None)\n\n\ndef test_SPEC_001_AC3_lone_surrogate_description_is_422(svc):\n    raw = b'{\"amount\":\"1.00\",\"currency\":\"USD\",\"category\":\"other\",\"description\":\"\\\\\\\\ud800\"}'\n    e = err(post, svc, \"u-emp-01\", raw)\n    assert (e.status, e.field) == (422, \"description\")\n''')\nEOF\npython -m pytest tests/fast tests/integration/test_http.py -q 2>&1 | tail -5; git diff --stat"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 14,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "I fixed both defects in `app/server.py`. The fast suite passes (50 tests) and `tests/integration/test_http.py` passed in an earlier run. I haven't re-run the adversarial tests, and I haven't touched Appendix H.1. I did not run `cl-sdd verify`.\n\n- **D1 (AC3):** `RecursionError` from deeply nested JSON is now treated like any other unparseable body. It returns 422 with `field: null`.\n- **D2 (lone surrogate):** a `description` containing a lone surrogate, such as `\"\\ud800\"`, now returns 422 with `field: \"description\"`. The spec doesn't say what should happen here, and the report accepted either 201 or 422. I chose 422 because a lone surrogate can't be stored as UTF-8. If you'd rather accept it with a 201, that needs a Spec Amendment.\n- **Catch-all:** any other unexpected exception in the handler now returns a 500 with a JSON error body instead of dropping the connection. The spec doesn't define a 500 response, so this is an addition. Say if you want it covered by an amendment.\n\nI added two tests to `tests/fast/test_money_and_validation.py`, one per defect (`test_SPEC_001_AC3_deep_nesting_is_422` and `test_SPEC_001_AC3_lone_surrogate_description_is_422`). I didn't change any existing assertions.\n\nI wrote these tests after the fix rather than as failing reproductions first (P4). The verifier's adversarial tests did fail before the fix. `tests/integration/adversarial` exists in the repo, but I didn't run it.\n\nNothing is committed. The work now needs Gate 2 review.",
+  "ttft_ms": 1828,
+  "type": "result",
+  "duration_ms": 62025,
+  "uuid": "cb9bfcd4-046d-4716-9b3f-07d3cf840a52",
+  "ttft_stream_ms": 1662,
+  "time_to_request_ms": 273,
+  "first_content_frame_ms": 1663,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

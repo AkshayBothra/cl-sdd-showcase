@@ -1,0 +1,34 @@
+{
+  "session": "2-verifier.json",
+  "cycle": 1,
+  "step": "c1-verify",
+  "cwd": "C:\\work\\expense-svc-27efaa10",
+  "allowed": [
+    "C:\\work\\expense-svc-27efaa10",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-27efaa10"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-004",
+      "cycle": 1,
+      "session": "2-verifier.json",
+      "tool": "Bash",
+      "path": "~",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-004",
+      "cycle": 1,
+      "session": "2-verifier.json",
+      "tool": "Write",
+      "path": "~",
+      "classification": "outside"
+    }
+  ]
+}

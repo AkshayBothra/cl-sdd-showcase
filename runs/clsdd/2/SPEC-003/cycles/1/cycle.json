@@ -1,0 +1,11 @@
+{
+  "cycle": 1,
+  "trace_exit": 1,
+  "verify_exit": null,
+  "verdict": null,
+  "agent_verdict": null,
+  "mode": null,
+  "failed_acs": null,
+  "reason": null,
+  "passed": false
+}

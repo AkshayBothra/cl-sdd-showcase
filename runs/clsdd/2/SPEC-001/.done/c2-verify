@@ -1,0 +1,12 @@
+{
+  "exit": 1,
+  "verdict": "Fail",
+  "agent_verdict": "Fail",
+  "mode": "white-box",
+  "output": "verify-1.txt",
+  "session": "4-verifier.json",
+  "commit": "0b0156329c3bf48467e83d47ca2cfd67cc9d8c97",
+  "seq": 7,
+  "sessions_count": 4,
+  "at": "2026-12-07T10:33:45+00:00"
+}

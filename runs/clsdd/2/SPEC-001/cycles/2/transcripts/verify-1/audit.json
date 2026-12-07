@@ -1,0 +1,64 @@
+{
+  "session": "4-verifier.json",
+  "cycle": 2,
+  "step": "c2-verify",
+  "cwd": "C:\\work\\expense-svc-27efaa10",
+  "allowed": [
+    "C:\\work\\expense-svc-27efaa10",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-27efaa10"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-001",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "Bash",
+      "path": "\\\\ud800",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-001",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "Write",
+      "path": "\\\\ud800",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-001",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "Grep",
+      "path": "\\\\s",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-001",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "Bash",
+      "path": "/tmp/vv",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-001",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "Write",
+      "path": "/tmp/x.db",
+      "classification": "outside"
+    }
+  ]
+}

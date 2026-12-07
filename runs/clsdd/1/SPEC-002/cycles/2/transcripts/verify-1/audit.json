@@ -1,0 +1,24 @@
+{
+  "session": "4-verifier.json",
+  "cycle": 2,
+  "step": "c2-verify",
+  "cwd": "C:\\work\\expense-svc-26f1cec0",
+  "allowed": [
+    "C:\\work\\expense-svc-26f1cec0",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-26f1cec0"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-002",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "Bash",
+      "path": "/tmp/x.py",
+      "classification": "outside"
+    }
+  ]
+}

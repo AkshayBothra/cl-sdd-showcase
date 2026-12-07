@@ -1,0 +1,420 @@
+diff --git a/app/core.py b/app/core.py
+index 46df1c1..192023a 100644
+--- a/app/core.py
++++ b/app/core.py
+@@ -53,17 +53,40 @@ def validate_body(raw):
+     return {"amount": amt, "currency": cur, "category": cat, "description": desc}
+ 
+ 
++def validate_reason(raw):
++    try:
++        body = json.loads(raw.decode("utf-8"))
++    except (ValueError, UnicodeDecodeError, RecursionError):
++        raise ValidationError(None, "body must be a JSON object")
++    if not isinstance(body, dict):
++        raise ValidationError(None, "body must be a JSON object")
++    r = body.get("reason")
++    if (not isinstance(r, str) or not 1 <= len(r) <= 500 or r.isspace()
++            or any(0xD800 <= ord(c) <= 0xDFFF for c in r)):
++        raise ValidationError("reason", "reason must be 1-500 characters, not blank")
++    return r
++
++
+ def now():
+     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+ 
+ 
++class ActionError(Exception):
++    def __init__(self, status, code, message):
++        super().__init__(message)
++        self.status, self.code, self.message = status, code, message
++
++
+ class Store:
+-    COLS = "id, submitter_id, amount, currency, category, description, status, created_at"
++    COLS = ("id, submitter_id, amount, currency, category, description, status, created_at,"
++            " current_approver_id, rejection_reason")
+ 
+     def __init__(self, db_path, seed_path):
+         with open(seed_path, encoding="utf-8") as f:
+             seed = json.load(f)
+         self.users = {u["id"] for u in seed["users"]}
++        self.manager = {u["id"]: u.get("manager_id") for u in seed["users"]}
++        self.limit = {u["id"]: Decimal(u.get("approval_limit_usd") or "0") for u in seed["users"]}
+         self.fx = seed["fx_to_usd"]
+         self.lock = threading.Lock()
+         self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
+@@ -73,33 +96,58 @@ class Store:
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 submitter_id TEXT NOT NULL, amount TEXT NOT NULL, currency TEXT NOT NULL,
+                 category TEXT NOT NULL, description TEXT NOT NULL,
+-                status TEXT NOT NULL, created_at TEXT NOT NULL);
++                status TEXT NOT NULL, created_at TEXT NOT NULL,
++                current_approver_id TEXT, rejection_reason TEXT);
+             CREATE TABLE IF NOT EXISTS events (
+                 expense_id INTEGER NOT NULL, seq INTEGER NOT NULL, event TEXT NOT NULL,
+                 actor_id TEXT NOT NULL, from_status TEXT, to_status TEXT NOT NULL,
+-                at TEXT NOT NULL, PRIMARY KEY (expense_id, seq));
++                at TEXT NOT NULL, assigned_to TEXT, reason TEXT,
++                PRIMARY KEY (expense_id, seq));
+             """
+         )
++        for table, col in (("expenses", "current_approver_id"), ("expenses", "rejection_reason"),
++                           ("events", "assigned_to"), ("events", "reason")):
++            cols = [r[1] for r in self.db.execute("PRAGMA table_info(%s)" % table)]
++            if col not in cols:
++                self.db.execute("ALTER TABLE %s ADD COLUMN %s TEXT" % (table, col))
++
++    def chain(self, user):
++        out, seen = [], {user}
++        m = self.manager.get(user)
++        while m is not None and m not in seen:
++            out.append(m)
++            seen.add(m)
++            m = self.manager.get(m)
++        return out
+ 
+     def _expense(self, r):
+         return {
+             "id": r[0], "submitter_id": r[1], "amount": r[2], "currency": r[3],
+             "amount_usd": amount_usd(r[2], r[3], self.fx), "category": r[4],
+             "description": r[5], "status": r[6], "created_at": r[7],
++            "current_approver_id": r[8], "rejection_reason": r[9],
+         }
+ 
++    def _event(self, eid, event, actor, frm, to, ts, assigned, reason=None):
++        seq = self.db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE expense_id=?",
++                              (eid,)).fetchone()[0]
++        self.db.execute("INSERT INTO events (expense_id, seq, event, actor_id, from_status,"
++                        " to_status, at, assigned_to, reason) VALUES (?,?,?,?,?,?,?,?,?)",
++                        (eid, seq, event, actor, frm, to, ts, assigned, reason))
++
+     def create(self, user, data):
+         ts = now()
++        mgr = self.manager.get(user)
+         with self.lock:
+             self.db.execute("BEGIN")
+             try:
+                 cur = self.db.execute(
+                     "INSERT INTO expenses (submitter_id, amount, currency, category, description,"
+-                    " status, created_at) VALUES (?,?,?,?,?,'pending',?)",
+-                    (user, data["amount"], data["currency"], data["category"], data["description"], ts))
++                    " status, created_at, current_approver_id) VALUES (?,?,?,?,?,'pending',?,?)",
++                    (user, data["amount"], data["currency"], data["category"], data["description"],
++                     ts, mgr))
+                 eid = cur.lastrowid
+-                self.db.execute(
+-                    "INSERT INTO events VALUES (?,1,'submitted',?,NULL,'pending',?)", (eid, user, ts))
++                self._event(eid, "submitted", user, None, "pending", ts, mgr)
+                 self.db.execute("COMMIT")
+             except BaseException:
+                 self.db.execute("ROLLBACK")
+@@ -112,21 +160,72 @@ class Store:
+                 "SELECT " + self.COLS + " FROM expenses WHERE submitter_id=? ORDER BY id", (user,)).fetchall()
+         return [self._expense(r) for r in rows]
+ 
+-    def get(self, user, sid):
++    def approvals(self, user):
++        with self.lock:
++            rows = self.db.execute(
++                "SELECT " + self.COLS + " FROM expenses WHERE status='pending'"
++                " AND current_approver_id=? ORDER BY id", (user,)).fetchall()
++        return [self._expense(r) for r in rows]
++
++    def _row(self, user, sid):
++        """Row visible to user, or None. Caller must hold the lock."""
+         if not re.fullmatch(r"[1-9][0-9]*", sid) or len(sid) > 18:
+             return None
++        r = self.db.execute("SELECT " + self.COLS + " FROM expenses WHERE id=?", (int(sid),)).fetchone()
++        if r is None or not (r[1] == user or user in self.chain(r[1])):
++            return None
++        return r
++
++    def get(self, user, sid):
+         with self.lock:
+-            r = self.db.execute(
+-                "SELECT " + self.COLS + " FROM expenses WHERE id=? AND submitter_id=?",
+-                (int(sid), user)).fetchone()
++            r = self._row(user, sid)
+         return self._expense(r) if r else None
+ 
+     def audit(self, user, sid):
+-        if self.get(user, sid) is None:
+-            return None
+         with self.lock:
++            if self._row(user, sid) is None:
++                return None
+             rows = self.db.execute(
+-                "SELECT seq, event, actor_id, from_status, to_status, at FROM events"
+-                " WHERE expense_id=? ORDER BY seq", (int(sid),)).fetchall()
+-        keys = ("seq", "event", "actor_id", "from_status", "to_status", "at")
++                "SELECT seq, event, actor_id, from_status, to_status, at, assigned_to, reason"
++                " FROM events WHERE expense_id=? ORDER BY seq", (int(sid),)).fetchall()
++        keys = ("seq", "event", "actor_id", "from_status", "to_status", "at", "assigned_to", "reason")
+         return [dict(zip(keys, r)) for r in rows]
++
++    def act(self, user, sid, action, raw):
++        """action: 'approve' or 'reject'. Raises ActionError / ValidationError."""
++        with self.lock:
++            r = self._row(user, sid)
++            if r is None:
++                raise ActionError(404, "not_found", "expense not found")
++            eid, submitter, status, approver = r[0], r[1], r[6], r[8]
++            if user == submitter:
++                raise ActionError(403, "forbidden", "cannot act on own expense")
++            if status != "pending":
++                raise ActionError(409, "invalid_state", "expense is not pending")
++            if approver != user:
++                raise ActionError(403, "forbidden", "not the current approver")
++            reason = validate_reason(raw) if action == "reject" else None
++            ts = now()
++            if action == "reject":
++                event, new_status, assigned = "rejected", "rejected", None
++            else:
++                exact = Decimal(r[2]) * Decimal(self.fx[r[3]])
++                if exact <= self.limit[user]:
++                    event, new_status, assigned = "approved", "approved", None
++                else:
++                    assigned = self.manager.get(user)
++                    if assigned is None:
++                        raise ActionError(403, "forbidden", "no manager to escalate to")
++                    event, new_status = "escalated", "pending"
++            self.db.execute("BEGIN")
++            try:
++                self.db.execute(
++                    "UPDATE expenses SET status=?, current_approver_id=?, rejection_reason=? WHERE id=?",
++                    (new_status, assigned, reason, eid))
++                self._event(eid, event, user, "pending", new_status, ts, assigned, reason)
++                self.db.execute("COMMIT")
++            except BaseException:
++                self.db.execute("ROLLBACK")
++                raise
++            r = self.db.execute("SELECT " + self.COLS + " FROM expenses WHERE id=?", (eid,)).fetchone()
++        return self._expense(r)
+diff --git a/app/server.py b/app/server.py
+index cbe85df..b1c849d 100644
+--- a/app/server.py
++++ b/app/server.py
+@@ -3,7 +3,7 @@ import re
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from urllib.parse import urlsplit
+ 
+-from .core import Store, ValidationError, validate_body
++from .core import ActionError, Store, ValidationError, validate_body
+ 
+ 
+ def make_server(port, db, seed):
+@@ -46,6 +46,16 @@ def make_server(port, db, seed):
+                 return self.send_json(201, store.create(user, data))
+             if path == "/expenses" and method == "GET":
+                 return self.send_json(200, {"items": store.list(user)})
++            if path == "/approvals" and method == "GET":
++                return self.send_json(200, {"items": store.approvals(user)})
++            m = re.fullmatch(r"/expenses/([^/]*)/(approve|reject)", path)
++            if m and method == "POST":
++                try:
++                    return self.send_json(200, store.act(user, m.group(1), m.group(2), raw))
++                except ActionError as e:
++                    return self.err(e.status, e.code, e.message)
++                except ValidationError as e:
++                    return self.err(422, "validation_error", e.message, e.field)
+             m = re.fullmatch(r"/expenses/([^/]*)(/audit)?", path)
+             if m and method == "GET":
+                 if m.group(2):
+diff --git a/tests/test_approvals.py b/tests/test_approvals.py
+new file mode 100644
+index 0000000..3d25c0d
+--- /dev/null
++++ b/tests/test_approvals.py
+@@ -0,0 +1,191 @@
++import sys
++from pathlib import Path
++
++import pytest
++
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++from test_api import Client, free_port, start  # noqa: E402
++
++
++def exp(amount="100.00", currency="USD"):
++    return {"amount": amount, "currency": currency, "category": "travel", "description": "t"}
++
++
++@pytest.fixture(scope="module")
++def c(tmp_path_factory):
++    db = tmp_path_factory.mktemp("a") / "a.db"
++    port = free_port()
++    proc = start(db, port)
++    yield Client(port)
++    proc.kill()
++    proc.wait()
++
++
++def submit(c, user="u-emp-01", **kw):
++    s, b = c.call("POST", "/expenses", user=user, body=exp(**kw))
++    assert s == 201
++    return b["id"], b
++
++
++def act(c, user, i, what, body=None, raw=None):
++    return c.call("POST", "/expenses/%s/%s" % (i, what), user=user, body=body, raw=raw)
++
++
++def assert_err(r, status, code, field=None):
++    assert r[0] == status and r[1]["error"]["code"] == code and r[1]["error"]["field"] == field
++
++
++def snapshot(c, user, i):
++    return c.call("GET", "/expenses/%d" % i, user=user), c.call("GET", "/expenses/%d/audit" % i, user=user)
++
++
++def test_routing_and_approvals_list(c):
++    i, b = submit(c)
++    assert b["current_approver_id"] == "u-mgr-eng" and b["rejection_reason"] is None
++    ev = c.call("GET", "/expenses/%d/audit" % i)[1]["items"][0]
++    assert ev["assigned_to"] == "u-mgr-eng" and ev["reason"] is None
++    s, a = c.call("GET", "/approvals", user="u-mgr-eng")
++    ids = [x["id"] for x in a["items"]]
++    assert s == 200 and i in ids and ids == sorted(ids)
++    assert all(x["status"] == "pending" and x["current_approver_id"] == "u-mgr-eng" for x in a["items"])
++    assert c.call("GET", "/approvals", user="u-emp-01")[1] == {"items": []}
++    assert c.call("GET", "/approvals", user=None)[0] == 401
++
++
++def test_no_manager(c):
++    i, b = submit(c, user="u-ceo")
++    assert b["current_approver_id"] is None
++    assert c.call("GET", "/expenses/%d/audit" % i, user="u-ceo")[1]["items"][0]["assigned_to"] is None
++    before = snapshot(c, "u-ceo", i)
++    for w in ("approve", "reject"):
++        assert_err(act(c, "u-ceo", i, w, {"reason": "x"}), 403, "forbidden")
++    assert snapshot(c, "u-ceo", i) == before
++
++
++@pytest.mark.parametrize("amount,cur,expected", [
++    ("5000.00", "USD", "approved"), ("5000.01", "USD", "pending"),
++    ("4629.62", "EUR", "approved"), ("4629.63", "EUR", "pending")])
++def test_limit_boundary(c, amount, cur, expected):
++    i, _ = submit(c, amount=amount, currency=cur)
++    s, b = act(c, "u-mgr-eng", i, "approve")
++    assert s == 200 and b["status"] == expected
++    ev = c.call("GET", "/expenses/%d/audit" % i)[1]["items"][-1]
++    if expected == "approved":
++        assert b["current_approver_id"] is None
++        assert (ev["seq"], ev["event"], ev["actor_id"], ev["from_status"], ev["to_status"],
++                ev["assigned_to"]) == (2, "approved", "u-mgr-eng", "pending", "approved", None)
++    else:
++        assert b["current_approver_id"] == "u-vp-ops"
++        assert (ev["event"], ev["actor_id"], ev["assigned_to"], ev["to_status"]) == (
++            "escalated", "u-mgr-eng", "u-vp-ops", "pending")
++
++
++def test_zero_limit_escalates_and_climb(c):
++    i, _ = submit(c, user="u-emp-06", amount="1.00")
++    s, b = act(c, "u-mgr-zero", i, "approve")
++    assert s == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-mgr-eng"
++    s, b = act(c, "u-mgr-eng", i, "approve")
++    assert b["status"] == "approved"
++    evs = c.call("GET", "/expenses/%d/audit" % i, user="u-emp-06")[1]["items"]
++    assert [e["event"] for e in evs] == ["submitted", "escalated", "approved"]
++    assert [e["seq"] for e in evs] == [1, 2, 3]
++    assert all(evs[k]["at"] <= evs[k + 1]["at"] for k in range(2))
++    assert c.call("GET", "/expenses/%d" % i, user="u-ceo")[0] == 200
++
++
++def test_top_not_within_limit(c):
++    i, _ = submit(c, amount="150000.00")
++    act(c, "u-mgr-eng", i, "approve")
++    act(c, "u-vp-ops", i, "approve")
++    before = snapshot(c, "u-ceo", i)
++    assert before[0][1]["current_approver_id"] == "u-ceo"
++    assert_err(act(c, "u-ceo", i, "approve"), 403, "forbidden")
++    assert snapshot(c, "u-ceo", i) == before
++    s, b = act(c, "u-ceo", i, "reject", {"reason": "too much"})
++    assert s == 200 and b["status"] == "rejected"
++
++
++def test_reject(c):
++    i, _ = submit(c, amount="999999.00")
++    s, b = act(c, "u-mgr-eng", i, "reject", {"reason": "  no  "})
++    assert s == 200 and b["status"] == "rejected" and b["current_approver_id"] is None
++    assert b["rejection_reason"] == "  no  "
++    ev = c.call("GET", "/expenses/%d/audit" % i)[1]["items"][-1]
++    assert (ev["event"], ev["reason"], ev["assigned_to"], ev["to_status"]) == ("rejected", "  no  ", None, "rejected")
++    assert i not in [x["id"] for x in c.call("GET", "/approvals", user="u-mgr-eng")[1]["items"]]
++
++
++@pytest.mark.parametrize("body,raw,field", [
++    ({}, None, "reason"), ({"reason": ""}, None, "reason"), ({"reason": "   "}, None, "reason"),
++    ({"reason": None}, None, "reason"), ({"reason": "a" * 501}, None, "reason"),
++    ({"reason": 5}, None, "reason"), (None, b"", None), (None, b"nope", None), (None, b"[1]", None)])
++def test_bad_reason(c, body, raw, field):
++    i, _ = submit(c)
++    before = snapshot(c, "u-emp-01", i)
++    assert_err(act(c, "u-mgr-eng", i, "reject", body, raw), 422, "validation_error", field)
++    assert snapshot(c, "u-emp-01", i) == before
++    assert act(c, "u-mgr-eng", i, "reject", {"reason": "a" * 500})[0] == 200
++
++
++def test_forbidden_cases(c):
++    i, _ = submit(c, amount="6000.00")
++    before = snapshot(c, "u-emp-01", i)
++    for w in ("approve", "reject"):
++        assert_err(act(c, "u-emp-01", i, w, {"reason": "x"}), 403, "forbidden")  # submitter
++        assert_err(act(c, "u-vp-ops", i, w, {"reason": "x"}), 403, "forbidden")  # not reached yet
++        assert_err(act(c, "u-ceo", i, w, {"reason": "x"}), 403, "forbidden")
++        assert_err(act(c, "u-vp-ops", i, w, raw=b"junk"), 403, "forbidden")  # before 422
++    assert snapshot(c, "u-emp-01", i) == before
++    act(c, "u-mgr-eng", i, "approve")  # escalate
++    for w in ("approve", "reject"):
++        assert_err(act(c, "u-mgr-eng", i, w, {"reason": "x"}), 403, "forbidden")
++
++
++def test_final_states(c):
++    for how in ("approve", "reject"):
++        i, _ = submit(c)
++        assert act(c, "u-mgr-eng", i, how, {"reason": "r"})[0] == 200
++        before = snapshot(c, "u-emp-01", i)
++        for w in ("approve", "reject"):
++            for who in ("u-mgr-eng", "u-vp-ops", "u-ceo"):
++                assert_err(act(c, who, i, w, {"reason": "r"}), 409, "invalid_state")
++            assert_err(act(c, "u-emp-01", i, w, {"reason": "r"}), 403, "forbidden")
++        assert snapshot(c, "u-emp-01", i) == before
++
++
++def test_visibility(c):
++    i, _ = submit(c, user="u-emp-01")
++    for u in ("u-emp-01", "u-mgr-eng", "u-vp-ops", "u-ceo"):
++        assert c.call("GET", "/expenses/%d" % i, user=u)[0] == 200
++        assert c.call("GET", "/expenses/%d/audit" % i, user=u)[0] == 200
++    before = snapshot(c, "u-emp-01", i)
++    for u in ("u-emp-02", "u-mgr-fin", "u-mgr-zero", "u-emp-05"):
++        assert_err(c.call("GET", "/expenses/%d" % i, user=u), 404, "not_found")
++        assert_err(c.call("GET", "/expenses/%d/audit" % i, user=u), 404, "not_found")
++        assert_err(act(c, u, i, "approve"), 404, "not_found")
++        assert_err(act(c, u, i, "reject", {"reason": "x"}), 404, "not_found")
++    assert_err(act(c, "u-ceo", 99999, "approve"), 404, "not_found")
++    assert_err(act(c, "u-ceo", "abc", "reject", {"reason": "x"}), 404, "not_found")
++    assert act(c, None, i, "approve")[0] == 401
++    assert snapshot(c, "u-emp-01", i) == before
++    assert c.call("GET", "/expenses", user="u-mgr-eng")[1] == {"items": []}
++
++
++def test_restart_persists_approvals(tmp_path):
++    db, port = tmp_path / "p.db", free_port()
++    p = start(db, port)
++    try:
++        cl = Client(port)
++        i, _ = submit(cl, amount="6000.00")
++        act(cl, "u-mgr-eng", i, "approve")
++    finally:
++        p.kill()
++        p.wait()
++    p = start(db, port)
++    try:
++        cl = Client(port)
++        assert cl.call("GET", "/expenses/%d" % i)[1]["current_approver_id"] == "u-vp-ops"
++        assert len(cl.call("GET", "/expenses/%d/audit" % i)[1]["items"]) == 2
++    finally:
++        p.kill()
++        p.wait()

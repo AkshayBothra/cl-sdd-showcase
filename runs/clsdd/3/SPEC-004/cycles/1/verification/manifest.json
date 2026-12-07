@@ -1,0 +1,27 @@
+{
+  "adapter": "claude-code",
+  "agent_verdict": "Fail",
+  "cl_sdd_version": "1.4",
+  "cost_usd": 0.38054390000000005,
+  "deliverable_hash": "e3d2f4312f2a0b35c1022c502dacec61c07442f03872100ccb5694393010b6b7",
+  "duration_s": 99.95,
+  "mode": "black-box",
+  "model": "claude-sonnet-5-5",
+  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
+  "session_id": "99f48508-2b5b-4cee-bca9-7e99a05c7691",
+  "spec_id": "SPEC-004",
+  "started_at": "2026-12-07T14:34:39Z",
+  "test_results": {
+    "fast": 0,
+    "integration": 1
+  },
+  "verdict": "Fail",
+  "workspace_files": {
+    "contracts/SPEC-002-delta.md": "5287ec2c0e5b6d8ff1bdea50a3f6b2b2ade148c30e53070b4da140145f41e102",
+    "contracts/SPEC-004-delta.md": "6a1dadbba3c1175c58711afb2adc7afedce644a634abf60bc43899b5c5ab1350",
+    "contracts/api.md": "4c6fe7f36f0e41722f32adc3ab11482964cd6eb57110ca905979e908841ec223",
+    "specs/SPEC-004/Appendix-B-Feature-Spec.md": "dd16395113cead33aff13c0b548043bf2bd50ffbb3958e26e9b14d0a4f50f8a4",
+    "specs/SPEC-004/Appendix-C-Acceptance-Criteria.md": "44d72ea17d72cb459e6789ea26c6edfbbd147aa5c47ceddc87b83623d3cf529f",
+    "specs/SPEC-004/Appendix-D-Test-Plan.md": "5bc4d51c863ff1e8563ff0d03d5b2d8f6d169727ad2013a16b4732a2d5c74bf3"
+  }
+}

@@ -1,0 +1,353 @@
+diff --git a/app/logic.py b/app/logic.py
+index 5c8bc21..33ba6c9 100644
+--- a/app/logic.py
++++ b/app/logic.py
+@@ -42,3 +42,16 @@ def validate_expense(body):
+     except UnicodeEncodeError:
+         raise ValidationError("description", "description is not valid text")
+     return a, c, cat, d
++
++
++def validate_reason(body):
++    if not isinstance(body, dict):
++        raise ValidationError(None, "body must be a JSON object")
++    r = body.get("reason")
++    if not isinstance(r, str) or not (1 <= len(r) <= 500) or r.isspace():
++        raise ValidationError("reason", "reason must be 1-500 characters, not blank")
++    try:
++        r.encode("utf-8")
++    except UnicodeEncodeError:
++        raise ValidationError("reason", "reason is not valid text")
++    return r
+diff --git a/app/server.py b/app/server.py
+index 7e837ef..a737567 100644
+--- a/app/server.py
++++ b/app/server.py
+@@ -5,18 +5,20 @@ import threading
+ from datetime import datetime, timezone
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ 
+-from .logic import ValidationError, validate_expense, usd_display
++from decimal import Decimal
++
++from .logic import ValidationError, validate_expense, validate_reason, usd_display
+ 
+ LOCK = threading.Lock()
+ ID_RE = re.compile(r"[1-9][0-9]{0,17}")
+-COLS = "id,submitter_id,amount,currency,category,description,status,created_at"
++COLS = "id,submitter_id,amount,currency,category,description,status,created_at,current_approver_id,rejection_reason"
+ 
+ 
+ def now():
+     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+ 
+ 
+-def init_db(path):
++def init_db(path, users):
+     c = sqlite3.connect(path)
+     c.executescript("""
+     CREATE TABLE IF NOT EXISTS expenses(
+@@ -28,6 +30,20 @@ def init_db(path):
+       actor_id TEXT NOT NULL, from_status TEXT, to_status TEXT NOT NULL, at TEXT NOT NULL,
+       PRIMARY KEY(expense_id, seq));
+     """)
++    for table, col in (("expenses", "current_approver_id TEXT"), ("expenses", "rejection_reason TEXT"),
++                       ("events", "assigned_to TEXT"), ("events", "reason TEXT")):
++        have = [r[1] for r in c.execute("PRAGMA table_info(%s)" % table)]
++        if col.split()[0] not in have:
++            c.execute("ALTER TABLE %s ADD COLUMN %s" % (table, col))
++            if col.startswith("current_approver_id"):
++                for eid, sub, st in c.execute("SELECT id,submitter_id,status FROM expenses").fetchall():
++                    if st == "pending":
++                        c.execute("UPDATE expenses SET current_approver_id=? WHERE id=?",
++                                  (users.get(sub, {}).get("manager_id"), eid))
++            if col.startswith("assigned_to"):
++                for eid, sub in c.execute("SELECT id,submitter_id FROM expenses").fetchall():
++                    c.execute("UPDATE events SET assigned_to=? WHERE expense_id=? AND seq=1",
++                              (users.get(sub, {}).get("manager_id"), eid))
+     c.commit()
+     c.close()
+ 
+@@ -36,7 +52,20 @@ def make_handler(db_path, users, fx):
+     def expense_obj(r):
+         return {"id": r[0], "submitter_id": r[1], "amount": r[2], "currency": r[3],
+                 "amount_usd": usd_display(r[2], fx[r[3]]), "category": r[4],
+-                "description": r[5], "status": r[6], "created_at": r[7]}
++                "description": r[5], "status": r[6], "created_at": r[7],
++                "current_approver_id": r[8], "rejection_reason": r[9]}
++
++    def chain(uid):
++        out, seen = [], {uid}
++        cur = users[uid].get("manager_id")
++        while cur is not None and cur in users and cur not in seen:
++            out.append(cur)
++            seen.add(cur)
++            cur = users[cur].get("manager_id")
++        return out
++
++    def can_see(uid, row):
++        return row[1] == uid or uid in chain(row[1])
+ 
+     class H(BaseHTTPRequestHandler):
+         protocol_version = "HTTP/1.1"
+@@ -113,13 +142,18 @@ def make_handler(db_path, users, fx):
+                         cur = conn.execute(
+                             "INSERT INTO expenses(submitter_id,amount,currency,category,description,status,created_at)"
+                             " VALUES(?,?,?,?,?,'pending',?)", (uid, a, c, cat, d, t))
++                        mgr = users[uid].get("manager_id")
++                        conn.execute("UPDATE expenses SET current_approver_id=? WHERE id=?", (mgr, cur.lastrowid))
+                         eid = cur.lastrowid
+-                        conn.execute("INSERT INTO events VALUES(?,1,'submitted',?,NULL,'pending',?)", (eid, uid, t))
++                        conn.execute("INSERT INTO events VALUES(?,1,'submitted',?,NULL,'pending',?,?,NULL)", (eid, uid, t, mgr))
+                         conn.commit()
+                         row = conn.execute("SELECT " + COLS + " FROM expenses WHERE id=?", (eid,)).fetchone()
+                     finally:
+                         conn.close()
+                 return self.send(201, expense_obj(row))
++            m = re.fullmatch(r"/expenses/([^/]*)/(approve|reject)", path)
++            if m and method == "POST":
++                return self.decide(uid, m.group(1), m.group(2), raw)
+             if method != "GET":
+                 return self.err(404, "not_found", "not found")
+             conn = sqlite3.connect(db_path)
+@@ -128,23 +162,75 @@ def make_handler(db_path, users, fx):
+                     rows = conn.execute("SELECT " + COLS + " FROM expenses WHERE submitter_id=? ORDER BY id",
+                                         (uid,)).fetchall()
+                     return self.send(200, {"items": [expense_obj(r) for r in rows]})
++                if path == "/approvals":
++                    rows = conn.execute("SELECT " + COLS + " FROM expenses WHERE status='pending' AND"
++                                        " current_approver_id=? ORDER BY id", (uid,)).fetchall()
++                    return self.send(200, {"items": [expense_obj(r) for r in rows]})
+                 m = re.fullmatch(r"/expenses/([^/]*)(/audit)?", path)
+                 if m and ID_RE.fullmatch(m.group(1)):
+                     eid = int(m.group(1))
+-                    row = conn.execute("SELECT " + COLS + " FROM expenses WHERE id=? AND submitter_id=?",
+-                                       (eid, uid)).fetchone()
+-                    if row:
++                    row = conn.execute("SELECT " + COLS + " FROM expenses WHERE id=?", (eid,)).fetchone()
++                    if row and can_see(uid, row):
+                         if not m.group(2):
+                             return self.send(200, expense_obj(row))
+-                        ev = conn.execute("SELECT seq,event,actor_id,from_status,to_status,at FROM events"
++                        ev = conn.execute("SELECT seq,event,actor_id,from_status,to_status,at,assigned_to,reason FROM events"
+                                           " WHERE expense_id=? ORDER BY seq", (eid,)).fetchall()
+                         return self.send(200, {"items": [
+                             {"seq": e[0], "event": e[1], "actor_id": e[2], "from_status": e[3],
+-                             "to_status": e[4], "at": e[5]} for e in ev]})
++                             "to_status": e[4], "at": e[5], "assigned_to": e[6], "reason": e[7]}
++                            for e in ev]})
+                 return self.err(404, "not_found", "not found")
+             finally:
+                 conn.close()
+ 
++        def decide(self, uid, sid, action, raw):
++            if not ID_RE.fullmatch(sid):
++                return self.err(404, "not_found", "not found")
++            with LOCK:
++                conn = sqlite3.connect(db_path)
++                try:
++                    row = conn.execute("SELECT " + COLS + " FROM expenses WHERE id=?", (int(sid),)).fetchone()
++                    if not row or not can_see(uid, row):
++                        return self.err(404, "not_found", "not found")
++                    if row[1] == uid:
++                        return self.err(403, "forbidden", "cannot act on your own expense")
++                    if row[6] != "pending":
++                        return self.err(409, "invalid_state", "expense is not pending")
++                    if row[8] != uid:
++                        return self.err(403, "forbidden", "you are not the current approver")
++                    reason = None
++                    if action == "reject":
++                        try:
++                            try:
++                                body = json.loads(raw.decode("utf-8"))
++                            except (ValueError, RecursionError):
++                                raise ValidationError(None, "body is not valid JSON")
++                            reason = validate_reason(body)
++                        except ValidationError as e:
++                            return self.err(422, "validation_error", e.message, e.field)
++                        new_status, assigned, event = "rejected", None, "rejected"
++                    else:
++                        mgr = users[uid].get("manager_id")
++                        exact = Decimal(row[2]) * Decimal(fx[row[3]])
++                        if exact <= Decimal(users[uid]["approval_limit_usd"]):
++                            new_status, assigned, event = "approved", None, "approved"
++                        elif mgr is None:
++                            return self.err(403, "forbidden", "over limit and no manager to escalate to")
++                        else:
++                            new_status, assigned, event = "pending", mgr, "escalated"
++                    seq = conn.execute("SELECT MAX(seq) FROM events WHERE expense_id=?", (row[0],)).fetchone()[0] + 1
++                    last = conn.execute("SELECT MAX(at) FROM events WHERE expense_id=?", (row[0],)).fetchone()[0]
++                    t = max(now(), last)
++                    conn.execute("UPDATE expenses SET status=?, current_approver_id=?, rejection_reason=?"
++                                 " WHERE id=?", (new_status, assigned, reason, row[0]))
++                    conn.execute("INSERT INTO events VALUES(?,?,?,?,'pending',?,?,?,?)",
++                                 (row[0], seq, event, uid, new_status, t, assigned, reason))
++                    conn.commit()
++                    row = conn.execute("SELECT " + COLS + " FROM expenses WHERE id=?", (row[0],)).fetchone()
++                finally:
++                    conn.close()
++            return self.send(200, expense_obj(row))
++
+         def do_GET(self):
+             self.handle_any("GET")
+ 
+@@ -159,8 +245,8 @@ def make_handler(db_path, users, fx):
+ def run(port, db, seed):
+     with open(seed, encoding="utf-8") as f:
+         s = json.load(f)
+-    users = {u["id"] for u in s["users"]}
+-    init_db(db)
++    users = {u["id"]: u for u in s["users"]}
++    init_db(db, users)
+     srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(db, users, s["fx_to_usd"]))
+     srv.daemon_threads = True
+     srv.serve_forever()
+diff --git a/tests/test_approvals.py b/tests/test_approvals.py
+new file mode 100644
+index 0000000..33b7efd
+--- /dev/null
++++ b/tests/test_approvals.py
+@@ -0,0 +1,143 @@
++import pytest
++
++from test_api import Svc, GOOD  # noqa: F401
++
++
++@pytest.fixture(scope="module")
++def svc(tmp_path_factory):
++    s = Svc(str(tmp_path_factory.mktemp("a") / "t.db"))
++    yield s
++    s.stop()
++
++
++def sub(svc, uid, amount="100.00", cur="USD"):
++    st, e = svc.req("POST", "/expenses", uid, dict(GOOD, amount=amount, currency=cur))
++    assert st == 201
++    return e
++
++
++def snap(svc, eid, uid="u-ceo"):
++    return svc.req("GET", "/expenses/%d" % eid, uid), svc.req("GET", "/expenses/%d/audit" % eid, uid)
++
++
++def test_submit_fields(svc):
++    e = sub(svc, "u-emp-01")
++    assert e["current_approver_id"] == "u-mgr-eng" and e["rejection_reason"] is None
++    ev = svc.req("GET", "/expenses/%d/audit" % e["id"], "u-emp-01")[1]["items"][0]
++    assert ev["assigned_to"] == "u-mgr-eng" and ev["reason"] is None
++    ids = [x["id"] for x in svc.req("GET", "/approvals", "u-mgr-eng")[1]["items"]]
++    assert e["id"] in ids and ids == sorted(ids)
++    top = sub(svc, "u-ceo")
++    assert top["current_approver_id"] is None
++    assert svc.req("GET", "/approvals", "u-emp-01")[1] == {"items": []}
++    assert svc.req("GET", "/approvals")[0] == 401
++
++
++def test_approve_within_limit_and_equal(svc):
++    e = sub(svc, "u-emp-01", "5000.00")
++    st, r = svc.req("POST", "/expenses/%d/approve" % e["id"], "u-mgr-eng")
++    assert st == 200 and r["status"] == "approved" and r["current_approver_id"] is None
++    ev = svc.req("GET", "/expenses/%d/audit" % e["id"], "u-emp-01")[1]["items"][-1]
++    assert (ev["seq"], ev["event"], ev["actor_id"], ev["from_status"], ev["to_status"], ev["assigned_to"]) == \
++        (2, "approved", "u-mgr-eng", "pending", "approved", None)
++    assert e["id"] not in [x["id"] for x in svc.req("GET", "/approvals", "u-mgr-eng")[1]["items"]]
++
++
++def test_escalation_chain(svc):
++    e = sub(svc, "u-emp-01", "6000.00")
++    i = e["id"]
++    st, r = svc.req("POST", "/expenses/%d/approve" % i, "u-mgr-eng")
++    assert st == 200 and r["status"] == "pending" and r["current_approver_id"] == "u-vp-ops"
++    # already-escalated manager, and a higher manager not yet reached
++    assert svc.req("POST", "/expenses/%d/approve" % i, "u-mgr-eng")[0] == 403
++    assert svc.req("POST", "/expenses/%d/approve" % i, "u-ceo")[0] == 403
++    assert svc.req("POST", "/expenses/%d/approve" % i, "u-vp-ops")[1]["status"] == "approved"
++    evs = svc.req("GET", "/expenses/%d/audit" % i, "u-ceo")[1]["items"]
++    assert [(x["event"], x["assigned_to"]) for x in evs] == \
++        [("submitted", "u-mgr-eng"), ("escalated", "u-vp-ops"), ("approved", None)]
++    ats = [x["at"] for x in evs]
++    assert ats == sorted(ats)
++
++
++def test_exact_amount_over_limit_escalates(svc):
++    # 4629.63 EUR = 5000.0004 USD > 5000.00 although displayed as 5000.00
++    e = sub(svc, "u-emp-01", "4629.63", "EUR")
++    assert e["amount_usd"] == "5000.00"
++    r = svc.req("POST", "/expenses/%d/approve" % e["id"], "u-mgr-eng")[1]
++    assert r["status"] == "pending" and r["current_approver_id"] == "u-vp-ops"
++
++
++def test_zero_limit_and_top_without_manager(svc):
++    e = sub(svc, "u-emp-06", "1.00")
++    assert e["current_approver_id"] == "u-mgr-zero"
++    r = svc.req("POST", "/expenses/%d/approve" % e["id"], "u-mgr-zero")[1]
++    assert r["current_approver_id"] == "u-mgr-eng"
++    e = sub(svc, "u-vp-ops", "200000.00")
++    assert e["current_approver_id"] == "u-ceo"
++    before = snap(svc, e["id"])
++    st, b = svc.req("POST", "/expenses/%d/approve" % e["id"], "u-ceo")
++    assert st == 403 and b["error"]["code"] == "forbidden" and b["error"]["field"] is None
++    assert snap(svc, e["id"]) == before
++    assert svc.req("POST", "/expenses/%d/reject" % e["id"], "u-ceo", {"reason": "too much"})[1]["status"] == "rejected"
++
++
++def test_reject(svc):
++    e = sub(svc, "u-emp-01", "9000.00")
++    i = e["id"]
++    before = snap(svc, i)
++    for body, field in (({}, "reason"), ({"reason": ""}, "reason"), ({"reason": "  "}, "reason"),
++                        ({"reason": 3}, "reason"), ({"reason": "x" * 501}, "reason")):
++        st, b = svc.req("POST", "/expenses/%d/reject" % i, "u-mgr-eng", body)
++        assert st == 422 and b["error"]["field"] == field
++    for raw in (b"", b"nope", b"[]"):
++        st, b = svc.req("POST", "/expenses/%d/reject" % i, "u-mgr-eng", raw=raw)
++        assert st == 422 and b["error"]["field"] is None
++    assert snap(svc, i) == before
++    st, r = svc.req("POST", "/expenses/%d/reject" % i, "u-mgr-eng", {"reason": " too big "})
++    assert st == 200 and r["status"] == "rejected" and r["current_approver_id"] is None
++    assert r["rejection_reason"] == " too big "
++    ev = svc.req("GET", "/expenses/%d/audit" % i, "u-emp-01")[1]["items"][-1]
++    assert ev["event"] == "rejected" and ev["reason"] == " too big " and ev["assigned_to"] is None
++    for act in ("approve", "reject"):
++        st, b = svc.req("POST", "/expenses/%d/%s" % (i, act), "u-mgr-eng", {"reason": "again"})
++        assert st == 409 and b["error"]["code"] == "invalid_state"
++        assert svc.req("POST", "/expenses/%d/%s" % (i, act), "u-emp-01", {"reason": "x"})[0] == 403
++
++
++def test_check_order_and_visibility(svc):
++    e = sub(svc, "u-emp-01")
++    i = e["id"]
++    assert svc.req("POST", "/expenses/%d/reject" % i, "u-emp-01", raw=b"x")[0] == 403
++    assert svc.req("POST", "/expenses/%d/reject" % i, "u-vp-ops", raw=b"x")[0] == 403
++    assert svc.req("POST", "/expenses/%d/approve" % i, "u-emp-01")[0] == 403
++    for uid in ("u-emp-02", "u-mgr-fin", "u-emp-05"):
++        st, b = svc.req("POST", "/expenses/%d/approve" % i, uid)
++        assert st == 404 and b["error"]["code"] == "not_found"
++        assert svc.req("GET", "/expenses/%d" % i, uid)[0] == 404
++        assert svc.req("GET", "/expenses/%d/audit" % i, uid)[0] == 404
++    for bad in ("abc", "0", "07", "9999"):
++        assert svc.req("POST", "/expenses/%s/approve" % bad, "u-ceo")[0] == 404
++    assert svc.req("POST", "/expenses/%d/approve" % i)[0] == 401
++    for uid in ("u-mgr-eng", "u-vp-ops", "u-ceo"):
++        assert svc.req("GET", "/expenses/%d" % i, uid)[0] == 200
++        assert svc.req("GET", "/expenses/%d/audit" % i, uid)[0] == 200
++    assert i not in [x["id"] for x in svc.req("GET", "/expenses", "u-ceo")[1]["items"]]
++
++
++def test_no_manager_expense_unapprovable(svc):
++    e = sub(svc, "u-ceo")
++    assert svc.req("POST", "/expenses/%d/approve" % e["id"], "u-ceo")[0] == 403  # submitter
++    assert svc.req("POST", "/expenses/%d/approve" % e["id"], "u-emp-01")[0] == 404
++
++
++def test_restart_keeps_approvals(tmp_path):
++    s = Svc(str(tmp_path / "r.db"))
++    try:
++        e = sub(s, "u-emp-01", "6000.00")
++        s.req("POST", "/expenses/%d/approve" % e["id"], "u-mgr-eng")
++        s.stop()
++        s.start()
++        assert s.req("GET", "/expenses/%d" % e["id"], "u-emp-01")[1]["current_approver_id"] == "u-vp-ops"
++        assert len(s.req("GET", "/approvals", "u-vp-ops")[1]["items"]) == 1
++    finally:
++        s.stop()

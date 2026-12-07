@@ -1,0 +1,536 @@
+diff --git a/app/__main__.py b/app/__main__.py
+new file mode 100644
+index 0000000..8db5f94
+--- /dev/null
++++ b/app/__main__.py
+@@ -0,0 +1,10 @@
++import argparse
++
++from .server import serve
++
++p = argparse.ArgumentParser(prog="app")
++p.add_argument("--port", type=int, required=True)
++p.add_argument("--db", required=True)
++p.add_argument("--seed", required=True)
++a = p.parse_args()
++serve(a.port, a.db, a.seed)
+diff --git a/app/server.py b/app/server.py
+new file mode 100644
+index 0000000..e8ddf7c
+--- /dev/null
++++ b/app/server.py
+@@ -0,0 +1,276 @@
++"""Expense service (SPEC-001), stdlib only."""
++import json
++import re
++import sqlite3
++import threading
++from datetime import datetime, timezone
++from decimal import Decimal, ROUND_HALF_UP
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++
++MONEY_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.[0-9]{2}")
++ID_RE = re.compile(r"[1-9][0-9]*")
++CURRENCIES = ("USD", "EUR", "GBP", "INR")
++CATEGORIES = ("travel", "meals", "lodging", "supplies", "software", "other")
++
++SCHEMA = """
++CREATE TABLE IF NOT EXISTS expenses (
++  id INTEGER PRIMARY KEY AUTOINCREMENT,
++  submitter_id TEXT NOT NULL,
++  amount TEXT NOT NULL,
++  currency TEXT NOT NULL,
++  category TEXT NOT NULL,
++  description TEXT NOT NULL,
++  status TEXT NOT NULL,
++  created_at TEXT NOT NULL
++);
++CREATE TABLE IF NOT EXISTS events (
++  expense_id INTEGER NOT NULL,
++  seq INTEGER NOT NULL,
++  event TEXT NOT NULL,
++  actor_id TEXT NOT NULL,
++  from_status TEXT,
++  to_status TEXT NOT NULL,
++  at TEXT NOT NULL,
++  PRIMARY KEY (expense_id, seq)
++);
++"""
++
++
++def now_ts():
++    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
++
++
++def money(d: Decimal) -> str:
++    return format(d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
++
++
++class Store:
++    def __init__(self, db_path, seed_path):
++        with open(seed_path, encoding="utf-8") as f:
++            seed = json.load(f)
++        self.users = {u["id"] for u in seed["users"]}
++        self.fx = {k: Decimal(v) for k, v in seed["fx_to_usd"].items()}
++        self.lock = threading.Lock()
++        self.db = sqlite3.connect(db_path, check_same_thread=False)
++        self.db.executescript(SCHEMA)
++        self.db.commit()
++
++    def expense_dict(self, row):
++        id_, sub, amount, cur, cat, desc, status, created = row
++        usd = Decimal(amount) * self.fx[cur]
++        return {
++            "id": id_,
++            "submitter_id": sub,
++            "amount": amount,
++            "currency": cur,
++            "amount_usd": money(usd),
++            "category": cat,
++            "description": json.loads(desc),
++            "status": status,
++            "created_at": created,
++        }
++
++    def create(self, user, amount, cur, cat, desc):
++        ts = now_ts()
++        with self.lock:
++            c = self.db.cursor()
++            try:
++                c.execute(
++                    "INSERT INTO expenses (submitter_id, amount, currency, category,"
++                    " description, status, created_at) VALUES (?,?,?,?,?,?,?)",
++                    (user, amount, cur, cat, json.dumps(desc), "pending", ts),
++                )
++                eid = c.lastrowid
++                c.execute(
++                    "INSERT INTO events VALUES (?,?,?,?,?,?,?)",
++                    (eid, 1, "submitted", user, None, "pending", ts),
++                )
++                self.db.commit()
++            except Exception:
++                self.db.rollback()
++                raise
++            row = c.execute("SELECT * FROM expenses WHERE id=?", (eid,)).fetchone()
++        return self.expense_dict(row)
++
++    def list_for(self, user):
++        with self.lock:
++            rows = self.db.execute(
++                "SELECT * FROM expenses WHERE submitter_id=? ORDER BY id", (user,)
++            ).fetchall()
++        return [self.expense_dict(r) for r in rows]
++
++    def get(self, user, eid):
++        with self.lock:
++            row = self.db.execute(
++                "SELECT * FROM expenses WHERE id=? AND submitter_id=?", (eid, user)
++            ).fetchone()
++        return self.expense_dict(row) if row else None
++
++    def audit(self, user, eid):
++        with self.lock:
++            ok = self.db.execute(
++                "SELECT 1 FROM expenses WHERE id=? AND submitter_id=?", (eid, user)
++            ).fetchone()
++            if not ok:
++                return None
++            rows = self.db.execute(
++                "SELECT seq, event, actor_id, from_status, to_status, at FROM events"
++                " WHERE expense_id=? ORDER BY seq",
++                (eid,),
++            ).fetchall()
++        keys = ("seq", "event", "actor_id", "from_status", "to_status", "at")
++        return [dict(zip(keys, r)) for r in rows]
++
++
++class ValidationError(Exception):
++    def __init__(self, field, message):
++        self.field, self.message = field, message
++
++
++def validate(body):
++    if not isinstance(body, dict):
++        raise ValidationError(None, "body must be a JSON object")
++    amount = body.get("amount")
++    if not (isinstance(amount, str) and MONEY_RE.fullmatch(amount)):
++        raise ValidationError("amount", "amount must be a money string with exactly two decimal places")
++    if Decimal(amount) <= 0:
++        raise ValidationError("amount", "amount must be greater than zero")
++    cur = body.get("currency")
++    if not (isinstance(cur, str) and cur in CURRENCIES):
++        raise ValidationError("currency", "currency must be one of USD, EUR, GBP, INR")
++    cat = body.get("category")
++    if not (isinstance(cat, str) and cat in CATEGORIES):
++        raise ValidationError("category", "invalid category")
++    desc = body.get("description")
++    if not (isinstance(desc, str) and 1 <= len(desc) <= 500 and not desc.isspace()):
++        raise ValidationError("description", "description must be 1-500 characters and not blank")
++    return amount, cur, cat, desc
++
++
++class _RecordingReader:
++    """Proxy for rfile that records lines read, so raw header values are kept."""
++
++    def __init__(self, f):
++        self._f = f
++        self.lines = []
++
++    def readline(self, *a):
++        line = self._f.readline(*a)
++        self.lines.append(line)
++        return line
++
++    def __getattr__(self, name):
++        return getattr(self._f, name)
++
++
++class Handler(BaseHTTPRequestHandler):
++    protocol_version = "HTTP/1.1"
++    store: Store = None
++
++    def setup(self):
++        super().setup()
++        self.rfile = _RecordingReader(self.rfile)
++
++    def parse_request(self):
++        self.rfile.lines.clear()
++        ok = super().parse_request()
++        self.raw_user_id = None
++        for line in self.rfile.lines:
++            name, sep, value = line.partition(b":")
++            if sep and name.lower() == b"x-user-id":
++                value = value.rstrip(b"\r\n")
++                if value.startswith(b" "):
++                    value = value[1:]
++                self.raw_user_id = value.decode("latin-1")
++                break
++        return ok
++
++    def log_message(self, *a):
++        pass
++
++    def send_json(self, status, obj):
++        data = json.dumps(obj, ensure_ascii=False).encode("utf-8", "surrogatepass")
++        self.send_response(status)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("Content-Length", str(len(data)))
++        self.end_headers()
++        self.wfile.write(data)
++
++    def error(self, status, code, message, field=None):
++        self.send_json(status, {"error": {"code": code, "message": message, "field": field}})
++
++    def read_body(self):
++        te = self.headers.get("Transfer-Encoding", "")
++        if "chunked" in te.lower():
++            chunks = []
++            while True:
++                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
++                if size == 0:
++                    while self.rfile.readline().strip():
++                        pass
++                    break
++                chunks.append(self.rfile.read(size))
++                self.rfile.readline()
++            return b"".join(chunks)
++        try:
++            n = int(self.headers.get("Content-Length") or 0)
++        except ValueError:
++            n = 0
++        return self.rfile.read(n) if n > 0 else b""
++
++    def handle_any(self, method):
++        body = self.read_body()
++        path = self.path.split("?", 1)[0].split("#", 1)[0]
++        if path == "/health":
++            if method == "GET":
++                return self.send_json(200, {"status": "ok"})
++            return self.error(404, "not_found", "not found")
++        user = self.raw_user_id
++        if not user or user not in self.store.users:
++            return self.error(401, "unauthenticated", "missing or unknown X-User-Id")
++
++        if path == "/expenses":
++            if method == "POST":
++                try:
++                    try:
++                        parsed = json.loads(body.decode("utf-8"))
++                    except (ValueError, UnicodeDecodeError):
++                        raise ValidationError(None, "body is not valid JSON")
++                    amount, cur, cat, desc = validate(parsed)
++                except ValidationError as e:
++                    return self.error(422, "validation_error", e.message, e.field)
++                return self.send_json(201, self.store.create(user, amount, cur, cat, desc))
++            if method == "GET":
++                return self.send_json(200, {"items": self.store.list_for(user)})
++        else:
++            m = re.fullmatch(r"/expenses/([^/]*)(/audit)?", path)
++            if m and method == "GET":
++                if ID_RE.fullmatch(m.group(1)):
++                    eid = int(m.group(1))
++                    if eid < 2**63:
++                        if m.group(2):
++                            items = self.store.audit(user, eid)
++                            if items is not None:
++                                return self.send_json(200, {"items": items})
++                        else:
++                            e = self.store.get(user, eid)
++                            if e is not None:
++                                return self.send_json(200, e)
++                return self.error(404, "not_found", "expense not found")
++        return self.error(404, "not_found", "not found")
++
++    def do_GET(self):
++        self.handle_any("GET")
++
++    def do_POST(self):
++        self.handle_any("POST")
++
++
++def serve(port, db, seed):
++    Handler.store = Store(db, seed)
++    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
++    srv.daemon_threads = True
++    try:
++        srv.serve_forever()
++    except KeyboardInterrupt:
++        pass
+diff --git a/tests/test_api.py b/tests/test_api.py
+new file mode 100644
+index 0000000..861794e
+--- /dev/null
++++ b/tests/test_api.py
+@@ -0,0 +1,232 @@
++import json
++import socket
++import subprocess
++import sys
++import time
++from pathlib import Path
++
++import httpx
++import pytest
++
++ROOT = Path(__file__).resolve().parent.parent
++A, B = "u-emp-01", "u-emp-02"
++
++
++def free_port():
++    s = socket.socket()
++    s.bind(("127.0.0.1", 0))
++    p = s.getsockname()[1]
++    s.close()
++    return p
++
++
++def start(db):
++    port = free_port()
++    proc = subprocess.Popen(
++        [sys.executable, "-m", "app", "--port", str(port), "--db", str(db),
++         "--seed", "seed/org.json"], cwd=ROOT)
++    url = f"http://127.0.0.1:{port}"
++    for _ in range(100):
++        try:
++            if httpx.get(url + "/health").status_code == 200:
++                return proc, url
++        except httpx.HTTPError:
++            time.sleep(0.1)
++    proc.kill()
++    raise RuntimeError("service did not start")
++
++
++@pytest.fixture(scope="module")
++def svc(tmp_path_factory):
++    proc, url = start(tmp_path_factory.mktemp("db") / "t.db")
++    yield url
++    proc.kill()
++    proc.wait()
++
++
++def body(**kw):
++    d = {"amount": "10.00", "currency": "USD", "category": "meals", "description": "Lunch"}
++    d.update(kw)
++    return d
++
++
++def post(url, user, payload, raw=False):
++    h = {"X-User-Id": user} if user is not None else {}
++    if raw:
++        return httpx.post(url + "/expenses", headers=h, content=payload)
++    return httpx.post(url + "/expenses", headers=h, json=payload)
++
++
++def get(url, path, user):
++    h = {"X-User-Id": user} if user is not None else {}
++    return httpx.get(url + path, headers=h)
++
++
++def test_health_no_auth(svc):
++    r = httpx.get(svc + "/health")
++    assert r.status_code == 200 and r.json() == {"status": "ok"}
++    assert r.headers["content-type"].startswith("application/json")
++
++
++@pytest.mark.parametrize("amount,cur,usd", [
++    ("925.93", "EUR", "1000.00"), ("10.05", "INR", "0.12"), ("0.04", "INR", "0.00"),
++    ("1.00", "GBP", "1.27"), ("0.01", "USD", "0.01"),
++    ("999999999.99", "USD", "999999999.99"), ("0.50", "INR", "0.01")])
++def test_submit_ok(svc, amount, cur, usd):
++    r = post(svc, A, body(amount=amount, currency=cur, description="  x é "))
++    assert r.status_code == 201
++    j = r.json()
++    assert j["amount_usd"] == usd and j["amount"] == amount and j["currency"] == cur
++    assert j["submitter_id"] == A and j["status"] == "pending"
++    assert j["description"] == "  x é " and isinstance(j["id"], int)
++    assert j["created_at"].endswith("Z")
++    assert get(svc, f"/expenses/{j['id']}", A).json() == j
++
++
++@pytest.mark.parametrize("amount", [
++    "0.00", "-1.00", "1", "1.5", "1.505", "01.00", " 1.00", "1e2", "1000000000.00",
++    12.5, None, "12.50\n", "", "+1.00"])
++def test_bad_amount(svc, amount):
++    before = get(svc, "/expenses", A).json()
++    r = post(svc, A, body(amount=amount))
++    assert r.status_code == 422
++    e = r.json()["error"]
++    assert e["code"] == "validation_error" and e["field"] == "amount" and isinstance(e["message"], str)
++    assert get(svc, "/expenses", A).json() == before
++
++
++def test_missing_amount(svc):
++    d = body()
++    del d["amount"]
++    assert post(svc, A, d).json()["error"]["field"] == "amount"
++
++
++@pytest.mark.parametrize("k,v,f", [
++    ("currency", "usd", "currency"), ("currency", "JPY", "currency"), ("currency", "", "currency"),
++    ("currency", None, "currency"), ("category", "Travel", "category"),
++    ("category", "food", "category"), ("category", 3, "category"),
++    ("description", "", "description"), ("description", "   ", "description"),
++    ("description", " \t\n", "description"), ("description", "a" * 501, "description"),
++    ("description", 5, "description"), ("description", None, "description")])
++def test_bad_fields(svc, k, v, f):
++    r = post(svc, A, body(**{k: v}))
++    assert r.status_code == 422 and r.json()["error"]["field"] == f
++
++
++def test_missing_other_fields(svc):
++    for k in ("currency", "category", "description"):
++        d = body()
++        del d[k]
++        assert post(svc, A, d).json()["error"]["field"] == k
++
++
++def test_description_limits(svc):
++    assert post(svc, A, body(description="a" * 500)).status_code == 201
++    assert post(svc, A, body(description="é" * 500)).status_code == 201
++    assert post(svc, A, body(description="😀" * 500)).status_code == 201
++    assert post(svc, A, body(description="😀" * 501)).status_code == 422
++
++
++def test_first_invalid_reported(svc):
++    r = post(svc, A, body(amount="x", currency="x", category="x", description=""))
++    assert r.json()["error"]["field"] == "amount"
++    r = post(svc, A, body(category="x", description=""))
++    assert r.json()["error"]["field"] == "category"
++
++
++def test_unknown_fields_ignored(svc):
++    assert post(svc, A, body(extra=1, status="approved", id=99)).json()["status"] == "pending"
++
++
++@pytest.mark.parametrize("raw", [b"[]", b'"text"', b"not json", b"", b"null", b"5", b"\xff\xfe"])
++def test_non_object(svc, raw):
++    r = post(svc, A, raw, raw=True)
++    assert r.status_code == 422
++    e = r.json()["error"]
++    assert e["code"] == "validation_error" and e["field"] is None
++
++
++@pytest.mark.parametrize("user", [None, "", "U-EMP-01", "nobody"])
++def test_unauthenticated(svc, user):
++    h = {"X-User-Id": user} if user is not None else {}
++    for r in (httpx.post(svc + "/expenses", headers=h, content=b"garbage"),
++              httpx.get(svc + "/expenses", headers=h),
++              httpx.get(svc + "/expenses/1", headers=h),
++              httpx.get(svc + "/expenses/abc/audit", headers=h),
++              httpx.get(svc + "/expenses/99999", headers=h)):
++        assert r.status_code == 401
++        assert r.json()["error"] == {"code": "unauthenticated", "message": r.json()["error"]["message"], "field": None}
++
++
++def test_list_isolation_and_order(svc):
++    ids_a = [post(svc, A, body()).json()["id"] for _ in range(3)]
++    other = post(svc, B, body()).json()["id"]
++    la = [e["id"] for e in get(svc, "/expenses", A).json()["items"]]
++    lb = [e["id"] for e in get(svc, "/expenses", B).json()["items"]]
++    assert la == sorted(la) and set(ids_a) <= set(la) and other not in la
++    assert other in lb and not set(ids_a) & set(lb)
++    assert ids_a == sorted(ids_a) and other > ids_a[-1]
++    assert get(svc, "/expenses", "u-emp-08").json() == {"items": []}
++
++
++def test_get_and_404(svc):
++    e = post(svc, A, body()).json()
++    assert get(svc, f"/expenses/{e['id']}", B).status_code == 404
++    for p in ("abc", "0", "07", "7.0", "-1", "999999999", f"{e['id']}x", "%31", "٣"):
++        r = get(svc, f"/expenses/{p}", A)
++        assert r.status_code == 404, p
++        assert r.json()["error"] == {"code": "not_found", "message": r.json()["error"]["message"], "field": None}
++    r = get(svc, f"/expenses/0{e['id']}", A)
++    assert r.status_code == 404
++
++
++def test_audit(svc):
++    e = post(svc, A, body()).json()
++    r = get(svc, f"/expenses/{e['id']}/audit", A)
++    assert r.status_code == 200
++    items = r.json()["items"]
++    assert len(items) == 1
++    ev = items[0]
++    assert {k: ev[k] for k in ("seq", "event", "actor_id", "from_status", "to_status")} == {
++        "seq": 1, "event": "submitted", "actor_id": A, "from_status": None, "to_status": "pending"}
++    assert ev["at"].endswith("Z")
++    assert get(svc, f"/expenses/{e['id']}/audit", B).status_code == 404
++    assert get(svc, "/expenses/99999/audit", A).status_code == 404
++    assert get(svc, "/expenses/07/audit", A).status_code == 404
++
++
++def test_failed_submit_no_event_and_ids_unskipped(svc):
++    a = post(svc, A, body()).json()["id"]
++    post(svc, A, body(amount="bad"))
++    b = post(svc, A, body()).json()["id"]
++    assert b > a
++
++
++def test_restart_keeps_data(tmp_path):
++    db = tmp_path / "r.db"
++    proc, url = start(db)
++    try:
++        e = post(url, A, body(description="persist")).json()
++    finally:
++        proc.kill()
++        proc.wait()
++    proc, url = start(db)
++    try:
++        assert get(url, "/expenses", A).json()["items"] == [e]
++        assert len(get(url, f"/expenses/{e['id']}/audit", A).json()["items"]) == 1
++        assert post(url, A, body()).json()["id"] > e["id"]
++    finally:
++        proc.kill()
++        proc.wait()
++
++
++@pytest.mark.parametrize("val", [" u-emp-01", "u-emp-01 "])
++def test_unauthenticated_whitespace_raw(svc, val):
++    port = int(svc.rsplit(":", 1)[1])
++    req = "GET /expenses HTTP/1.1\r\nHost: x\r\nX-User-Id: " + val + "\r\nConnection: close\r\n\r\n"
++    with socket.create_connection(("127.0.0.1", port)) as s:
++        s.sendall(req.encode())
++        data = b""
++        while chunk := s.recv(4096):
++            data += chunk
++    assert data.startswith(b"HTTP/1.1 401")

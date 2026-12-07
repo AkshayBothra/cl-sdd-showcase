@@ -1,0 +1,106 @@
+{
+  "duration_api_ms": 162900,
+  "stop_reason": "end_turn",
+  "session_id": "92a7a83b-b5c8-4b16-9c45-77d793fbeae6",
+  "total_cost_usd": 0.6092460999999998,
+  "usage": {
+    "input_tokens": 4,
+    "cache_creation_input_tokens": 1668,
+    "cache_read_input_tokens": 155875,
+    "output_tokens": 463,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 1668,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 334,
+        "cache_read_input_tokens": 78592,
+        "cache_creation_input_tokens": 359,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 359
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 44,
+      "outputTokens": 24170,
+      "cacheReadInputTokens": 1295901,
+      "cacheCreationInputTokens": 59467,
+      "webSearchRequests": 0,
+      "costUSD": 0.6092460999999998,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 4140,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 59467,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "origin": {
+    "kind": "task-notification",
+    "producer": "session-task",
+    "runId": "0mxd6c0oa-2d210d3b"
+  },
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 2,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "The background run of `tests/integration/adversarial` finished with 70 failed and 178 passed. That is the same group of failures I flagged earlier, and I haven't looked into them any further.\n\nThe same output shows only two changes in the repo: the edited Appendix H and the new `tests/integration/characterization/` directory. Nothing under `app/` changed.\n\n- **Before and after:** I didn't run the adversarial directory without my changes. My change adds files and doesn't touch `app/`, so it cannot have caused these failures.\n- **Why they fail:** the one failure I inspected expects audit events without the `assigned_to` and `reason` fields that SPEC-002 added. Others failed with `No module named app`, which looks like the tests being run from a different working directory.\n- **Gate 2:** a reviewer will need to decide how to handle these. The fix is either a Spec Amendment or rewriting those tests. I haven't changed them.\n\nMy suite and the rest of `tests/fast` and `tests/integration` pass (225 tests).",
+  "ttft_ms": 2142,
+  "type": "result",
+  "duration_ms": 6112,
+  "uuid": "bbe91f97-d5b2-4846-82b6-981d5d9edb87",
+  "ttft_stream_ms": 1368,
+  "time_to_request_ms": 56,
+  "first_content_frame_ms": 1368,
+  "queued_turn_count": 0,
+  "result_index": 1
+}

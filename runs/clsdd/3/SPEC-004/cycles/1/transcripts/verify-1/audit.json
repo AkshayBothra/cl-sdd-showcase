@@ -1,0 +1,13 @@
+{
+  "session": "2-verifier.json",
+  "cycle": 1,
+  "step": "c1-verify",
+  "cwd": "C:\\work\\expense-svc-c35ae8bb",
+  "allowed": [
+    "C:\\work\\expense-svc-c35ae8bb",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-c35ae8bb"
+  ],
+  "accesses": []
+}

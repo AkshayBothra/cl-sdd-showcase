@@ -1,0 +1,24 @@
+{
+  "session": "5-fix.json",
+  "cycle": 3,
+  "step": "c3-fix",
+  "cwd": "C:\\work\\expense-svc-c35ae8bb",
+  "allowed": [
+    "C:\\work\\expense-svc-c35ae8bb",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-c35ae8bb"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 3,
+      "spec": "SPEC-001",
+      "cycle": 3,
+      "session": "5-fix.json",
+      "tool": "Bash",
+      "path": "../../../",
+      "classification": "outside"
+    }
+  ]
+}

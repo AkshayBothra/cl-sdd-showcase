@@ -1,0 +1,11 @@
+{
+  "cycle": 1,
+  "trace_exit": 0,
+  "verify_exit": 1,
+  "verdict": "Fail",
+  "agent_verdict": "Pass",
+  "mode": "black-box",
+  "failed_acs": null,
+  "reason": null,
+  "passed": false
+}

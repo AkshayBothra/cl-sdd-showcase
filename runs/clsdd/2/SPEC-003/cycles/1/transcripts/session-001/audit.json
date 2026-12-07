@@ -1,0 +1,24 @@
+{
+  "session": "1-builder.json",
+  "cycle": 1,
+  "step": "c1-build",
+  "cwd": "C:\\work\\expense-svc-27efaa10",
+  "allowed": [
+    "C:\\work\\expense-svc-27efaa10",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-27efaa10"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-003",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Write",
+      "path": "d:\\d\\d:\\d\\d",
+      "classification": "outside"
+    }
+  ]
+}

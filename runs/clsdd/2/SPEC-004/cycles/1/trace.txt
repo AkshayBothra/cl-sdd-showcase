@@ -1,0 +1,11 @@
+# Traceability matrix: SPEC-004
+
+| Criterion | Test(s) | Code / change | Verification result | ADR(s) | Regulatory Control ID |
+|---|---|---|---|---|---|
+| SPEC-004 AC1 | `tests/fast/test_two_level_unit.py::test_SPEC_004_AC1_threshold_exact_amount_boundaries`, `tests/integration/test_two_level.py::test_SPEC_004_AC1_approvals_required` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC2 | `tests/fast/test_two_level_unit.py::test_SPEC_004_AC2_first_approval`, `tests/integration/test_two_level.py::test_SPEC_004_AC2_AC3_two_approvals_history` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC3 | `tests/fast/test_two_level_unit.py::test_SPEC_004_AC3_second_approval_finalises` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC4 | `tests/fast/test_two_level_unit.py::test_SPEC_004_AC4_escalation_is_not_an_approval`, `tests/fast/test_two_level_unit.py::test_SPEC_004_AC4_second_approver_over_limit_escalates`, `tests/integration/test_two_level.py::test_SPEC_004_AC4_escalation_not_an_approval` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC5 | `tests/fast/test_two_level_unit.py::test_SPEC_004_AC5_first_approver_refused_and_reject_keeps_approvals`, `tests/integration/test_two_level.py::test_SPEC_004_AC5_first_approver_refused_then_reject` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC6 | `tests/fast/test_two_level_unit.py::test_SPEC_004_AC6_within_limit_without_manager_refused`, `tests/integration/test_two_level.py::test_SPEC_004_AC6_no_manager_refused` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC7 | `tests/fast/test_two_level_unit.py::test_SPEC_004_AC7_single_approval_expense`, `tests/integration/test_two_level.py::test_SPEC_004_AC7_single_approval` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |

@@ -1,0 +1,125 @@
+{
+  "duration_api_ms": 68967,
+  "stop_reason": "end_turn",
+  "session_id": "577ca3c5-e65c-4b04-98a1-f65d6c7780bb",
+  "total_cost_usd": 0.2513305,
+  "usage": {
+    "input_tokens": 44,
+    "cache_creation_input_tokens": 26159,
+    "cache_read_input_tokens": 808465,
+    "output_tokens": 6576,
+    "output_tokens_details": {
+      "thinking_tokens": 1454
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 26159,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 693,
+        "cache_read_input_tokens": 45106,
+        "cache_creation_input_tokens": 539,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 539
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 44,
+      "outputTokens": 6576,
+      "cacheReadInputTokens": 808465,
+      "cacheCreationInputTokens": 26159,
+      "webSearchRequests": 0,
+      "costUSD": 0.2513305,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 1454,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 26159,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01BzGdoYqJEh8WcLr9BZ1inm",
+      "tool_input": {
+        "command": "sed -i '14s/.*/ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), *[os.pardir] * 4))/' tests/integration/adversarial/SPEC-001/test_adv.py && sed -n 14p tests/integration/adversarial/SPEC-001/test_adv.py && timeout 500 python -m pytest tests/integration -q 2>&1 | tail -15",
+        "timeout": 520000
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_014Dpsu4i5yQiPen6HoB2Zab",
+      "tool_input": {
+        "command": "(timeout 60 python -m pytest tests/integration/adversarial/SPEC-001/test_adv.py -x -q -p no:cacheprovider 2>&1 | tail -30) ; echo '{\"users\":[{\"id\":\"u-a\",\"name\":\"A\"}],\"fx_to_usd\":{\"USD\":\"1.0000\"}}' > /tmp/s.json; (timeout 8 python -m app --port 18555 --db /tmp/x.db --seed /tmp/s.json 2>&1 | tail -15)",
+        "timeout": 90000
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_01D7zu6U6F9XMsbe4VVULxer",
+      "tool_input": {
+        "command": "Set-Content -Path $env:TEMP\\s.json -Value '{\"users\":[{\"id\":\"u-a\",\"name\":\"A\"}],\"fx_to_usd\":{\"USD\":\"1.0000\"}}'; $p = Start-Process python -ArgumentList \"-m\",\"app\",\"--port\",\"18555\",\"--db\",\"$env:TEMP\\x.db\",\"--seed\",\"$env:TEMP\\s.json\" -WorkingDirectory C:\\work\\expense-svc-26f1cec0 -PassThru -NoNewWindow -RedirectStandardError $env:TEMP\\err.txt; Start-Sleep 3; try { (Invoke-WebRequest http://127.0.0.1:18555/health -UseBasicParsing -TimeoutSec 3).StatusCode } catch { $_.Exception.Message }; Stop-Process $p.Id -Force; Get-Content $env:TEMP\\err.txt"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 26,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "The integration suite no longer hangs. With these fixes, everything except the two audit tests passed in the full `tests/fast` plus `tests/integration` run (459 passed, 3 skipped, about 7 minutes). I then re-ran `tests/integration/adversarial` after the audit fix: 323 passed, 3 skipped. I didn't re-run the full suite after that last edit.\n\nThe Gate 3 report found no behavioural defect in SPEC-002. The failures it hit were three problems left over from SPEC-001, found while reproducing the timeout:\n\n1. **`app/approvals.py`, a regression in the deliverable.** `Org` required `approval_limit_usd` for every seeded user. SPEC-001-style seeds that only have `id` and `name` crashed the server at startup. Every test that started such a server then failed on connection, and the run timed out at 1800s. A missing limit now means `\"0\"`, so that user can approve nothing. The SPEC-002 contract says \"0\" means the user can approve nothing. `seed/org.json` is unaffected.\n2. **`tests/integration/adversarial/SPEC-001/test_adv.py`, wrong repo root.** `ROOT` resolved one level too shallow, so the subprocess failed with `No module named app`. It now uses the same four-levels-up calculation as the sibling test files.\n3. **Two SPEC-001 audit assertions, stale after the SPEC-002 contract change.** The approved SPEC-002 contract delta adds `assigned_to` and `reason` to every audit event. The tests in `test_adv.py` and `test_spec001_adv.py` still expected the old shape, so I added those two fields (both `None` for a submitted event). The checks are still exact-equality, so no assertion was weakened or removed.\n\nBecause (3) edits SPEC-001 tests to match the SPEC-002 contract, a human may want to confirm it counts as covered by SPEC-002's Spec Amendment rather than needing a separate one. I haven't committed anything. The verifier will need to re-run, since I never wrote `specs/*/verification/`.",
+  "ttft_ms": 2339,
+  "type": "result",
+  "duration_ms": 1704676,
+  "uuid": "d777512d-342a-4f2f-8d08-e8cca2abfd99",
+  "ttft_stream_ms": 1954,
+  "time_to_request_ms": 307,
+  "first_content_frame_ms": 1954,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

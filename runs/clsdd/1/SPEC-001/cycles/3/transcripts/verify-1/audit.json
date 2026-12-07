@@ -1,0 +1,54 @@
+{
+  "session": "6-verifier.json",
+  "cycle": 3,
+  "step": "c3-verify",
+  "cwd": "C:\\work\\expense-svc-26f1cec0",
+  "allowed": [
+    "C:\\work\\expense-svc-26f1cec0",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-26f1cec0"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 3,
+      "session": "6-verifier.json",
+      "tool": "Bash",
+      "path": "d:\\d\\d:\\d\\d",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 3,
+      "session": "6-verifier.json",
+      "tool": "Write",
+      "path": "d:\\d\\d:\\d\\d",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 3,
+      "session": "6-verifier.json",
+      "tool": "Bash",
+      "path": "/tmp/x.db",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 3,
+      "session": "6-verifier.json",
+      "tool": "Write",
+      "path": "/tmp/x.db",
+      "classification": "outside"
+    }
+  ]
+}

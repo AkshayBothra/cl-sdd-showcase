@@ -1,0 +1,54 @@
+{
+  "session": "4-verifier.json",
+  "cycle": 2,
+  "step": "c2-verify",
+  "cwd": "C:\\work\\expense-svc-27efaa10",
+  "allowed": [
+    "C:\\work\\expense-svc-27efaa10",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-27efaa10"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-002",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "Bash",
+      "path": "/tmp",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-002",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "Bash",
+      "path": "/tmp/d.py",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-002",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "PowerShell",
+      "path": "/c",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 2,
+      "spec": "SPEC-002",
+      "cycle": 2,
+      "session": "4-verifier.json",
+      "tool": "PowerShell",
+      "path": "/d",
+      "classification": "outside"
+    }
+  ]
+}

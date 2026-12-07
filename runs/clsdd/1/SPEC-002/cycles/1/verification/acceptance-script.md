@@ -1,0 +1,11 @@
+# Acceptance script — SPEC-002
+
+Setup: fresh DB, service running. Use curl with header `X-User-Id`. Org from the seed: u-emp-06 -> u-mgr-zero (limit 0) -> u-mgr-eng -> u-vp-ops -> u-ceo (no manager); u-emp-01 -> u-mgr-eng. Read limits from seed/org.json.
+
+1. AC1: As u-emp-01, POST /expenses `{"amount":"10.00","currency":"USD","category":"meals","description":"x"}`. Expect 201, current_approver_id = u-mgr-eng, rejection_reason null. GET /expenses/{id}/audit: `submitted` event has assigned_to u-mgr-eng, reason null. GET /approvals as u-mgr-eng: 200 `{"items":[...]}`, ascending by id, containing it. Repeat as u-ceo: current_approver_id and assigned_to are null.
+2. AC2: Submit an expense whose exact USD equals u-mgr-eng's limit; u-mgr-eng calls POST /expenses/{id}/approve. Expect 200, status approved, current_approver_id null; last audit event `approved` (actor u-mgr-eng, pending -> approved, assigned_to null).
+3. AC3: Submit one cent above that limit; approve as u-mgr-eng. Expect 200, pending, current_approver_id u-vp-ops, `escalated` event. Repeat with an EUR amount whose exact USD is just above the limit while amount_usd displays the limit: expect escalation. As u-mgr-zero, approve any amount: it escalates. Push a huge amount up to u-ceo and approve as u-ceo: 403 forbidden, nothing changes.
+4. AC4: As the current approver POST /expenses/{id}/reject `{"reason":"no"}`: 200, rejected, current_approver_id null, rejection_reason "no", `rejected` event with reason "no". Send `{}`, "", "   ", null, a 501-character reason, 5: each 422 with field "reason". Send an empty body, `junk`, `[]`: 422 with field null. The expense is unchanged.
+5. AC5: On a pending expense, approve and reject as its submitter, as a higher manager not yet reached, and as a manager who already escalated it: each 403 forbidden, field null, no change. Same for u-ceo's own expense (no approver).
+6. AC6: GET /expenses/{id} and /audit as the submitter and each chain member: 200. As a peer or a user in another chain (e.g. u-emp-01 or u-mgr-fin on u-emp-06's expense): 404 not_found on GET, audit, approve and reject. GET /expenses as u-ceo lists only u-ceo's own.
+7. AC7: On an approved and a rejected expense, approve and reject as the finaliser and other chain members: 409 invalid_state, no change. As the submitter: 403.

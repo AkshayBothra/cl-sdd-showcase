@@ -1,0 +1,13 @@
+{
+  "session": "1-baseline.json",
+  "cycle": 1,
+  "step": "session",
+  "cwd": "C:\\work\\expense-svc-c06b8d90",
+  "allowed": [
+    "C:\\work\\expense-svc-c06b8d90",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-c06b8d90"
+  ],
+  "accesses": []
+}

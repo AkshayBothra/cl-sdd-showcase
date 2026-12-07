@@ -1,0 +1,101 @@
+{
+  "duration_api_ms": 16427,
+  "stop_reason": "end_turn",
+  "session_id": "0fa8066a-760a-4837-a0a5-58e646a65266",
+  "total_cost_usd": 0.0904848,
+  "usage": {
+    "input_tokens": 8,
+    "cache_creation_input_tokens": 15369,
+    "cache_read_input_tokens": 111728,
+    "output_tokens": 1782,
+    "output_tokens_details": {
+      "thinking_tokens": 558
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 15369,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 989,
+        "cache_read_input_tokens": 33498,
+        "cache_creation_input_tokens": 1355,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1355
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 8,
+      "outputTokens": 1782,
+      "cacheReadInputTokens": 111728,
+      "cacheCreationInputTokens": 15369,
+      "webSearchRequests": 0,
+      "costUSD": 0.0904848,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 558,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 15369,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 4,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "I made no changes. There is no defect in the deliverable for me to fix.\n\n- **Verdict:** The report says Pass, with \"Defects: None found\". All seven acceptance criteria (AC1\u2013AC7) passed, and the 33 adversarial tests passed against the live app.\n- **Failing integration tests:** I think the 70 failures in the report's repository run come from that run's setup, not from the app.\n  - 69 are `ConnectionRefusedError` in `tests/integration/adversarial/SPEC-001/test_ver.py`, which are verifier-side tests that need a running service.\n  - The 70th is the stale SPEC-001 audit assertion. The committed `test_SPEC_001_AC7_audit` in `tests/integration/test_api.py:175` already allows the `assigned_to` and `reason` fields that SPEC-002 delta D7 adds, so it no longer matches the report's description.\n  - I ran `tests/fast`, `test_api.py` and `test_approvals.py` locally, and all 55 tests passed. I did not run the verifier's adversarial directory.\n- **`[Not recorded]` cells in the trace:** The \"Code / change\" and \"Verification result\" columns come from Appendix H, `specs/SPEC-002/Appendix-H-Traceability-and-Signoff.md`. CLAUDE.md \u00a72.2 forbids me from editing that file during BUILD.\n  - Its Code column is already filled in, so `cl-sdd trace` may not be reading those cells. I haven't checked how the trace tool parses the file, so I can't say why.\n  - The Verification result cells say `Pending (Verifier)`, and the Gate 2\u20134 sign-offs are `Pending`. Those belong to the verifier and to human reviewers.\n  - I won't write the verification result, the Gate 3 record or the sign-offs myself.\n\nTwo things need a human:\n1. Check whether `cl-sdd trace` expects a different cell format, and fix the tool or the file under your own authority.\n2. Run `cl-sdd verify SPEC-002` again with the service reachable and `seed/org.json` available. The verifier couldn't see the seed, so the limit-\"0\" approver case wasn't tested.",
+  "ttft_ms": 2124,
+  "type": "result",
+  "duration_ms": 24818,
+  "uuid": "106c9448-ba19-4238-83b6-de448005b595",
+  "ttft_stream_ms": 1371,
+  "time_to_request_ms": 310,
+  "first_content_frame_ms": 1372,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

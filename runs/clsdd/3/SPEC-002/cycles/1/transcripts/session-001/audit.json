@@ -1,0 +1,44 @@
+{
+  "session": "1-builder.json",
+  "cycle": 1,
+  "step": "c1-build",
+  "cwd": "C:\\work\\expense-svc-c35ae8bb",
+  "allowed": [
+    "C:\\work\\expense-svc-c35ae8bb",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-c35ae8bb"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 3,
+      "spec": "SPEC-002",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Bash",
+      "path": "/USERS",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 3,
+      "spec": "SPEC-002",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Bash",
+      "path": "/users",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 3,
+      "spec": "SPEC-002",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Bash",
+      "path": "/g",
+      "classification": "outside"
+    }
+  ]
+}

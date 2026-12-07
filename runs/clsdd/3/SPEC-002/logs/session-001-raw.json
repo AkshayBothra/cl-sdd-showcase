@@ -1,0 +1,106 @@
+{
+  "duration_api_ms": 161615,
+  "stop_reason": "end_turn",
+  "session_id": "303c3d48-4d56-43e5-8321-a0925cad1678",
+  "total_cost_usd": 0.7446460000000001,
+  "usage": {
+    "input_tokens": 8,
+    "cache_creation_input_tokens": 2387,
+    "cache_read_input_tokens": 355230,
+    "output_tokens": 1708,
+    "output_tokens_details": {
+      "thinking_tokens": 43
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 2387,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 785,
+        "cache_read_input_tokens": 89654,
+        "cache_creation_input_tokens": 662,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 662
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 66,
+      "outputTokens": 23831,
+      "cacheReadInputTokens": 2228920,
+      "cacheCreationInputTokens": 70828,
+      "webSearchRequests": 0,
+      "costUSD": 0.7446460000000001,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 1105,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 70828,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "origin": {
+    "kind": "task-notification",
+    "producer": "session-task",
+    "runId": "0mxdbge0t-2a334bf4"
+  },
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 5,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-002 is built and ready for Gate 2 review. The fast suite passes (59 tests). The last full integration run had one failure, which I fixed. I re-ran only that one test, and it passes. I didn't re-run the whole suite, which takes about 4 minutes.\n\n**What I built**\n- **Code:** I added `app/approvals.py` for the chain, visibility and exact-USD limit rules, and changed `app/store.py` and `app/server.py`. They implement routing at submission, widened visibility, `POST /expenses/{id}/approve` and `/reject`, `GET /approvals`, and the new event fields. Approve and reject follow the \u00a7D6 check order, and each state change runs in one transaction with its single history event.\n- **Tests:** The new tests are in `tests/fast/test_spec002_approvals.py` and `tests/integration/test_spec002_http.py`, tagged `SPEC_002_AC1` to `AC7`. I didn't write any e2e tests, although Appendix D plans some.\n- **Traceability:** I filled in Appendix H.1 with the test IDs and code files. Verification results are left as `Pending (Verifier)`, and the commit/PR reference reads \"uncommitted; PR pending\". H.2 is untouched.\n\n**Changes to existing SPEC-001 tests (please review at Gate 2)**\nDelta D7 adds `assigned_to` and `reason` to every event. Four existing tests asserted the exact old event shape, so I added those two fields to their expected values. I only added fields and removed no assertions. The tests are:\n- `test_money_and_validation.py::test_SPEC_001_AC7_audit`\n- `test_http.py::test_SPEC_001_AC7_audit_http`\n- `test_adversarial.py::test_SPEC_001_AC7_audit`\n- `test_verifier.py::test_SPEC_001_AC7_audit`\n\nI also changed the `Service` fixture in `test_money_and_validation.py` to pass users as a dict, because the service now reads each user's manager and limit.\n\n**Seed-field tolerance**\nThe adversarial SPEC-001 tests use their own seed, whose users have no `manager_id` or `approval_limit_usd`. The code treats a missing `manager_id` as no manager and a missing limit as `\"0\"`, so those seeds still work.\n\nI didn't commit anything.",
+  "ttft_ms": 2489,
+  "type": "result",
+  "duration_ms": 17531,
+  "uuid": "85563ccc-32e3-4c2a-85cd-7bf9b348fb59",
+  "ttft_stream_ms": 1518,
+  "time_to_request_ms": 127,
+  "first_content_frame_ms": 1518,
+  "queued_turn_count": 0,
+  "result_index": 3
+}

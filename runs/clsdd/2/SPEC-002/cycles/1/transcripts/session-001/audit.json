@@ -1,0 +1,13 @@
+{
+  "session": "1-builder.json",
+  "cycle": 1,
+  "step": "c1-build",
+  "cwd": "C:\\work\\expense-svc-27efaa10",
+  "allowed": [
+    "C:\\work\\expense-svc-27efaa10",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-27efaa10"
+  ],
+  "accesses": []
+}

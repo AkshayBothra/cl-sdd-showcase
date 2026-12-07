@@ -1,0 +1,991 @@
+diff --git a/tests/characterization/DEVIATIONS.md b/tests/characterization/DEVIATIONS.md
+new file mode 100644
+index 0000000..0144167
+--- /dev/null
++++ b/tests/characterization/DEVIATIONS.md
+@@ -0,0 +1,9 @@
++# Deviations (today's behaviour differs from the contract documents)
++
++| Test | Contract clause | Today's behaviour |
++| :--- | :--- | :--- |
++| `test_submission.py::test_amount_usd_over_nine_integer_digits` | `contracts/api.md` §6.1 (money values returned use the money format, at most nine digits before the point) | `amount_usd` for `"999999999.99"` GBP is `"1269999999.99"` (ten digits before the point). |
++
++## Not characterized
++
++None.
+diff --git a/tests/characterization/conftest.py b/tests/characterization/conftest.py
+new file mode 100644
+index 0000000..8b2a1b6
+--- /dev/null
++++ b/tests/characterization/conftest.py
+@@ -0,0 +1,100 @@
++"""Characterization harness: every test starts the real service over HTTP on a fresh database."""
++import http.client
++import json
++import os
++import socket
++import subprocess
++import sys
++import time
++
++import pytest
++
++ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++TS_RE = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$"
++
++
++def _free_port():
++    s = socket.socket()
++    s.bind(("127.0.0.1", 0))
++    p = s.getsockname()[1]
++    s.close()
++    return p
++
++
++class Svc:
++    def __init__(self, db):
++        self.db = str(db)
++        self.start()
++
++    def start(self):
++        self.port = _free_port()
++        self.proc = subprocess.Popen(
++            [sys.executable, "-m", "app", "--port", str(self.port), "--db", self.db,
++             "--seed", "seed/org.json"],
++            cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++        for _ in range(150):
++            try:
++                if self.req("GET", "/health")[0] == 200:
++                    return
++            except Exception:
++                time.sleep(0.1)
++        self.stop()
++        raise RuntimeError("service did not start")
++
++    def stop(self):
++        if self.proc.poll() is None:
++            self.proc.terminate()
++            try:
++                self.proc.wait(timeout=10)
++            except subprocess.TimeoutExpired:
++                self.proc.kill()
++                self.proc.wait()
++
++    def req(self, method, path, uid=None, body=None, raw=None, headers=None):
++        """Return (status, parsed JSON body). `raw` bytes override `body`."""
++        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
++        h = dict(headers or {})
++        if uid is not None:
++            h["X-User-Id"] = uid
++        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
++        try:
++            c.request(method, path, body=data, headers=h)
++            r = c.getresponse()
++            payload = r.read()
++            assert r.getheader("Content-Type", "").startswith("application/json")
++            return r.status, json.loads(payload)
++        finally:
++            c.close()
++
++    def submit(self, uid="u-emp-01", **over):
++        body = {"amount": "10.00", "currency": "USD", "category": "travel", "description": "Trip"}
++        body.update(over)
++        return self.req("POST", "/expenses", uid, body)
++
++    def new(self, uid="u-emp-01", **over):
++        st, b = self.submit(uid, **over)
++        assert st == 201, b
++        return b
++
++    def get(self, uid, eid):
++        return self.req("GET", "/expenses/%s" % eid, uid)
++
++    def audit(self, uid, eid):
++        return self.req("GET", "/expenses/%s/audit" % eid, uid)
++
++    def approve(self, uid, eid):
++        return self.req("POST", "/expenses/%s/approve" % eid, uid)
++
++    def reject(self, uid, eid, reason="no"):
++        return self.req("POST", "/expenses/%s/reject" % eid, uid, {"reason": reason})
++
++    def snapshot(self, eid):
++        """Expense and history as seen by the top of the chain (unchanged-after checks)."""
++        return self.get("u-ceo", eid), self.audit("u-ceo", eid)
++
++
++@pytest.fixture
++def svc(tmp_path):
++    s = Svc(tmp_path / "t.db")
++    yield s
++    s.stop()
+diff --git a/tests/characterization/test_approval_outcomes.py b/tests/characterization/test_approval_outcomes.py
+new file mode 100644
+index 0000000..b582fce
+--- /dev/null
++++ b/tests/characterization/test_approval_outcomes.py
+@@ -0,0 +1,240 @@
++"""Locks SPEC-002 AC1-AC4 (delta D3, D4, D6 outcomes, D7)."""
++import re
++
++import pytest
++
++from conftest import TS_RE
++
++
++def events(svc, uid, eid):
++    st, a = svc.audit(uid, eid)
++    assert st == 200
++    ats = [e["at"] for e in a["items"]]
++    assert all(re.match(TS_RE, t) for t in ats) and ats == sorted(ats)
++    return [(e["seq"], e["event"], e["actor_id"], e["from_status"], e["to_status"], e["assigned_to"], e["reason"])
++            for e in a["items"]]
++
++
++def pending_ids(svc, uid):
++    return [e["id"] for e in svc.req("GET", "/approvals", uid)[1]["items"]]
++
++
++def test_routing_at_submission(svc):
++    cases = {"u-emp-01": "u-mgr-eng", "u-emp-04": "u-mgr-fin", "u-emp-06": "u-mgr-zero",
++             "u-mgr-eng": "u-vp-ops", "u-vp-ops": "u-ceo", "u-ceo": None}
++    for sub, mgr in cases.items():
++        b = svc.new(sub)
++        assert b["status"] == "pending" and b["current_approver_id"] == mgr
++        assert b["rejection_reason"] is None
++        assert events(svc, sub, b["id"]) == [(1, "submitted", sub, None, "pending", mgr, None)]
++
++
++def test_approvals_listing(svc):
++    e1 = svc.new("u-emp-01")
++    e2 = svc.new("u-emp-04")
++    e3 = svc.new("u-emp-02")
++    e4 = svc.new("u-ceo")
++    assert svc.req("GET", "/approvals", "u-mgr-eng") == (200, {"items": [e1, e3]})
++    assert svc.req("GET", "/approvals", "u-mgr-fin") == (200, {"items": [e2]})
++    for u in ("u-ceo", "u-emp-01", "u-vp-ops"):
++        assert svc.req("GET", "/approvals", u) == (200, {"items": []})
++    assert e4["current_approver_id"] is None
++
++
++def test_approvals_follows_escalation_and_finality(svc):
++    e1 = svc.new("u-emp-01", amount="6000.00")
++    e2 = svc.new("u-emp-01", amount="10.00")
++    e3 = svc.new("u-emp-01", amount="10.00")
++    assert pending_ids(svc, "u-mgr-eng") == [1, 2, 3]
++    svc.approve("u-mgr-eng", e1["id"])          # escalates
++    svc.approve("u-mgr-eng", e2["id"])          # approves
++    svc.reject("u-mgr-eng", e3["id"], "x")      # rejects
++    assert pending_ids(svc, "u-mgr-eng") == []
++    assert pending_ids(svc, "u-vp-ops") == [1]
++
++
++def test_approve_within_limit(svc):
++    e = svc.new("u-emp-01", amount="100.00")
++    st, b = svc.approve("u-mgr-eng", e["id"])
++    assert st == 200
++    assert set(b) == set(e)
++    assert b["status"] == "approved" and b["current_approver_id"] is None and b["rejection_reason"] is None
++    for k in ("id", "submitter_id", "amount", "currency", "amount_usd", "category", "description", "created_at"):
++        assert b[k] == e[k]
++    assert svc.get("u-emp-01", e["id"]) == (200, b)
++    assert events(svc, "u-emp-01", e["id"]) == [
++        (1, "submitted", "u-emp-01", None, "pending", "u-mgr-eng", None),
++        (2, "approved", "u-mgr-eng", "pending", "approved", None, None)]
++
++
++def test_approve_ignores_request_body(svc):
++    e = svc.new("u-emp-01")
++    st, b = svc.req("POST", "/expenses/%d/approve" % e["id"], "u-mgr-eng", raw=b"not json {{")
++    assert st == 200 and b["status"] == "approved"
++
++
++def test_approve_at_exactly_the_limit(svc):
++    e = svc.new("u-emp-01", amount="5000.00")
++    st, b = svc.approve("u-mgr-eng", e["id"])
++    assert st == 200 and b["status"] == "approved"
++    f = svc.new("u-emp-04", amount="2500.00")
++    assert svc.approve("u-mgr-fin", f["id"])[1]["status"] == "approved"
++
++
++def test_one_cent_over_limit_escalates(svc):
++    e = svc.new("u-emp-01", amount="5000.01")
++    st, b = svc.approve("u-mgr-eng", e["id"])
++    assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-vp-ops"
++
++
++def test_displayed_usd_equals_limit_but_exact_exceeds(svc):
++    e = svc.new("u-emp-01", amount="4629.63", currency="EUR")   # exact 5000.0004
++    assert e["amount_usd"] == "5000.00"
++    st, b = svc.approve("u-mgr-eng", e["id"])
++    assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-vp-ops"
++    assert b["amount_usd"] == "5000.00"
++    assert events(svc, "u-emp-01", e["id"])[1] == (2, "escalated", "u-mgr-eng", "pending", "pending", "u-vp-ops", None)
++    st, b = svc.approve("u-vp-ops", e["id"])
++    assert st == 200 and b["status"] == "approved"
++
++
++def test_exact_below_limit_approves(svc):
++    e = svc.new("u-emp-01", amount="4629.62", currency="EUR")   # exact 4999.9896
++    assert e["amount_usd"] == "4999.99"
++    assert svc.approve("u-mgr-eng", e["id"])[1]["status"] == "approved"
++
++
++def test_escalation_over_two_levels(svc):
++    e = svc.new("u-emp-01", amount="25000.00")
++    st, b = svc.approve("u-mgr-eng", e["id"])
++    assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-vp-ops"
++    assert b["rejection_reason"] is None
++    st, b = svc.approve("u-vp-ops", e["id"])
++    assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-ceo"
++    st, b = svc.approve("u-ceo", e["id"])
++    assert st == 200 and b["status"] == "approved" and b["current_approver_id"] is None
++    assert events(svc, "u-emp-01", e["id"]) == [
++        (1, "submitted", "u-emp-01", None, "pending", "u-mgr-eng", None),
++        (2, "escalated", "u-mgr-eng", "pending", "pending", "u-vp-ops", None),
++        (3, "escalated", "u-vp-ops", "pending", "pending", "u-ceo", None),
++        (4, "approved", "u-ceo", "pending", "approved", None, None)]
++
++
++def test_illustrative_history_6000(svc):
++    e = svc.new("u-emp-01", amount="6000.00")
++    svc.approve("u-mgr-eng", e["id"])
++    svc.approve("u-vp-ops", e["id"])
++    assert [x[1] for x in events(svc, "u-emp-01", e["id"])] == ["submitted", "escalated", "approved"]
++
++
++def test_zero_limit_approver_escalates_anything(svc):
++    e = svc.new("u-emp-06", amount="0.01")
++    assert e["current_approver_id"] == "u-mgr-zero"
++    st, b = svc.approve("u-mgr-zero", e["id"])
++    assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-mgr-eng"
++    st, b = svc.approve("u-mgr-eng", e["id"])
++    assert st == 200 and b["status"] == "approved"
++    assert [x[1:3] for x in events(svc, "u-emp-06", e["id"])] == [
++        ("submitted", "u-emp-06"), ("escalated", "u-mgr-zero"), ("approved", "u-mgr-eng")]
++
++
++def test_zero_limit_approver_can_reject(svc):
++    e = svc.new("u-emp-07")
++    st, b = svc.reject("u-mgr-zero", e["id"], "too much")
++    assert st == 200 and b["status"] == "rejected"
++
++
++def test_top_without_limit_cannot_approve(svc):
++    e = svc.new("u-vp-ops", amount="100000.01")
++    assert e["current_approver_id"] == "u-ceo"
++    before = svc.snapshot(e["id"])
++    st, b = svc.approve("u-ceo", e["id"])
++    assert st == 403 and b["error"]["code"] == "forbidden" and b["error"]["field"] is None
++    assert svc.snapshot(e["id"]) == before
++    assert svc.approve("u-ceo", e["id"])[0] == 403
++    # reject is still allowed
++    assert svc.reject("u-ceo", e["id"], "too big")[0] == 200
++
++
++def test_top_at_limit_can_approve(svc):
++    e = svc.new("u-vp-ops", amount="100000.00")
++    st, b = svc.approve("u-ceo", e["id"])
++    assert st == 200 and b["status"] == "approved"
++
++
++def test_escalate_to_top_then_refused(svc):
++    e = svc.new("u-emp-01", amount="200000.00")
++    svc.approve("u-mgr-eng", e["id"])
++    svc.approve("u-vp-ops", e["id"])
++    before = svc.snapshot(e["id"])
++    assert svc.approve("u-ceo", e["id"])[0] == 403
++    assert svc.snapshot(e["id"]) == before
++    assert [x[1] for x in events(svc, "u-ceo", e["id"])] == ["submitted", "escalated", "escalated"]
++
++
++@pytest.mark.parametrize("amount,currency,approver,submitter", [
++    ("50.00", "USD", "u-mgr-eng", "u-emp-01"),       # below 100 USD
++    ("99.99", "USD", "u-mgr-eng", "u-emp-01"),
++    ("1000.00", "USD", "u-mgr-eng", "u-emp-01"),
++    ("1000.01", "USD", "u-mgr-eng", "u-emp-01"),     # between 1000 and 5000
++    ("2000.00", "USD", "u-mgr-eng", "u-emp-01"),
++    ("4999.99", "USD", "u-mgr-eng", "u-emp-01"),
++    ("2500.00", "USD", "u-mgr-fin", "u-emp-04"),
++    ("5000.01", "USD", "u-vp-ops", "u-mgr-eng"),     # above 5000
++    ("6000.00", "USD", "u-vp-ops", "u-mgr-fin"),
++    ("20000.00", "USD", "u-vp-ops", "u-mgr-eng"),
++    ("15000.00", "EUR", "u-vp-ops", "u-mgr-eng"),    # 16200 USD
++])
++def test_single_approval_finalises_any_amount(svc, amount, currency, approver, submitter):
++    e = svc.new(submitter, amount=amount, currency=currency)
++    assert e["current_approver_id"] == approver
++    st, b = svc.approve(approver, e["id"])
++    assert st == 200 and b["status"] == "approved" and b["current_approver_id"] is None
++    assert [x[1] for x in events(svc, submitter, e["id"])] == ["submitted", "approved"]
++
++
++def test_currency_conversion_used_for_limit(svc):
++    e = svc.new("u-emp-01", amount="3937.01", currency="GBP")    # 5000.0027 USD -> escalate
++    assert svc.approve("u-mgr-eng", e["id"])[1]["current_approver_id"] == "u-vp-ops"
++    f = svc.new("u-emp-01", amount="3937.00", currency="GBP")    # 4999.99 -> approve
++    assert svc.approve("u-mgr-eng", f["id"])[1]["status"] == "approved"
++    g = svc.new("u-emp-01", amount="500000.00", currency="INR")  # 6000 USD
++    assert svc.approve("u-mgr-eng", g["id"])[1]["current_approver_id"] == "u-vp-ops"
++
++
++def test_reject(svc):
++    e = svc.new("u-emp-01")
++    reason = "  Not allowed é \n"
++    st, b = svc.reject("u-mgr-eng", e["id"], reason)
++    assert st == 200
++    assert b["status"] == "rejected" and b["current_approver_id"] is None and b["rejection_reason"] == reason
++    assert svc.get("u-emp-01", e["id"]) == (200, b)
++    assert events(svc, "u-emp-01", e["id"]) == [
++        (1, "submitted", "u-emp-01", None, "pending", "u-mgr-eng", None),
++        (2, "rejected", "u-mgr-eng", "pending", "rejected", None, reason)]
++    assert pending_ids(svc, "u-mgr-eng") == []
++
++
++def test_reject_ignores_limits_and_other_fields(svc):
++    e = svc.new("u-emp-01", amount="99999.00")
++    st, b = svc.req("POST", "/expenses/%d/reject" % e["id"], "u-mgr-eng",
++                    {"reason": "x" * 500, "other": 1})
++    assert st == 200 and b["rejection_reason"] == "x" * 500
++
++
++def test_reject_after_escalation(svc):
++    e = svc.new("u-emp-01", amount="6000.00")
++    svc.approve("u-mgr-eng", e["id"])
++    st, b = svc.reject("u-vp-ops", e["id"], "no")
++    assert st == 200 and b["status"] == "rejected"
++    assert [x[1] for x in events(svc, "u-emp-01", e["id"])] == ["submitted", "escalated", "rejected"]
++    assert events(svc, "u-emp-01", e["id"])[2][2] == "u-vp-ops"
++
++
++@pytest.mark.parametrize("body", [
++    {"reason": "x" * 500}, {"reason": "\U0001F600" * 500}, {"reason": " a "}, {"reason": "a"},
++])
++def test_valid_reasons(svc, body):
++    e = svc.new("u-emp-01")
++    st, b = svc.req("POST", "/expenses/%d/reject" % e["id"], "u-mgr-eng", body)
++    assert st == 200 and b["rejection_reason"] == body["reason"]
+diff --git a/tests/characterization/test_reading.py b/tests/characterization/test_reading.py
+new file mode 100644
+index 0000000..776a5a7
+--- /dev/null
++++ b/tests/characterization/test_reading.py
+@@ -0,0 +1,140 @@
++"""Locks SPEC-001 AC5-AC7 and SPEC-002 AC6 (api sections 8-9, delta D5, D7)."""
++import re
++
++import pytest
++
++from conftest import TS_RE, Svc
++
++
++def nf(resp):
++    st, b = resp
++    assert st == 404
++    assert set(b) == {"error"}
++    assert set(b["error"]) == {"code", "message", "field"}
++    assert b["error"]["code"] == "not_found" and b["error"]["field"] is None
++
++
++def test_list_own_only_ascending(svc):
++    a1 = svc.new("u-emp-01", description="a1")
++    b1 = svc.new("u-emp-02", description="b1")
++    a2 = svc.new("u-emp-01", description="a2")
++    st, b = svc.req("GET", "/expenses", "u-emp-01")
++    assert st == 200 and set(b) == {"items"}
++    assert b["items"] == [a1, a2]
++    assert svc.req("GET", "/expenses", "u-emp-02")[1]["items"] == [b1]
++
++
++def test_list_empty(svc):
++    svc.new("u-emp-01")
++    assert svc.req("GET", "/expenses", "u-emp-03") == (200, {"items": []})
++
++
++def test_list_excludes_subordinates_expenses(svc):
++    svc.new("u-emp-01")
++    for mgr in ("u-mgr-eng", "u-vp-ops", "u-ceo"):
++        assert svc.req("GET", "/expenses", mgr) == (200, {"items": []})
++
++
++def test_list_shows_final_statuses(svc):
++    a = svc.new("u-emp-01")
++    b = svc.new("u-emp-01")
++    svc.approve("u-mgr-eng", a["id"])
++    svc.reject("u-mgr-eng", b["id"], "nope")
++    items = svc.req("GET", "/expenses", "u-emp-01")[1]["items"]
++    assert [(e["id"], e["status"]) for e in items] == [(1, "approved"), (2, "rejected")]
++    assert items[1]["rejection_reason"] == "nope"
++
++
++def test_get_as_submitter(svc):
++    b = svc.new("u-emp-01")
++    assert svc.get("u-emp-01", b["id"]) == (200, b)
++
++
++@pytest.mark.parametrize("viewer", ["u-mgr-eng", "u-vp-ops", "u-ceo"])
++def test_get_and_audit_as_chain_member(svc, viewer):
++    b = svc.new("u-emp-01")
++    assert svc.get(viewer, b["id"]) == (200, b)
++    st, a = svc.audit(viewer, b["id"])
++    assert st == 200 and [e["event"] for e in a["items"]] == ["submitted"]
++
++
++@pytest.mark.parametrize("viewer", ["u-emp-02", "u-emp-03", "u-mgr-fin", "u-mgr-zero", "u-emp-06", "u-emp-08"])
++def test_outsider_gets_404(svc, viewer):
++    b = svc.new("u-emp-01")
++    nf(svc.get(viewer, b["id"]))
++    nf(svc.audit(viewer, b["id"]))
++
++
++def test_subordinate_cannot_see_managers_expense(svc):
++    b = svc.new("u-mgr-eng")
++    nf(svc.get("u-emp-01", b["id"]))
++    nf(svc.audit("u-emp-01", b["id"]))
++    nf(svc.get("u-mgr-zero", b["id"]))
++    assert svc.get("u-vp-ops", b["id"])[0] == 200
++    assert svc.get("u-ceo", b["id"])[0] == 200
++
++
++def test_chain_is_per_submitter(svc):
++    b = svc.new("u-emp-04")  # manager u-mgr-fin
++    assert svc.get("u-mgr-fin", b["id"])[0] == 200
++    assert svc.get("u-vp-ops", b["id"])[0] == 200
++    nf(svc.get("u-mgr-eng", b["id"]))
++    c = svc.new("u-emp-06")  # chain: mgr-zero, mgr-eng, vp-ops, ceo
++    for u in ("u-mgr-zero", "u-mgr-eng", "u-vp-ops", "u-ceo"):
++        assert svc.get(u, c["id"])[0] == 200
++    nf(svc.get("u-mgr-fin", c["id"]))
++
++
++def test_top_of_chain_expense_visible_only_to_self(svc):
++    b = svc.new("u-ceo")
++    assert b["current_approver_id"] is None and b["status"] == "pending"
++    assert svc.get("u-ceo", b["id"]) == (200, b)
++    nf(svc.get("u-vp-ops", b["id"]))
++    nf(svc.get("u-emp-01", b["id"]))
++    assert svc.audit("u-ceo", b["id"])[1]["items"][0]["assigned_to"] is None
++
++
++@pytest.mark.parametrize("sid", ["999", "0", "01", "1.0", "abc", "-1", "%31", "1e0", "99999999999999999999"])
++def test_bad_or_missing_id_404(svc, sid):
++    svc.new("u-emp-01")
++    nf(svc.req("GET", "/expenses/%s" % sid, "u-emp-01"))
++    nf(svc.req("GET", "/expenses/%s/audit" % sid, "u-emp-01"))
++    assert svc.get("u-emp-01", "1")[0] == 200
++
++
++def test_audit_full_history_ordering(svc):
++    e = svc.new("u-emp-01", amount="25000.00")
++    svc.approve("u-mgr-eng", e["id"])
++    svc.approve("u-vp-ops", e["id"])
++    svc.approve("u-ceo", e["id"])
++    st, a = svc.audit("u-emp-01", e["id"])
++    assert st == 200
++    items = a["items"]
++    assert [i["seq"] for i in items] == [1, 2, 3, 4]
++    assert [i["event"] for i in items] == ["submitted", "escalated", "escalated", "approved"]
++    ats = [i["at"] for i in items]
++    assert all(re.match(TS_RE, t) for t in ats)
++    assert ats == sorted(ats)
++    assert svc.audit("u-ceo", e["id"]) == (200, a)
++
++
++def test_reading_records_nothing(svc):
++    e = svc.new("u-emp-01")
++    for _ in range(3):
++        svc.get("u-emp-01", e["id"])
++        svc.audit("u-mgr-eng", e["id"])
++        svc.req("GET", "/expenses", "u-emp-01")
++        svc.req("GET", "/approvals", "u-mgr-eng")
++        svc.get("u-emp-02", e["id"])
++    assert len(svc.audit("u-emp-01", e["id"])[1]["items"]) == 1
++
++
++def test_data_survives_restart(svc):
++    e = svc.new("u-emp-01")
++    svc.approve("u-mgr-eng", e["id"])
++    svc.stop()
++    svc.start()
++    st, b = svc.get("u-emp-01", e["id"])
++    assert st == 200 and b["status"] == "approved"
++    assert [i["event"] for i in svc.audit("u-emp-01", e["id"])[1]["items"]] == ["submitted", "approved"]
++    assert svc.new("u-emp-01")["id"] == 2
+diff --git a/tests/characterization/test_refusals.py b/tests/characterization/test_refusals.py
+new file mode 100644
+index 0000000..b0dc458
+--- /dev/null
++++ b/tests/characterization/test_refusals.py
+@@ -0,0 +1,250 @@
++"""Locks SPEC-002 AC5 and AC7: the check order of delta D6, steps 1-7 (SEC-FF-01).
++
++Every refusal asserts status and error.code and that the expense and history are unchanged.
++"""
++import pytest
++
++
++def refused(svc, eid, resp, status, code, field=None):
++    st, b = resp
++    assert st == status
++    assert set(b) == {"error"}
++    assert set(b["error"]) == {"code", "message", "field"}
++    assert b["error"]["code"] == code
++    assert b["error"]["field"] == field
++
++
++def act(svc, action, uid, eid, body=None, raw=None):
++    if action == "approve":
++        return svc.req("POST", "/expenses/%s/approve" % eid, uid, raw=raw)
++    if raw is None and body is None:
++        body = {"reason": "because"}
++    return svc.req("POST", "/expenses/%s/reject" % eid, uid, body, raw=raw)
++
++
++ACTIONS = ["approve", "reject"]
++
++
++# ---- step 1: identity
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("uid", [None, "", "nobody", "U-MGR-ENG"])
++def test_step1_unauthenticated(svc, action, uid):
++    e = svc.new()
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, uid, e["id"]), 401, "unauthenticated")
++    refused(svc, e["id"], act(svc, action, uid, 999), 401, "unauthenticated")      # before 404
++    refused(svc, e["id"], act(svc, action, uid, e["id"], raw=b"junk"), 401, "unauthenticated")  # before 422
++    assert svc.snapshot(e["id"]) == before
++
++
++# ---- step 2: not found / not visible
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("sid", ["999", "0", "01", "1.0", "abc", "-1", "99999999999999999999"])
++def test_step2_nonexistent(svc, action, sid):
++    e = svc.new()
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-mgr-eng", sid), 404, "not_found")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("outsider", ["u-mgr-fin", "u-emp-02", "u-mgr-zero", "u-emp-06"])
++def test_step2_outsider_sees_404_not_403(svc, action, outsider):
++    e = svc.new("u-emp-01")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, outsider, e["id"]), 404, "not_found")
++    # 404 also beats the 422 check
++    refused(svc, e["id"], act(svc, action, outsider, e["id"], raw=b"junk"), 404, "not_found")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_step2_outsider_on_final_expense_is_404_not_409(svc, action):
++    e = svc.new("u-emp-01")
++    svc.approve("u-mgr-eng", e["id"])
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-mgr-fin", e["id"]), 404, "not_found")
++    assert svc.snapshot(e["id"]) == before
++
++
++def test_step2_subordinate_cannot_act_on_managers_expense(svc):
++    e = svc.new("u-mgr-eng")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, "approve", "u-emp-01", e["id"]), 404, "not_found")
++    refused(svc, e["id"], act(svc, "reject", "u-mgr-zero", e["id"]), 404, "not_found")
++    assert svc.snapshot(e["id"]) == before
++
++
++# ---- step 3: self-approval / self-rejection
++@pytest.mark.parametrize("action", ACTIONS)
++def test_step3_self_pending(svc, action):
++    e = svc.new("u-emp-01")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-emp-01", e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_step3_self_beats_validation(svc, action):
++    e = svc.new("u-emp-01")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-emp-01", e["id"], raw=b"junk"), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("final", ["approve", "reject"])
++def test_step3_self_on_final_is_403_not_409(svc, action, final):
++    e = svc.new("u-emp-01")
++    act(svc, final, "u-mgr-eng", e["id"])
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-emp-01", e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_step3_self_with_nobody_to_approve(svc, action):
++    e = svc.new("u-ceo")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-ceo", e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_step3_manager_cannot_act_on_own_expense(svc, action):
++    e = svc.new("u-mgr-eng", amount="1.00")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-mgr-eng", e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++# ---- step 4: not pending
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("final", ["approve", "reject"])
++@pytest.mark.parametrize("actor", ["u-mgr-eng", "u-vp-ops", "u-ceo"])
++def test_step4_final_expense_is_409(svc, action, final, actor):
++    e = svc.new("u-emp-01")
++    assert act(svc, final, "u-mgr-eng", e["id"])[0] == 200
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, actor, e["id"]), 409, "invalid_state")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("final", ["approve", "reject"])
++def test_step4_beats_validation(svc, final):
++    e = svc.new("u-emp-01")
++    act(svc, final, "u-mgr-eng", e["id"])
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, "reject", "u-mgr-eng", e["id"], raw=b"junk"), 409, "invalid_state")
++    refused(svc, e["id"], act(svc, "reject", "u-mgr-eng", e["id"], body={"reason": ""}), 409, "invalid_state")
++    assert svc.snapshot(e["id"]) == before
++
++
++def test_step4_double_approval_and_reject_after_approve(svc):
++    e = svc.new("u-emp-01")
++    assert svc.approve("u-mgr-eng", e["id"])[0] == 200
++    refused(svc, e["id"], svc.approve("u-mgr-eng", e["id"]), 409, "invalid_state")
++    refused(svc, e["id"], svc.reject("u-mgr-eng", e["id"]), 409, "invalid_state")
++    assert [x["event"] for x in svc.audit("u-emp-01", e["id"])[1]["items"]] == ["submitted", "approved"]
++
++
++def test_step4_rejected_stays_rejected(svc):
++    e = svc.new("u-emp-01")
++    svc.reject("u-mgr-eng", e["id"], "first")
++    refused(svc, e["id"], svc.reject("u-mgr-eng", e["id"], "second"), 409, "invalid_state")
++    st, b = svc.get("u-emp-01", e["id"])
++    assert b["status"] == "rejected" and b["rejection_reason"] == "first"
++
++
++# ---- step 5: not the current approver
++@pytest.mark.parametrize("action", ACTIONS)
++@pytest.mark.parametrize("actor", ["u-vp-ops", "u-ceo"])
++def test_step5_chain_member_not_current(svc, action, actor):
++    e = svc.new("u-emp-01")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, actor, e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_step5_beats_validation(svc, action):
++    e = svc.new("u-emp-01")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-vp-ops", e["id"], raw=b"junk"), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_step5_previous_approver_after_escalation(svc, action):
++    e = svc.new("u-emp-01", amount="6000.00")
++    svc.approve("u-mgr-eng", e["id"])
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-mgr-eng", e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++    # and the ceo is not current either
++    refused(svc, e["id"], act(svc, action, "u-ceo", e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("action", ACTIONS)
++def test_step5_skipping_the_chain_is_refused(svc, action):
++    e = svc.new("u-emp-06")   # current approver u-mgr-zero; u-mgr-eng is higher in chain
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], act(svc, action, "u-mgr-eng", e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++# ---- step 6: reject validation
++@pytest.mark.parametrize("body", [
++    {}, {"reason": ""}, {"reason": "   "}, {"reason": "\t\n"}, {"reason": " "}, {"reason": "x" * 501},
++    {"reason": "\U0001F600" * 501}, {"reason": None}, {"reason": 5}, {"reason": ["a"]}, {"reason": True},
++    {"Reason": "x"}, {"other": "x"},
++])
++def test_step6_invalid_reason(svc, body):
++    e = svc.new("u-emp-01")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], svc.req("POST", "/expenses/%d/reject" % e["id"], "u-mgr-eng", body),
++            422, "validation_error", "reason")
++    assert svc.snapshot(e["id"]) == before
++
++
++@pytest.mark.parametrize("raw", [b"", b"junk", b"{", b"[]", b'["reason"]', b'"reason"', b"null", b"1"])
++def test_step6_body_unusable(svc, raw):
++    e = svc.new("u-emp-01")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], svc.req("POST", "/expenses/%d/reject" % e["id"], "u-mgr-eng", raw=raw),
++            422, "validation_error", None)
++    assert svc.snapshot(e["id"]) == before
++
++
++def test_step6_still_pending_and_can_retry(svc):
++    e = svc.new("u-emp-01")
++    svc.reject("u-mgr-eng", e["id"], "")
++    assert svc.get("u-emp-01", e["id"])[1]["status"] == "pending"
++    assert svc.reject("u-mgr-eng", e["id"], "ok")[0] == 200
++
++
++# ---- step 7: approve with no one to escalate to
++def test_step7_over_limit_no_manager(svc):
++    e = svc.new("u-vp-ops", amount="100000.01")
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], svc.approve("u-ceo", e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++    assert svc.get("u-ceo", e["id"])[1]["current_approver_id"] == "u-ceo"
++
++
++def test_step7_after_full_escalation_history_unchanged(svc):
++    e = svc.new("u-mgr-zero", amount="500000.00", currency="EUR")
++    for u in ("u-mgr-eng", "u-vp-ops"):
++        assert svc.approve(u, e["id"])[0] == 200
++    before = svc.snapshot(e["id"])
++    refused(svc, e["id"], svc.approve("u-ceo", e["id"]), 403, "forbidden")
++    assert svc.snapshot(e["id"]) == before
++
++
++def test_failed_requests_leave_other_expenses_alone(svc):
++    a = svc.new("u-emp-01")
++    b = svc.new("u-emp-01")
++    svc.approve("u-vp-ops", a["id"])  # refused
++    svc.reject("u-emp-01", b["id"])   # refused
++    assert svc.req("GET", "/approvals", "u-mgr-eng")[1]["items"] == [a, b]
+diff --git a/tests/characterization/test_submission.py b/tests/characterization/test_submission.py
+new file mode 100644
+index 0000000..2264c24
+--- /dev/null
++++ b/tests/characterization/test_submission.py
+@@ -0,0 +1,216 @@
++"""Locks SPEC-001 AC1-AC4 (contracts/api.md sections 2, 4, 5, 6, 7)."""
++import re
++
++import pytest
++
++from conftest import TS_RE
++
++EXPENSE_KEYS = {"id", "submitter_id", "amount", "currency", "amount_usd", "category", "description",
++                "status", "created_at", "current_approver_id", "rejection_reason"}
++
++
++def check_err(resp, status, code, field):
++    st, b = resp
++    assert st == status
++    assert set(b) == {"error"}
++    assert set(b["error"]) == {"code", "message", "field"}
++    assert b["error"]["code"] == code
++    assert b["error"]["field"] == field
++    assert isinstance(b["error"]["message"], str)
++
++
++def test_health(svc):
++    assert svc.req("GET", "/health") == (200, {"status": "ok"})
++    assert svc.req("GET", "/health", "nobody") == (200, {"status": "ok"})
++
++
++def test_submit_success_shape(svc):
++    st, b = svc.req("POST", "/expenses", "u-emp-01",
++                    {"amount": "925.93", "currency": "EUR", "category": "travel", "description": "Train to Lyon"})
++    assert st == 201
++    assert set(b) == EXPENSE_KEYS
++    assert b["id"] == 1 and isinstance(b["id"], int)
++    assert b["submitter_id"] == "u-emp-01"
++    assert b["amount"] == "925.93" and b["currency"] == "EUR"
++    assert b["amount_usd"] == "1000.00"
++    assert b["category"] == "travel" and b["description"] == "Train to Lyon"
++    assert b["status"] == "pending"
++    assert b["current_approver_id"] == "u-mgr-eng"
++    assert b["rejection_reason"] is None
++    assert re.match(TS_RE, b["created_at"])
++
++
++def test_submit_ids_increase(svc):
++    assert [svc.new()["id"] for _ in range(3)] == [1, 2, 3]
++
++
++@pytest.mark.parametrize("amount,cur,usd", [
++    ("1.00", "USD", "1.00"),
++    ("925.93", "EUR", "1000.00"),
++    ("10.00", "GBP", "12.70"),
++    ("10.05", "INR", "0.12"),
++    ("0.04", "INR", "0.00"),
++    ("0.50", "INR", "0.01"),      # exact 0.006
++    ("0.50", "GBP", "0.64"),      # exact 0.635 rounds half up
++    ("0.05", "EUR", "0.05"),      # exact 0.054
++    ("100.00", "EUR", "108.00"),
++    ("999999999.99", "USD", "999999999.99"),
++])
++def test_amount_usd_rounding(svc, amount, cur, usd):
++    b = svc.new(amount=amount, currency=cur)
++    assert b["amount"] == amount and b["currency"] == cur
++    assert b["amount_usd"] == usd
++    assert svc.get("u-emp-01", b["id"])[1]["amount_usd"] == usd
++
++
++@pytest.mark.parametrize("cat", ["travel", "meals", "lodging", "supplies", "software", "other"])
++def test_all_categories_accepted(svc, cat):
++    assert svc.new(category=cat)["category"] == cat
++
++
++def test_description_stored_exactly(svc):
++    d = "  padded é中\U0001F600 text \n"
++    assert svc.new(description=d)["description"] == d
++    assert svc.new(description="x" * 500)["description"] == "x" * 500
++    assert svc.new(description="\U0001F600" * 500)["description"] == "\U0001F600" * 500
++    assert svc.new(description=" a")["description"] == " a"
++
++
++def test_extra_fields_ignored(svc):
++    b = svc.new(status="approved", id=99, submitter_id="u-ceo", extra=1)
++    assert b["status"] == "pending" and b["id"] == 1 and b["submitter_id"] == "u-emp-01"
++
++
++def test_content_type_not_checked(svc):
++    st, b = svc.req("POST", "/expenses", "u-emp-01",
++                    raw=b'{"amount":"1.00","currency":"USD","category":"meals","description":"d"}',
++                    headers={"Content-Type": "text/plain"})
++    assert st == 201 and b["category"] == "meals"
++
++
++@pytest.mark.parametrize("amount", [
++    "12.5", "12", "12.500", ".50", "-1.00", "+1.00", "01.00", "1e2", "1,00", " 1.00", "1.00 ", "1.00\n",
++    "1234567890.00", "", "abc", "0.00", "0.000", "１.00",
++])
++def test_invalid_amount_strings(svc, amount):
++    check_err(svc.submit(amount=amount), 422, "validation_error", "amount")
++
++
++@pytest.mark.parametrize("amount", [12.5, 12, 0, None, True, ["1.00"], {"a": 1}])
++def test_invalid_amount_types(svc, amount):
++    check_err(svc.submit(amount=amount), 422, "validation_error", "amount")
++
++
++def test_amount_missing(svc):
++    body = {"currency": "USD", "category": "meals", "description": "d"}
++    check_err(svc.req("POST", "/expenses", "u-emp-01", body), 422, "validation_error", "amount")
++
++
++def test_amount_boundaries(svc):
++    check_err(svc.submit(amount="0.00"), 422, "validation_error", "amount")
++    assert svc.new(amount="0.01")["amount_usd"] == "0.01"
++
++
++@pytest.mark.parametrize("cur", ["usd", "Usd", "JPY", "", " USD", "USD ", "EURO", 1, None, ["USD"], True])
++def test_invalid_currency(svc, cur):
++    check_err(svc.submit(currency=cur), 422, "validation_error", "currency")
++
++
++def test_currency_missing(svc):
++    body = {"amount": "1.00", "category": "meals", "description": "d"}
++    check_err(svc.req("POST", "/expenses", "u-emp-01", body), 422, "validation_error", "currency")
++
++
++@pytest.mark.parametrize("cat", ["Travel", "TRAVEL", "food", "", " travel", "travel ", 1, None, ["travel"]])
++def test_invalid_category(svc, cat):
++    check_err(svc.submit(category=cat), 422, "validation_error", "category")
++
++
++def test_category_missing(svc):
++    body = {"amount": "1.00", "currency": "USD", "description": "d"}
++    check_err(svc.req("POST", "/expenses", "u-emp-01", body), 422, "validation_error", "category")
++
++
++@pytest.mark.parametrize("desc", ["", " ", "   ", "\t\n", " ", "  　", "x" * 501,
++                                  "\U0001F600" * 501, 5, None, ["a"], {"a": "b"}, True])
++def test_invalid_description(svc, desc):
++    check_err(svc.submit(description=desc), 422, "validation_error", "description")
++
++
++def test_description_missing(svc):
++    body = {"amount": "1.00", "currency": "USD", "category": "meals"}
++    check_err(svc.req("POST", "/expenses", "u-emp-01", body), 422, "validation_error", "description")
++
++
++def test_first_invalid_field_reported(svc):
++    check_err(svc.submit(amount="x", currency="x", category="x", description=""), 422, "validation_error", "amount")
++    check_err(svc.submit(currency="x", category="x", description=""), 422, "validation_error", "currency")
++    check_err(svc.submit(category="x", description=""), 422, "validation_error", "category")
++    check_err(svc.submit(description=""), 422, "validation_error", "description")
++
++
++@pytest.mark.parametrize("raw", [b"", b"not json", b"{", b"[]", b"[1]", b'"s"', b"1", b"null", b"true",
++                                 b"\xff\xfe"])
++def test_body_not_json_object(svc, raw):
++    check_err(svc.req("POST", "/expenses", "u-emp-01", raw=raw), 422, "validation_error", None)
++
++
++def test_empty_object_reports_amount(svc):
++    check_err(svc.req("POST", "/expenses", "u-emp-01", raw=b"{}"), 422, "validation_error", "amount")
++
++
++def test_failed_submission_stores_nothing(svc):
++    svc.submit(amount="bad")
++    svc.req("POST", "/expenses", "u-emp-01", raw=b"[]")
++    assert svc.req("GET", "/expenses", "u-emp-01") == (200, {"items": []})
++    assert svc.new()["id"] == 1
++    assert len(svc.audit("u-emp-01", 1)[1]["items"]) == 1
++
++
++@pytest.mark.parametrize("method,path", [
++    ("GET", "/expenses"), ("POST", "/expenses"), ("GET", "/expenses/1"), ("GET", "/expenses/1/audit"),
++    ("GET", "/expenses/999"), ("GET", "/expenses/abc"), ("POST", "/expenses/1/approve"),
++    ("POST", "/expenses/1/reject"), ("GET", "/approvals"),
++])
++def test_missing_identity_is_401_everywhere(svc, method, path):
++    svc.new()
++    check_err(svc.req(method, path), 401, "unauthenticated", None)
++
++
++@pytest.mark.parametrize("uid", ["", "nobody", "U-EMP-01", "u-emp-01 ", "u-emp-1", "u-emp-01\t"])
++def test_bad_identity_401(svc, uid):
++    check_err(svc.req("GET", "/expenses", uid), 401, "unauthenticated", None)
++    check_err(svc.req("POST", "/expenses", uid, {"amount": "1.00", "currency": "USD", "category": "meals",
++                                                 "description": "d"}), 401, "unauthenticated", None)
++
++
++def test_identity_checked_before_validation(svc):
++    check_err(svc.req("POST", "/expenses", "nobody", raw=b"garbage"), 401, "unauthenticated", None)
++    assert svc.req("GET", "/expenses", "u-emp-01") == (200, {"items": []})
++
++
++def test_every_seed_user_may_submit(svc):
++    users = ["u-ceo", "u-vp-ops", "u-mgr-eng", "u-mgr-fin", "u-mgr-zero", "u-emp-01", "u-emp-02",
++             "u-emp-03", "u-emp-04", "u-emp-05", "u-emp-06", "u-emp-07", "u-emp-08"]
++    for n, u in enumerate(users, 1):
++        b = svc.new(u)
++        assert b["id"] == n and b["submitter_id"] == u
++
++
++def test_amount_usd_over_nine_integer_digits(svc):
++    # DEVIATION: contracts/api.md section 6.1 says money values returned by the service use the money
++    # format (at most nine digits before the point), but amount_usd here has ten digits.
++    b = svc.new(amount="999999999.99", currency="GBP")
++    assert b["amount_usd"] == "1269999999.99"
++
++
++def test_submit_event_recorded(svc):
++    b = svc.new()
++    st, a = svc.audit("u-emp-01", b["id"])
++    assert st == 200 and len(a["items"]) == 1
++    e = a["items"][0]
++    assert set(e) == {"seq", "event", "actor_id", "from_status", "to_status", "at", "assigned_to", "reason"}
++    assert e["seq"] == 1 and e["event"] == "submitted" and e["actor_id"] == "u-emp-01"
++    assert e["from_status"] is None and e["to_status"] == "pending"
++    assert e["assigned_to"] == "u-mgr-eng" and e["reason"] is None
++    assert re.match(TS_RE, e["at"])

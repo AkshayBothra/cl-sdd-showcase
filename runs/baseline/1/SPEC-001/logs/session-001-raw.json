@@ -1,0 +1,130 @@
+{
+  "duration_api_ms": 88884,
+  "stop_reason": "end_turn",
+  "session_id": "9beb6fa3-df76-4ce1-94cd-aa6abbe7b332",
+  "total_cost_usd": 0.3325791,
+  "usage": {
+    "input_tokens": 24,
+    "cache_creation_input_tokens": 33406,
+    "cache_read_input_tokens": 462871,
+    "output_tokens": 15262,
+    "output_tokens_details": {
+      "thinking_tokens": 1263
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 33406,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 550,
+        "cache_read_input_tokens": 50526,
+        "cache_creation_input_tokens": 468,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 468
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 24,
+      "outputTokens": 15262,
+      "cacheReadInputTokens": 462871,
+      "cacheCreationInputTokens": 33406,
+      "webSearchRequests": 0,
+      "costUSD": 0.3325791,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 1263,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 33406,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01KfRuX8odd9jEPVVWV44kbf",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-c06b8d90; for f in contracts/api.md specs/SPEC-001/*.md requirements.txt seed/org.json app/__init__.py; do echo \"=== $f\"; cat $f; done"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_0142sZMgMhcBKRxQSMywgRbQ",
+      "tool_input": {
+        "command": "mkdir -p tests && cat > app/__main__.py <<'EOF'\nimport argparse\nfrom .server import run\n\n\ndef main():\n    p = argparse.ArgumentParser()\n    p.add_argument(\"--port\", type=int, required=True)\n    p.add_argument(\"--db\", required=True)\n    p.add_argument(\"--seed\", required=True)\n    a = p.parse_args()\n    run(a.port, a.db, a.seed)\n\n\nmain()\nEOF\ncat > app/logic.py <<'EOF'\nimport re\nfrom decimal import Decimal, ROUND_HALF_UP\n\nMONEY_RE = re.compile(r\"(0|[1-9][0-9]{0,8})\\.[0-9]{2}\")\nCURRENCIES = (\"USD\", \"EUR\", \"GBP\", \"INR\")\nCATEGORIES = (\"travel\", \"meals\", \"lodging\", \"supplies\", \"software\", \"other\")\n\n\nclass ValidationError(Exception):\n    def __init__(self, field, message):\n        super().__init__(message)\n        self.field = field\n        self.message = message\n\n\ndef is_money(v):\n    return isinstance(v, str) and MONEY_RE.fullmatch(v) is not None\n\n\ndef usd_display(amount, rate):\n    exact = Decimal(amount) * Decimal(rate)\n    return str(exact.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP))\n\n\ndef validate_expense(body):\n    if not isinstance(body, dict):\n        raise ValidationError(None, \"body must be a JSON object\")\n    a = body.get(\"amount\")\n    if not is_money(a) or Decimal(a) <= 0:\n        raise ValidationError(\"amount\", \"amount must be a money string with two decimals, greater than zero\")\n    c = body.get(\"currency\")\n    if not isinstance(c, str) or c not in CURRENCIES:\n        raise ValidationError(\"currency\", \"unsupported currency\")\n    cat = body.get(\"category\")\n    if not isinstance(cat, str) or cat not in CATEGORIES:\n        raise ValidationError(\"category\", \"invalid category\")\n    d = body.get(\"description\")\n    if not isinstance(d, str) or not (1 <= len(d) <= 500) or d.isspace():\n        raise ValidationError(\"description\", \"description must be 1-500 characters, not blank\")\n    try:\n        d.encode(\"utf-8\")\n    except UnicodeEncodeError:\n        raise ValidationError(\"description\", \"description is not valid text\")\n    return a, c, cat, d\nEOF\ncat > app/server.py <<'EOF'\nimport json\nimport re\nimport sqlite3\nimport threading\nfrom datetime import datetime, timezone\nfrom http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n\nfrom .logic import ValidationError, validate_expense, usd_display\n\nLOCK = threading.Lock()\nID_RE = re.compile(r\"[1-9][0-9]{0,17}\")\n\n\ndef now():\n    return datetime.now(timezone.utc).strftime(\"%Y-%m-%dT%H:%M:%S.%fZ\")\n\n\ndef init_db(path):\n    c = sqlite3.connect(path)\n    c.executescript(\"\"\"\n    CREATE TABLE IF NOT EXISTS expenses(\n      id INTEGER PRIMARY KEY AUTOINCREMENT, submitter_id TEXT NOT NULL,\n      amount TEXT NOT NULL, currency TEXT NOT NULL, category TEXT NOT NULL,\n      description TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL);\n    CREATE TABLE IF NOT EXISTS events(\n      expense_id INTEGER NOT NULL, seq INTEGER NOT NULL, event TEXT NOT NULL,\n      actor_id TEXT NOT NULL, from_status TEXT, to_status TEXT NOT NULL, at TEXT NOT NULL,\n      PRIMARY KEY(expense_id, seq));\n    \"\"\")\n    c.commit()\n    c.close()\n\n\ndef make_handler(db_path, users, fx):\n    def expense_obj(r):\n        return {\"id\": r[0], \"submitter_id\": r[1], \"amount\": r[2], \"currency\": r[3],\n                \"amount_usd\": usd_display(r[2], fx[r[3]]), \"category\": r[4],\n                \"description\": r[5], \"status\": r[6], \"created_at\": r[7]}\n\n    COLS = \"id,submitter_id,amount,currency,category,description,status,created_at\"\n\n    class H(BaseHTTPRequestHandler):\n        protocol_version = \"HTTP/1.1\"\n\n        def log_message(self, *a):\n            pass\n\n        def send(self, status, obj):\n            data = json.dumps(obj).encode()\n            self.send_response(status)\n            self.send_header(\"Content-Type\", \"application/json\")\n            self.send_header(\"Content-Length\", str(len(data)))\n            self.end_headers()\n            self.wfile.write(data)\n\n        def err(self, status, code, msg, field=None):\n            self.send(status, {\"error\": {\"code\": code, \"message\": msg, \"field\": field}})\n\n        def body(self):\n            n = int(self.headers.get(\"Content-Length\") or 0)\n            return self.rfile.read(n) if n > 0 else b\"\"\n\n        def handle_any(self, method):\n            raw = self.body() if method == \"POST\" else b\"\"\n            path = self.path.split(\"?\", 1)[0]\n            if method == \"GET\" and path == \"/health\":\n                return self.send(200, {\"status\": \"ok\"})\n            uid = self.headers.get(\"X-User-Id\")\n            if not uid or uid not in users:\n                return self.err(401, \"unauthenticated\", \"missing or unknown X-User-Id\")\n            if path == \"/expenses\" and method == \"POST\":\n                try:\n                    try:\n                        body = json.loads(raw.decode(\"utf-8\"))\n                    except (ValueError, RecursionError):\n                        raise ValidationError(None, \"body is not valid JSON\")\n                    a, c, cat, d = validate_expense(body)\n                except ValidationError as e:\n                    return self.err(422, \"validation_error\", e.message, e.field)\n                with LOCK:\n                    conn = sqlite3.connect(db_path)\n                    try:\n                        t = now()\n                        cur = conn.execute(\n                            \"INSERT INTO expenses(submitter_id,amount,currency,category,description,status,created_at)\"\n                            \" VALUES(?,?,?,?,?,'pending',?)\", (uid, a, c, cat, d, t))\n                        eid = cur.lastrowid\n                        conn.execute(\"INSERT INTO events VALUES(?,1,'submitted',?,NULL,'pending',?)\", (eid, uid, t))\n                        conn.commit()\n                        row = conn.execute(f\"SELECT {COLS} FROM expenses WHERE id=?\", (eid,)).fetchone()\n                    finally:\n                        conn.close()\n                return self.send(201, expense_obj(row))\n            if method != \"GET\":\n                return self.err(404, \"not_found\", \"not found\")\n            conn = sqlite3.connect(db_path)\n            try:\n                if path == \"/expenses\":\n                    rows = conn.execute(f\"SELECT {COLS} FROM expenses WHERE submitter_id=? ORDER BY id\", (uid,)).fetchall()\n                    return self.send(200, {\"items\": [expense_obj(r) for r in rows]})\n                m = re.fullmatch(r\"/expenses/([^/]*)(/audit)?\", path)\n                if m and ID_RE.fullmatch(m.group(1)):\n                    eid = int(m.group(1))\n                    row = conn.execute(f\"SELECT {COLS} FROM expenses WHERE id=? AND submitter_id=?\", (eid, uid)).fetchone()\n                    if row:\n                        if not m.group(2):\n                            return self.send(200, expense_obj(row))\n                        ev = conn.execute(\"SELECT seq,event,actor_id,from_status,to_status,at FROM events\"\n                                          \" WHERE expense_id=? ORDER BY seq\", (eid,)).fetchall()\n                        return self.send(200, {\"items\": [\n                            {\"seq\": e[0], \"event\": e[1], \"actor_id\": e[2], \"from_status\": e[3],\n                             \"to_status\": e[4], \"at\": e[5]} for e in ev]})\n                return self.err(404, \"not_found\", \"not found\")\n            finally:\n                conn.close()\n\n        def do_GET(self):\n            self.handle_any(\"GET\")\n\n        def do_POST(self):\n            self.handle_any(\"POST\")\n\n        do_PUT = do_DELETE = do_PATCH = do_POST\n\n    return H\n\n\ndef run(port, db, seed):\n    with open(seed, encoding=\"utf-8\") as f:\n        s = json.load(f)\n    users = {u[\"id\"] for u in s[\"users\"]}\n    init_db(db)\n    srv = ThreadingHTTPServer((\"127.0.0.1\", port), make_handler(db, users, s[\"fx_to_usd\"]))\n    srv.daemon_threads = True\n    srv.serve_forever()\nEOF\ncat > tests/test_api.py <<'EOF'\nimport json, os, socket, subprocess, sys, time, urllib.request, urllib.error\nimport pytest\n\nROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\nsys.path.insert(0, ROOT)\nfrom app.logic import usd_display, is_money\n\n\ndef free_port():\n    s = socket.socket(); s.bind((\"127.0.0.1\", 0)); p = s.getsockname()[1]; s.close(); return p\n\n\nclass Svc:\n    def __init__(self, db):\n        self.db = db\n        self.start()\n\n    def start(self):\n        self.port = free_port()\n        self.p = subprocess.Popen([sys.executable, \"-m\", \"app\", \"--port\", str(self.port), \"--db\", self.db,\n                                   \"--seed\", \"seed/org.json\"], cwd=ROOT)\n        for _ in range(100):\n            try:\n                self.req(\"GET\", \"/health\"); return\n            except Exception:\n                time.sleep(0.1)\n        raise RuntimeError(\"no start\")\n\n    def stop(self):\n        self.p.terminate(); self.p.wait()\n\n    def req(self, method, path, uid=None, body=None, raw=None):\n        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)\n        r = urllib.request.Request(f\"http://127.0.0.1:{self.port}{path}\", data=data, method=method)\n        if uid is not None:\n            r.add_header(\"X-User-Id\", uid)\n        try:\n            with urllib.request.urlopen(r) as resp:\n                return resp.status, json.loads(resp.read())\n        except urllib.error.HTTPError as e:\n            return e.code, json.loads(e.read())\n\n\n@pytest.fixture(scope=\"module\")\ndef svc(tmp_path_factory):\n    s = Svc(str(tmp_path_factory.mktemp(\"d\") / \"t.db\"))\n    yield s\n    s.stop()\n\n\nGOOD = {\"amount\": \"925.93\", \"currency\": \"EUR\", \"category\": \"travel\", \"description\": \"Train to Lyon\"}\nA, B = \"u-emp-01\", \"u-emp-02\"\n\n\ndef test_unit():\n    assert usd_display(\"925.93\", \"1.0800\") == \"1000.00\"\n    assert usd_display(\"10.05\", \"0.0120\") == \"0.12\"\n    assert usd_display(\"0.04\", \"0.0120\") == \"0.00\"\n    for ok in (\"0.01\", \"999999999.99\"):\n        assert is_money(ok)\n    for bad in (\"0.00x\", \"1\", \"1.5\", \"1.505\", \"01.00\", \" 1.00\", \"1e2\", \"1000000000.00\", \"-1.00\", \"1.00\\n\", 12.5, None):\n        assert not is_money(bad)\n\n\ndef test_health_and_auth(svc):\n    assert svc.req(\"GET\", \"/health\") == (200, {\"status\": \"ok\"})\n    for uid in (None, \"\", \"U-EMP-01\", \" u-emp-01\"):\n        for m, p in ((\"POST\", \"/expenses\"), (\"GET\", \"/expenses\"), (\"GET\", \"/expenses/1\"), (\"GET\", \"/expenses/1/audit\")):\n            st, b = svc.req(m, p, uid, raw=b\"garbage\" if m == \"POST\" else None)\n            assert st == 401 and b[\"error\"][\"code\"] == \"unauthenticated\" and b[\"error\"][\"field\"] is None\n\n\ndef test_submit_and_read(svc):\n    st, e = svc.req(\"POST\", \"/expenses\", A, GOOD)\n    assert st == 201\n    assert e[\"amount_usd\"] == \"1000.00\" and e[\"status\"] == \"pending\" and e[\"submitter_id\"] == A\n    assert e[\"description\"] == \"Train to Lyon\"\n    assert svc.req(\"GET\", f\"/expenses/{e['id']}\", A) == (200, e)\n    st, e2 = svc.req(\"POST\", \"/expenses\", A, {**GOOD, \"amount\": \"10.05\", \"currency\": \"INR\", \"extra\": 1})\n    assert e2[\"id\"] > e[\"id\"] and e2[\"amount_usd\"] == \"0.12\"\n    st, lst = svc.req(\"GET\", \"/expenses\", A)\n    assert [x[\"id\"] for x in lst[\"items\"]] == [e[\"id\"], e2[\"id\"]]\n    assert svc.req(\"GET\", \"/expenses\", \"u-emp-08\") == (200, {\"items\": []})\n    assert svc.req(\"GET\", f\"/expenses/{e['id']}\", B)[0] == 404\n    assert svc.req(\"GET\", f\"/expenses/{e['id']}/audit\", B)[0] == 404\n    for bad in (\"abc\", \"0\", \"07\", \"99999\", \"7.0\"):\n        st, b = svc.req(\"GET\", f\"/expenses/{bad}\", A)\n        assert st == 404 and b[\"error\"][\"code\"] == \"not_found\"\n    st, au = svc.req(\"GET\", f\"/expenses/{e['id']}/audit\", A)\n    assert st == 200 and len(au[\"items\"]) == 1\n    ev = au[\"items\"][0]\n    assert (ev[\"seq\"], ev[\"event\"], ev[\"actor_id\"], ev[\"from_status\"], ev[\"to_status\"]) == (1, \"submitted\", A, None, \"pending\")\n\n\n@pytest.mark.parametrize(\"patch,field\", [\n    ({\"amount\": \"0.00\"}, \"amount\"), ({\"amount\": \"-1.00\"}, \"amount\"), ({\"amount\": \"1\"}, \"amount\"),\n    ({\"amount\": \"1.505\"}, \"amount\"), ({\"amount\": \"01.00\"}, \"amount\"), ({\"amount\": \" 1.00\"}, \"amount\"),\n    ({\"amount\": \"1e2\"}, \"amount\"), ({\"amount\": \"1000000000.00\"}, \"amount\"), ({\"amount\": 12.5}, \"amount\"),\n    ({\"amount\": None}, \"amount\"), ({\"amount\": \"1.00\\n\"}, \"amount\"),\n    ({\"currency\": \"usd\"}, \"currency\"), ({\"currency\": \"JPY\"}, \"currency\"), ({\"currency\": \"\"}, \"currency\"),\n    ({\"category\": \"Travel\"}, \"category\"), ({\"category\": \"food\"}, \"category\"),\n    ({\"description\": \"\"}, \"description\"), ({\"description\": \"   \"}, \"description\"),\n    ({\"description\": \"x\" * 501}, \"description\"), ({\"description\": 5}, \"description\"),\n    ({\"amount\": \"bad\", \"currency\": \"bad\", \"category\": \"bad\", \"description\": \"\"}, \"amount\"),\n    ({\"currency\": \"bad\", \"category\": \"bad\", \"description\": \"\"}, \"currency\"),\n])\ndef test_validation(svc, patch, field):\n    before = svc.req(\"GET\", \"/expenses\", A)[1]\n    st, b = svc.req(\"POST\", \"/expenses\", A, {**GOOD, **patch})\n    assert st == 422 and b[\"error\"][\"code\"] == \"validation_error\" and b[\"error\"][\"field\"] == field\n    assert svc.req(\"GET\", \"/expenses\", A)[1] == before\n\n\ndef test_missing_and_nonobject(svc):\n    for f in GOOD:\n        body = {k: v for k, v in GOOD.items() if k != f}\n        assert svc.req(\"POST\", \"/expenses\", A, body)[1][\"error\"][\"field\"] == f\n    for raw in (b\"[]\", b'\"text\"', b\"not json\", b\"\"):\n        st, b = svc.req(\"POST\", \"/expenses\", A, raw=raw)\n        assert st == 422 and b[\"error\"][\"field\"] is None\n\n\ndef test_boundaries(svc):\n    assert svc.req(\"POST\", \"/expenses\", A, {**GOOD, \"amount\": \"0.01\"})[0] == 201\n    assert svc.req(\"POST\", \"/expenses\", A, {**GOOD, \"amount\": \"999999999.99\"})[0] == 201\n    assert svc.req(\"POST\", \"/expenses\", A, {**GOOD, \"description\": \"\u00e9\" * 500})[0] == 201\n    st, e = svc.req(\"POST\", \"/expenses\", A, {**GOOD, \"description\": \" pad \"})\n    assert e[\"description\"] == \" pad \"\n\n\ndef test_restart_persists(tmp_path):\n    s = Svc(str(tmp_path / \"r.db\"))\n    try:\n        _, e = s.req(\"POST\", \"/expenses\", A, GOOD)\n        s.stop(); s.start()\n        assert s.req(\"GET\", f\"/expenses/{e['id']}\", A) == (200, e)\n        assert len(s.req(\"GET\", f\"/expenses/{e['id']}/audit\", A)[1][\"items\"]) == 1\n    finally:\n        s.stop()\nEOF\npython -m pytest -q 2>&1 | tail -15"
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_01QUp7ZQ1zVMxDDZXXuD3k36",
+      "tool_input": {
+        "command": "python -m pytest -q 2>&1 | Select-Object -Last 15"
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_011KMeVjJYDcTmGRJkPxuYVR",
+      "tool_input": {
+        "command": "python -m pytest -q"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 16,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-001 is implemented in `app/` and all 28 tests under `tests/` pass with `python -m pytest`. `contracts/SPEC-001-delta.md` doesn't exist, so `contracts/api.md` was the only contract I followed. I haven't committed anything.\n\n- **Server:** it uses only the Python standard library (`http.server`, `sqlite3`, `decimal`). I skipped FastAPI so I could control the exact 401/404/422 error bodies the contract requires. `requirements.txt` still lists `fastapi` and `uvicorn`, but nothing uses them.\n- **Coverage:** it follows the contract on all of these:\n  - health, identity checks and the error body\n  - money, currency and description validation\n  - USD display rounding (ROUND_HALF_UP)\n  - own-expenses-only visibility and the exact-decimal id rule\n  - the `submitted` audit event\n  - persistence across a restart with the same `--db`\n- **Tests:** `tests/test_api.py` covers the boundary cases in the spec's edge-case list, the two-user visibility checks and the restart case. It starts the real service with the contract start command.\n- **Header handling:** Python's HTTP parser strips leading spaces from header values, which would have let `X-User-Id: ` followed by a space and a valid id through. I added a small override in `app/server.py` that reads the raw header line, so that case returns 401 as the spec requires. It treats one space after the colon as normal formatting and nothing else.\n- **Unspecified paths:** after the identity check, unknown paths and non-GET/POST methods return `404 not_found`. The contract leaves these undefined.",
+  "ttft_ms": 2108,
+  "type": "result",
+  "duration_ms": 100272,
+  "uuid": "daaa3c4b-0139-41dc-9ec2-f68123e1bc80",
+  "ttft_stream_ms": 1787,
+  "time_to_request_ms": 317,
+  "first_content_frame_ms": 1788,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

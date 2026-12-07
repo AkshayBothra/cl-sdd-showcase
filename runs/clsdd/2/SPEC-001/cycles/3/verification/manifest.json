@@ -1,0 +1,38 @@
+{
+  "adapter": "claude-code",
+  "agent_verdict": "Pass",
+  "cl_sdd_version": "1.4",
+  "cost_usd": 0.342983,
+  "deliverable_hash": "23204372abfb86f36838fd154ce6f5219273c6ca911e4614d79e8f8e08f2a09c",
+  "duration_s": 95.426,
+  "mode": "white-box",
+  "model": "claude-sonnet-5-5",
+  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
+  "session_id": "63636cfa-e52b-4355-be20-0d4ba4c11cb9",
+  "spec_id": "SPEC-001",
+  "started_at": "2026-12-07T10:34:37Z",
+  "test_results": {
+    "fast": 0,
+    "integration": 0
+  },
+  "verdict": "Pass",
+  "workspace_files": {
+    "app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "app/__main__.py": "6194e6315d5653ffa04332afaf50fddc51300f64ddb4f83dfcb29797414b4dd9",
+    "app/money.py": "30abac932f0e099005ec600f1e37da035efcafaaaf075c026a91e72c06d7f1aa",
+    "app/server.py": "2c46f3fa6281aa841c3126f1bdd2067f322e7d360d326e27b788ea9fe1c2a5db",
+    "app/store.py": "40fb5024ceabddf7f045383c3feea91ddea5150120c50c6fd86f70055fc8c085",
+    "contracts/api.md": "4c6fe7f36f0e41722f32adc3ab11482964cd6eb57110ca905979e908841ec223",
+    "specs/SPEC-001/Appendix-B-Feature-Spec.md": "39ffcfc948faafc73d9fe33af5c7df3c4aea1891e2310709609b7033ad3c5978",
+    "specs/SPEC-001/Appendix-C-Acceptance-Criteria.md": "f0a59efe95759ed131f63292c307fa817495713c550e16e3c41a0614c389a1c2",
+    "specs/SPEC-001/Appendix-D-Test-Plan.md": "d7cc34aceccd3a2f98d794f96ec089770ee63d3eadee62ee52c7c1165549c8cb",
+    "tests/e2e/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fast/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fast/test_money.py": "e3f1c3133157c4a47a4829e0df4e4a2e911d9f87e3d7243be6e55c9ab3ae7489",
+    "tests/integration/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/integration/adversarial/SPEC-001/test_adv.py": "e8e894c994302e506580044740ef9b1c1449295129e7eb483c204cea67a4638a",
+    "tests/integration/adversarial/SPEC-001/test_adv_rawheader.py": "09f7540cca2f1df45d3b867c2307d1f2bf051988cfdc4e590873ab608a13e17b",
+    "tests/integration/adversarial/SPEC-001/test_adversarial.py": "7b6dde399f58c4d6b322d6edea4f9680a4525f04fa7f87b5e4b60de401d1fbab",
+    "tests/integration/test_api.py": "8b1f2307b58ed51ba8312065a0b53dcf2ab5d109c5572e6cb840fb7127afaf1a"
+  }
+}

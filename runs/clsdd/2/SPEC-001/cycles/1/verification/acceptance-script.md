@@ -1,0 +1,12 @@
+# Acceptance script — SPEC-001
+
+Setup: run `python -m app --port 8080 --db /tmp/t.db --seed seed/org.json`. Wait until `curl localhost:8080/health` returns `{"status":"ok"}`. Let A and B be two seeded user ids. Send the identity as header `X-User-Id: <id>`.
+
+1. **AC1** POST /expenses as A with body `{"amount":"925.93","currency":"EUR","category":"travel","description":"Train to Lyon"}`. Expect 201. The request fields are echoed, submitter_id is A, status is "pending", id is an integer, and amount_usd is "1000.00". POST `10.05` INR and expect amount_usd "0.12". A second POST must get a larger id.
+2. **AC2** POST as A with amount `"0.00"`, `"-1.00"`, `"1"`, `"1.505"`, `"01.00"`, `" 1.00"`, `"1e2"`, `"1000000000.00"`, `12.5` (a number), `null`, and omitted. Expect 422 each time, with `error.code` validation_error and `error.field` "amount". GET /expenses must be unchanged. `"0.01"` and `"999999999.99"` give 201.
+3. **AC3** POST with currency `usd`, `JPY` or an empty string, category `Travel` or `food`, and description empty, `   `, 501 characters, or a number. Expect 422 naming that field. A 500-character description (also non-ASCII) gives 201. With several invalid fields, the first in the order amount, currency, category, description is reported. Bodies `[]`, `"text"` and `not json` give 422 with field null. Nothing is stored.
+4. **AC4** For POST /expenses, GET /expenses, GET /expenses/1 and GET /expenses/1/audit, try: header omitted, empty, the id in a different case, an unknown id, and the id with a trailing space. Expect 401 `unauthenticated` with field null, also when the body is invalid. `GET /health` without the header gives 200 ok.
+5. **AC5** Submit expenses as A and as B. GET /expenses as each returns only their own, in ascending id order. A user with none gets `{"items": []}`.
+6. **AC6** GET /expenses/{id} as A equals the POST response. As B it gives 404 not_found. The ids `abc`, `0`, `07`, `99999999999999999999` and an unused id must each give 404. (Currently the huge id drops the connection, so this step fails.)
+7. **AC7** GET /expenses/{id}/audit as A gives 200 with exactly one event `{seq:1,event:"submitted",actor_id:A,from_status:null,to_status:"pending",at:<UTC timestamp>}`. After a failed POST there is no new expense or event. As B, or for an unknown id, it gives 404.
+8. Restart with the same `--db` and repeat GET /expenses and the audit call. The data must persist.

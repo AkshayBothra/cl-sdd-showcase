@@ -1,0 +1,36 @@
+{
+  "adapter": "claude-code",
+  "agent_verdict": "Fail",
+  "cl_sdd_version": "1.4",
+  "cost_usd": 0.4527935,
+  "deliverable_hash": "ef54723b4cc7ae2b1c34b89db40900513bcd1602438594f23e4e01504089f40f",
+  "duration_s": 134.319,
+  "mode": "white-box",
+  "model": "claude-sonnet-5-5",
+  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
+  "session_id": "f31628b5-1908-435f-8a7f-62101ac81b1c",
+  "spec_id": "SPEC-001",
+  "started_at": "2026-12-07T10:24:19Z",
+  "test_results": {
+    "fast": 0,
+    "integration": 1
+  },
+  "verdict": "Fail",
+  "workspace_files": {
+    "app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "app/__main__.py": "6194e6315d5653ffa04332afaf50fddc51300f64ddb4f83dfcb29797414b4dd9",
+    "app/money.py": "30abac932f0e099005ec600f1e37da035efcafaaaf075c026a91e72c06d7f1aa",
+    "app/server.py": "c27db6a00be413c0f31af68b9e21a5371981eeb4b24b618d731a777bc873e28d",
+    "app/store.py": "40fb5024ceabddf7f045383c3feea91ddea5150120c50c6fd86f70055fc8c085",
+    "contracts/api.md": "4c6fe7f36f0e41722f32adc3ab11482964cd6eb57110ca905979e908841ec223",
+    "specs/SPEC-001/Appendix-B-Feature-Spec.md": "39ffcfc948faafc73d9fe33af5c7df3c4aea1891e2310709609b7033ad3c5978",
+    "specs/SPEC-001/Appendix-C-Acceptance-Criteria.md": "f0a59efe95759ed131f63292c307fa817495713c550e16e3c41a0614c389a1c2",
+    "specs/SPEC-001/Appendix-D-Test-Plan.md": "d7cc34aceccd3a2f98d794f96ec089770ee63d3eadee62ee52c7c1165549c8cb",
+    "tests/e2e/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fast/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fast/test_money.py": "e3f1c3133157c4a47a4829e0df4e4a2e911d9f87e3d7243be6e55c9ab3ae7489",
+    "tests/integration/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/integration/adversarial/SPEC-001/test_adversarial.py": "66c71da8f2539248d26482f4e5f0fc45dc59a64af678f9c84a4498eaabb3627e",
+    "tests/integration/test_api.py": "8b1f2307b58ed51ba8312065a0b53dcf2ab5d109c5572e6cb840fb7127afaf1a"
+  }
+}

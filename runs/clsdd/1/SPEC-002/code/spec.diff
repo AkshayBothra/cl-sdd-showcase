@@ -1,0 +1,1039 @@
+diff --git a/app/approvals.py b/app/approvals.py
+new file mode 100644
+index 0000000..f4fee96
+--- /dev/null
++++ b/app/approvals.py
+@@ -0,0 +1,38 @@
++"""Approval rules (contracts/SPEC-002-delta.md): chains, limits, reason validation."""
++from decimal import Decimal
++
++
++class Org:
++    def __init__(self, users):
++        self.manager = {u["id"]: u.get("manager_id") for u in users}
++        self.limit = {u["id"]: Decimal(u.get("approval_limit_usd") or "0") for u in users}
++
++    def chain(self, user):
++        """Management chain of user: manager, manager's manager, ... (user excluded)."""
++        out, seen = [], {user}
++        m = self.manager.get(user)
++        while m is not None and m not in seen:
++            out.append(m)
++            seen.add(m)
++            m = self.manager.get(m)
++        return out
++
++    def can_see(self, user, submitter):
++        return user == submitter or user in self.chain(submitter)
++
++    def within_limit(self, user, exact_usd):
++        return exact_usd <= self.limit[user]
++
++
++def exact_usd(amount, currency, fx):
++    return Decimal(amount) * Decimal(fx[currency])
++
++
++def validate_reason(body):
++    """Return (field, message) or None. body is the parsed JSON value."""
++    if not isinstance(body, dict):
++        return (None, "body must be a JSON object")
++    r = body.get("reason")
++    if not isinstance(r, str) or not (1 <= len(r) <= 500) or r.isspace():
++        return ("reason", "reason must be 1 to 500 characters and not only whitespace")
++    return None
+diff --git a/app/server.py b/app/server.py
+index 84fba08..eb704c3 100644
+--- a/app/server.py
++++ b/app/server.py
+@@ -1,19 +1,22 @@
+ """HTTP layer for the expense service (contracts/api.md)."""
+ import json
+ import re
++import threading
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ 
+-from . import money
++from . import approvals, money
+ from .store import Store
+ 
+ _ID_RE = re.compile(r"[1-9][0-9]*")
+-_ITEM_RE = re.compile(r"/expenses/([^/]*)(/audit)?")
++_ITEM_RE = re.compile(r"/expenses/([^/]*)(/audit|/approve|/reject)?")
+ 
+ 
+ def make_server(port, db_path, seed_path):
+     with open(seed_path, encoding="utf-8") as f:
+         seed = json.load(f)
+     users = {u["id"] for u in seed["users"]}
++    org = approvals.Org(seed["users"])
++    action_lock = threading.Lock()
+     fx = seed["fx_to_usd"]
+     store = Store(db_path)
+ 
+@@ -87,7 +90,9 @@ def make_server(port, db_path, seed_path):
+                 return self._send(200, {"status": "ok"})
+             m = _ITEM_RE.fullmatch(path)
+             known = (path == "/expenses" and method in ("GET", "POST")) or (
+-                m and method == "GET")
++                path == "/approvals" and method == "GET") or (
++                m and (method == "GET" if m.group(2) in (None, "/audit")
++                       else method == "POST"))
+             if not known:
+                 return self._err(404, "not_found", "no such resource")
+             user = self._identity()
+@@ -97,19 +102,53 @@ def make_server(port, db_path, seed_path):
+                 if method == "GET":
+                     return self._send(200, {"items": store.list_for(user)})
+                 return self._create(user, raw)
+-            sid, audit = m.group(1), m.group(2)
++            if path == "/approvals":
++                return self._send(200, {"items": store.pending_for(user)})
++            sid, action = m.group(1), m.group(2)
++            audit = action == "/audit"
+             exp = None
+             # Ids beyond 19 digits or 2**63-1 cannot exist (SQLite INTEGER);
+             # check length before int() to avoid huge-int conversion errors.
+             if (sid.isascii() and len(sid) <= 19 and _ID_RE.fullmatch(sid)
+                     and int(sid) <= 2**63 - 1):
+                 exp = store.get(int(sid))
+-            if exp is None or exp["submitter_id"] != user:
++            if exp is None or not org.can_see(user, exp["submitter_id"]):
+                 return self._err(404, "not_found", "expense not found")
++            if action in ("/approve", "/reject"):
++                return self._act(user, exp["id"], action, raw)
+             if audit:
+                 return self._send(200, {"items": store.events(exp["id"])})
+             return self._send(200, exp)
+ 
++        def _act(self, user, eid, action, raw):
++            with action_lock:
++                exp = store.get(eid)  # re-read under the lock
++                if exp["submitter_id"] == user:
++                    return self._err(403, "forbidden", "cannot act on your own expense")
++                if exp["status"] != "pending":
++                    return self._err(409, "invalid_state", "expense is not pending")
++                if exp["current_approver_id"] != user:
++                    return self._err(403, "forbidden", "not the current approver")
++                if action == "/reject":
++                    try:
++                        body = json.loads(raw.decode("utf-8"))
++                    except (ValueError, RecursionError):
++                        return self._err(422, "validation_error", "body is not valid JSON", None)
++                    bad = approvals.validate_reason(body)
++                    if bad:
++                        return self._err(422, "validation_error", bad[1], bad[0])
++                    return self._send(200, store.transition(
++                        eid, user, "rejected", "rejected", None, body["reason"]))
++                usd = approvals.exact_usd(exp["amount"], exp["currency"], fx)
++                if org.within_limit(user, usd):
++                    out = store.transition(eid, user, "approved", "approved", None)
++                else:
++                    mgr = org.manager.get(user)
++                    if mgr is None:
++                        return self._err(403, "forbidden", "no one to escalate to")
++                    out = store.transition(eid, user, "escalated", "pending", mgr)
++                self._send(200, out)
++
+         def _create(self, user, raw):
+             try:
+                 body = json.loads(raw.decode("utf-8"))
+@@ -120,7 +159,8 @@ def make_server(port, db_path, seed_path):
+                 return self._err(422, "validation_error", bad[1], bad[0])
+             usd = money.amount_usd(body["amount"], body["currency"], fx)
+             exp = store.create(user, body["amount"], body["currency"], usd,
+-                               body["category"], body["description"])
++                               body["category"], body["description"],
++                               org.manager.get(user))
+             self._send(201, exp)
+ 
+         def do_GET(self):
+diff --git a/app/store.py b/app/store.py
+index 9f91dd9..a8aa38e 100644
+--- a/app/store.py
++++ b/app/store.py
+@@ -5,7 +5,7 @@ import threading
+ from datetime import datetime, timezone
+ 
+ _COLS = ("id, submitter_id, amount, currency, amount_usd, category, "
+-         "description_json, status, created_at")
++         "description_json, status, created_at, current_approver_id, rejection_reason")
+ 
+ 
+ def now_ts():
+@@ -17,6 +17,7 @@ def _expense(row):
+         "id": row[0], "submitter_id": row[1], "amount": row[2], "currency": row[3],
+         "amount_usd": row[4], "category": row[5], "description": json.loads(row[6]),
+         "status": row[7], "created_at": row[8],
++        "current_approver_id": row[9], "rejection_reason": row[10],
+     }
+ 
+ 
+@@ -35,7 +36,9 @@ class Store:
+                 category TEXT NOT NULL,
+                 description_json TEXT NOT NULL,
+                 status TEXT NOT NULL,
+-                created_at TEXT NOT NULL
++                created_at TEXT NOT NULL,
++                current_approver_id TEXT,
++                rejection_reason TEXT
+             );
+             CREATE TABLE IF NOT EXISTS events (
+                 expense_id INTEGER NOT NULL,
+@@ -45,6 +48,8 @@ class Store:
+                 from_status TEXT,
+                 to_status TEXT NOT NULL,
+                 at TEXT NOT NULL,
++                assigned_to TEXT,
++                reason TEXT,
+                 PRIMARY KEY (expense_id, seq)
+             );
+             """
+@@ -55,20 +60,22 @@ class Store:
+             f"SELECT {_COLS} FROM expenses WHERE id=?", (eid,)).fetchone()
+         return _expense(r) if r else None
+ 
+-    def create(self, submitter, amount, currency, usd, category, description):
++    def create(self, submitter, amount, currency, usd, category, description,
++               approver=None):
+         ts = now_ts()
+         with self._lock:
+             self._db.execute("BEGIN")
+             try:
+                 cur = self._db.execute(
+                     "INSERT INTO expenses (submitter_id, amount, currency, amount_usd, category,"
+-                    " description_json, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
++                    " description_json, status, created_at, current_approver_id)"
++                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                     (submitter, amount, currency, usd, category, json.dumps(description),
+-                     "pending", ts))
++                     "pending", ts, approver))
+                 eid = cur.lastrowid
+                 self._db.execute(
+-                    "INSERT INTO events VALUES (?,?,?,?,?,?,?)",
+-                    (eid, 1, "submitted", submitter, None, "pending", ts))
++                    "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?)",
++                    (eid, 1, "submitted", submitter, None, "pending", ts, approver, None))
+                 self._db.execute("COMMIT")
+             except BaseException:
+                 self._db.execute("ROLLBACK")
+@@ -89,7 +96,37 @@ class Store:
+     def events(self, eid):
+         with self._lock:
+             rows = self._db.execute(
+-                "SELECT seq, event, actor_id, from_status, to_status, at FROM events"
+-                " WHERE expense_id=? ORDER BY seq", (eid,)).fetchall()
+-        keys = ("seq", "event", "actor_id", "from_status", "to_status", "at")
++                "SELECT seq, event, actor_id, from_status, to_status, at, assigned_to,"
++                " reason FROM events WHERE expense_id=? ORDER BY seq", (eid,)).fetchall()
++        keys = ("seq", "event", "actor_id", "from_status", "to_status", "at",
++                "assigned_to", "reason")
+         return [dict(zip(keys, r)) for r in rows]
++
++    def pending_for(self, user):
++        with self._lock:
++            rows = self._db.execute(
++                f"SELECT {_COLS} FROM expenses WHERE status='pending'"
++                " AND current_approver_id=? ORDER BY id", (user,)).fetchall()
++        return [_expense(r) for r in rows]
++
++    def transition(self, eid, actor, event, status, approver, reason=None):
++        """Atomically change state and append exactly one event."""
++        ts = now_ts()
++        with self._lock:
++            self._db.execute("BEGIN")
++            try:
++                old = self._db.execute(
++                    "SELECT status FROM expenses WHERE id=?", (eid,)).fetchone()[0]
++                seq = self._db.execute(
++                    "SELECT MAX(seq) FROM events WHERE expense_id=?", (eid,)).fetchone()[0] + 1
++                self._db.execute(
++                    "UPDATE expenses SET status=?, current_approver_id=?, rejection_reason=?"
++                    " WHERE id=?", (status, approver, reason, eid))
++                self._db.execute(
++                    "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?)",
++                    (eid, seq, event, actor, old, status, ts, approver, reason))
++                self._db.execute("COMMIT")
++            except BaseException:
++                self._db.execute("ROLLBACK")
++                raise
++            return self._get(eid)
+diff --git a/specs/SPEC-002/Appendix-H-Traceability-and-Signoff.md b/specs/SPEC-002/Appendix-H-Traceability-and-Signoff.md
+index aa23aaf..c651c33 100644
+--- a/specs/SPEC-002/Appendix-H-Traceability-and-Signoff.md
++++ b/specs/SPEC-002/Appendix-H-Traceability-and-Signoff.md
+@@ -4,7 +4,13 @@
+ 
+ | Criterion | Test(s) | Code / Change | Verification Result | ADR(s) | Regulatory Control ID |
+ | :--- | :--- | :--- | :--- | :--- | :--- |
+-| `SPEC-002 AC1` | `[Test IDs]` | `[Commit / PR]` | `[Pass/Fail + VR ID]` | `ADR-0001` | `[Control ID or N/A]` |
++| `SPEC-002 AC1` | `tests/integration/test_approvals_api.py::test_SPEC_002_AC1_*`; `tests/integration/test_expenses_api.py::test_SPEC_001_AC7_audit_single_submitted_event` (updated for D7 fields) | `app/server.py` (_create, /approvals), `app/store.py` (pending_for) — uncommitted | `[Pending — Verifier]` | `None` | `N/A` |
++| `SPEC-002 AC2` | `tests/fast/test_approvals.py::test_SPEC_002_AC2_*`; `tests/integration/test_approvals_api.py::test_SPEC_002_AC2_*` | `app/server.py` (_act), `app/approvals.py` (within_limit, exact_usd), `app/store.py` (transition) — uncommitted | `[Pending — Verifier]` | `None` | `N/A` |
++| `SPEC-002 AC3` | `tests/fast/test_approvals.py::test_SPEC_002_AC3_*`; `tests/integration/test_approvals_api.py::test_SPEC_002_AC3_*` | `app/server.py` (_act), `app/approvals.py` — uncommitted | `[Pending — Verifier]` | `None` | `N/A` |
++| `SPEC-002 AC4` | `tests/fast/test_approvals.py::test_SPEC_002_AC4_*`; `tests/integration/test_approvals_api.py::test_SPEC_002_AC4_*` | `app/server.py` (_act), `app/approvals.py` (validate_reason) — uncommitted | `[Pending — Verifier]` | `None` | `N/A` |
++| `SPEC-002 AC5` | `tests/integration/test_approvals_api.py::test_SPEC_002_AC5_*` | `app/server.py` (_act check order) — uncommitted | `[Pending — Verifier]` | `None` | `N/A` |
++| `SPEC-002 AC6` | `tests/fast/test_approvals.py::test_SPEC_002_AC6_*`; `tests/integration/test_approvals_api.py::test_SPEC_002_AC6_*` | `app/approvals.py` (Org.can_see), `app/server.py` — uncommitted | `[Pending — Verifier]` | `None` | `N/A` |
++| `SPEC-002 AC7` | `tests/integration/test_approvals_api.py::test_SPEC_002_AC7_*` | `app/server.py` (_act), `app/store.py` — uncommitted | `[Pending — Verifier]` | `None` | `N/A` |
+ 
+ ## H.2 Gate Sign-Off Log (Never Sign Retroactively)
+ 
+diff --git a/specs/SPEC-002/verification/acceptance-script.md b/specs/SPEC-002/verification/acceptance-script.md
+new file mode 100644
+index 0000000..483734f
+--- /dev/null
++++ b/specs/SPEC-002/verification/acceptance-script.md
+@@ -0,0 +1,39 @@
++# Acceptance script — SPEC-002
++
++Setup: start the service on a fresh DB with the shipped seed. Use curl with header `X-User-Id`. Users: submitter S (e.g. u-emp-01), manager M1 (limit 5000.00), M2 (M1's manager), TOP (no manager), P (peer outside chain, e.g. u-emp-02).
++
++**AC1**
++1. POST /expenses as S (`{"amount":"10.00","currency":"USD","category":"travel","description":"x"}`). Expect 201, `current_approver_id`=M1, `rejection_reason` null.
++2. GET /expenses/{id}/audit as S: event 1 `submitted`, `assigned_to` M1, `reason` null.
++3. GET /approvals as M1: 200, contains it, ids ascending; as M2: not contained.
++4. POST /expenses as TOP: `current_approver_id` null, `assigned_to` null.
++
++**AC2**
++1. S submits 5000.00 USD. M1 POST /approve. Expect 200, status approved, `current_approver_id` null.
++2. Audit: last event `approved`, actor M1, pending→approved, `assigned_to` null.
++
++**AC3**
++1. S submits 5000.01 USD; M1 approves → 200, pending, approver M2, event `escalated` (assigned_to M2).
++2. S submits 4629.63 EUR (displayed 5000.00); M1 approves → escalates. Submit 4629.62 EUR → approved.
++3. S submits 999999999.99 GBP; M1, then M2 approve (escalate); TOP approve → 403 `forbidden`; GET expense/audit unchanged.
++4. If an approver with limit "0" exists, approve → escalates.
++
++**AC4**
++1. New expense; M1 POST /reject with `{"reason":"too high"}` → 200 rejected, approver null, `rejection_reason` "too high"; audit last event `rejected` with reason.
++2. On another expense send `{}`, `{"reason":""}`, `{"reason":"   "}`, `{"reason":null}`, 501-char reason, `{"reason":5}` → each 422 `field` "reason". Send empty body, `junk`, `[]` → 422 `field` null. Expense unchanged.
++3. A 500-char reason with surrounding spaces is accepted and returned verbatim.
++
++**AC5**
++1. S approves and rejects own expense (pending, approved, rejected) → 403 `forbidden`, field null.
++2. After M1 escalates, M1 approve/reject again → 403; TOP (not yet reached) approve/reject → 403.
++3. Expense by TOP (no approver): TOP approve/reject → 403.
++
++**AC6**
++1. S, M1, M2, TOP GET /expenses/{id} and /audit → 200.
++2. P GET, audit, approve, reject → 404 `not_found`; nothing changes.
++3. M1 submits an expense; S (subordinate) GET/approve → 404.
++4. GET /expenses as M1 lists only M1's own submissions.
++
++**AC7**
++1. Take an approved and a rejected expense. As M1, M2, TOP (visible users) approve and reject → 409 `invalid_state`; state unchanged.
++2. Submitter → 403; peer P → 404.
+diff --git a/specs/SPEC-002/verification/manifest.json b/specs/SPEC-002/verification/manifest.json
+new file mode 100644
+index 0000000..67293ca
+--- /dev/null
++++ b/specs/SPEC-002/verification/manifest.json
+@@ -0,0 +1,26 @@
++{
++  "adapter": "claude-code",
++  "agent_verdict": "Pass",
++  "cl_sdd_version": "1.4",
++  "cost_usd": 0.32701300000000005,
++  "deliverable_hash": "1874c82e81ffe58bc2c217add0ef0563191645fcb553376966755dbb6b2640f6",
++  "duration_s": 101.716,
++  "mode": "black-box",
++  "model": "claude-sonnet-5-5",
++  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
++  "session_id": "232b4a32-c6b8-4f6e-a839-2cc5b3f4208e",
++  "spec_id": "SPEC-002",
++  "started_at": "2026-12-07T06:12:40Z",
++  "test_results": {
++    "fast": 0,
++    "integration": 0
++  },
++  "verdict": "Pass",
++  "workspace_files": {
++    "contracts/SPEC-002-delta.md": "5287ec2c0e5b6d8ff1bdea50a3f6b2b2ade148c30e53070b4da140145f41e102",
++    "contracts/api.md": "4c6fe7f36f0e41722f32adc3ab11482964cd6eb57110ca905979e908841ec223",
++    "specs/SPEC-002/Appendix-B-Feature-Spec.md": "89c87ceeba9c91fba3b08d13b0634818a8f29d589c89aee5ed2bb75a6a11a49e",
++    "specs/SPEC-002/Appendix-C-Acceptance-Criteria.md": "c635631f839ea59510771e8dcdec99cd3480da280b24958e6e4dbba2de3b1121",
++    "specs/SPEC-002/Appendix-D-Test-Plan.md": "043fb2a12a7c398c027eed1725a3a1e7e8ed1ac06077a39c3ee45a2d7c5ca98f"
++  }
++}
+diff --git a/specs/SPEC-002/verification/report.md b/specs/SPEC-002/verification/report.md
+new file mode 100644
+index 0000000..c8c76d0
+--- /dev/null
++++ b/specs/SPEC-002/verification/report.md
+@@ -0,0 +1,32 @@
++# Verification report — SPEC-002 (black-box)
++
++Base URL: http://127.0.0.1:49199. Seed file not in workspace; org discovered over HTTP:
++`u-emp-01 → u-mgr-eng (limit found by binary search = 5000.00) → u-vp-ops → u-ceo (no manager)`; `u-emp-02` is a peer outside that chain.
++
++## Suites run by the tool (`test-results.txt`)
++- fast: `61 passed in 0.27s`, exit 0.
++- integration: `400 passed, 3 skipped in 553.42s`, exit 0. (3 skips not explained; not relied on.)
++- E2E: not listed in test-results.txt; not run.
++
++## Per-criterion results
++
++| Criterion | Evidence | Result |
++| :--- | :--- | :--- |
++| AC1 | `test_ac1_routing_and_approvals_list`: 201 has `current_approver_id`=u-mgr-eng, `rejection_reason` null; submitted event `assigned_to` u-mgr-eng, `reason` null; `/approvals` 200, ascending ids, only pending items for caller, absent from u-vp-ops. `test_ac1_no_manager_submitter` (u-ceo): approver null, `assigned_to` null, not in own approvals. `test_ac1_approvals_requires_auth`: 401. | Pass |
++| AC2 | `test_ac2_ac3_boundary`: expense of exactly the limit (5000.00) → 200 approved, approver null; event approved/actor/from/to/assigned_to null as specified. | Pass |
++| AC3 | Boundary +0.01 → escalated to u-vp-ops with `escalated` event. `test_ac3_fx_rounding_trick`: EUR 4629.63 (displayed 5000.00, exact 5000.0004) escalates; 4629.62 approves. `test_ac2_ac3_ac5_climb_and_top_forbidden`: top user not within limit, no manager → 403 `forbidden`, state/history unchanged. Limit `"0"` case not testable (no user with limit 0 identified without the seed): not exercised. | Pass (limit-"0" sub-case unexercised) |
++| AC4 | `test_ac4_reject_validation_and_exact_reason`: `{}`, `""`, whitespace, null, 501 chars, int, list, bool, ideographic space → 422 `field:"reason"`; empty/non-JSON/array/string/number/null body → 422 `field:null`; no change; 500-char reason with leading/trailing spaces stored exactly in expense and `rejected` event. `test_ac4_one_char_reason_and_astral`: 500 vs 501 code points (astral) boundary correct. | Pass |
++| AC5 | `test_ac5_submitter_any_status` (pending/approved/rejected → 403, field null, no change); `test_ac2_ac3_ac5_climb_and_top_forbidden` (escalating manager again, higher manager early → 403, no change); no-approver expense → 403; `test_ac5_forbidden_precedes_validation`. | Pass |
++| AC6 | `test_ac6_visibility`: submitter and whole chain get 200 on GET and audit; peer gets 404 `not_found` on read, audit, approve, reject with no change; subordinate gets 404 on manager's expense; `GET /expenses` own only; malformed ids (`07`, `7.0`, `abc`) 404; 401 before 404. | Pass |
++| AC7 | `test_ac7_final_states`: approved and rejected expenses; finaliser and other chain users approve/reject (incl. invalid body) → 409 `invalid_state`, no change; peer 404, submitter 403. `test_ac7_top_unreachable_final_vs_forbidden_order`: 409 precedes 403/422. | Pass |
++
++## Adversarial tests (`tests/adversarial/test_adversarial.py`)
++13 tests, all passed: `13 passed in 1.17s`. They cover the criteria listed above (ids `SPEC-002-AC#` in docstrings). No defects found.
++
++## Defects
++None found.
++
++## Gaps
++Limit-`"0"` approver and a seed-independent multi-peer matrix were not exercised (seed unavailable); the E2E suite was not run. Atomicity of failed requests was checked only via GET snapshots.
++
++**Verdict:** Pass
+diff --git a/tests/e2e/adversarial/SPEC-002/helpers.py b/tests/e2e/adversarial/SPEC-002/helpers.py
+new file mode 100644
+index 0000000..6f1dfcb
+--- /dev/null
++++ b/tests/e2e/adversarial/SPEC-002/helpers.py
+@@ -0,0 +1,34 @@
++import json
++import os
++import urllib.request as u
++
++import pytest
++
++
++def base():
++    b = os.environ.get("CL_SDD_BASE_URL")
++    if not b:
++        pytest.skip("CL_SDD_BASE_URL unset")
++    return b.rstrip("/")
++
++
++def call(method, path, uid=None, body=None):
++    h = {}
++    if uid is not None:
++        h["X-User-Id"] = uid
++    d = None
++    if body is not None:
++        d = body if isinstance(body, bytes) else json.dumps(body).encode()
++    req = u.Request(base() + path, data=d, method=method, headers=h)
++    try:
++        r = u.urlopen(req)
++        return r.status, json.loads(r.read())
++    except u.HTTPError as e:
++        return e.code, json.loads(e.read())
++
++
++def submit(uid, amount="10.00", currency="USD", desc="x"):
++    s, e = call("POST", "/expenses", uid, {"amount": amount, "currency": currency,
++                                           "category": "travel", "description": desc})
++    assert s == 201, (s, e)
++    return e
+diff --git a/tests/e2e/adversarial/SPEC-002/test_adversarial.py b/tests/e2e/adversarial/SPEC-002/test_adversarial.py
+new file mode 100644
+index 0000000..85b2d07
+--- /dev/null
++++ b/tests/e2e/adversarial/SPEC-002/test_adversarial.py
+@@ -0,0 +1,278 @@
++"""Adversarial black-box tests for SPEC-002. Org shape is discovered from the running app:
++u-emp-01 -> u-mgr-eng -> u-vp-ops -> u-ceo (u-ceo has no manager). u-emp-02 is a peer."""
++import os
++import sys
++from decimal import Decimal
++
++import pytest
++
++sys.path.insert(0, os.path.dirname(__file__))
++from helpers import call, submit  # noqa: E402
++
++SUB, M1, M2, TOP, PEER = "u-emp-01", "u-mgr-eng", "u-vp-ops", "u-ceo", "u-emp-02"
++BIG = ("999999999.99", "GBP")
++
++
++def snap(i, uid=SUB):
++    return call("GET", f"/expenses/{i}", uid), call("GET", f"/expenses/{i}/audit", uid)
++
++
++def approve(i, uid):
++    return call("POST", f"/expenses/{i}/approve", uid)
++
++
++def reject(i, uid, body):
++    return call("POST", f"/expenses/{i}/reject", uid, body)
++
++
++def limit_of(uid_level):
++    """Find approver limit (in cents) by binary search with USD expenses submitted by SUB.
++    Only valid for M1 (the first approver)."""
++    lo, hi = 0, 99999999999  # cents
++    # find largest cents c such that approve on c cents approves outright
++    if not _within(0):
++        return None
++    while lo < hi:
++        mid = (lo + hi + 1) // 2
++        if _within(mid):
++            lo = mid
++        else:
++            hi = mid - 1
++    return lo
++
++
++def _within(cents):
++    if cents == 0:
++        cents_ = 1
++    else:
++        cents_ = cents
++    amt = f"{cents_ // 100}.{cents_ % 100:02d}"
++    e = submit(SUB, amt)
++    s, r = approve(e["id"], M1)
++    assert s == 200, (s, r)
++    return r["status"] == "approved"
++
++
++@pytest.fixture(scope="module")
++def m1_limit():
++    # smallest positive amount; if even 0.01 escalates, limit is 0
++    c = limit_of(M1)
++    return c if c is not None else 0
++
++
++def fmt(cents):
++    return f"{cents // 100}.{cents % 100:02d}"
++
++
++def test_ac1_routing_and_approvals_list():
++    """SPEC-002-AC1"""
++    e = submit(SUB)
++    assert e["current_approver_id"] == M1 and e["rejection_reason"] is None
++    s, a = call("GET", f"/expenses/{e['id']}/audit", SUB)
++    assert a["items"][0]["assigned_to"] == M1 and a["items"][0]["reason"] is None
++    s, l = call("GET", "/approvals", M1)
++    assert s == 200
++    ids = [x["id"] for x in l["items"]]
++    assert e["id"] in ids and ids == sorted(ids)
++    assert all(x["status"] == "pending" and x["current_approver_id"] == M1 for x in l["items"])
++    # others do not see it
++    assert e["id"] not in [x["id"] for x in call("GET", "/approvals", M2)[1]["items"]]
++    assert call("GET", "/approvals", SUB)[1]["items"] is not None
++
++
++def test_ac1_no_manager_submitter():
++    """SPEC-002-AC1 top user submits: no approver"""
++    e = submit(TOP)
++    assert e["current_approver_id"] is None
++    s, a = call("GET", f"/expenses/{e['id']}/audit", TOP)
++    assert a["items"][0]["assigned_to"] is None
++    assert e["id"] not in [x["id"] for x in call("GET", "/approvals", TOP)[1]["items"]]
++    # AC5: nobody can act, even TOP (submitter) -> 403
++    assert approve(e["id"], TOP)[0] == 403
++    assert reject(e["id"], TOP, {"reason": "r"})[0] == 403
++    # subordinate not in chain -> 404
++    assert approve(e["id"], M2)[0] == 404
++
++
++def test_ac1_approvals_requires_auth():
++    """SPEC-002-AC1 identity"""
++    assert call("GET", "/approvals")[0] == 401
++    assert call("GET", "/approvals", "nobody")[0] == 401
++
++
++def test_ac2_ac3_boundary(m1_limit):
++    """SPEC-002-AC2 SPEC-002-AC3 exact-limit boundary on first approver"""
++    lim = m1_limit
++    if lim == 0:
++        pytest.skip("limit 0")
++    e = submit(SUB, fmt(lim))
++    s, r = approve(e["id"], M1)
++    assert (s, r["status"], r["current_approver_id"]) == (200, "approved", None)
++    ev = call("GET", f"/expenses/{e['id']}/audit", SUB)[1]["items"][-1]
++    assert (ev["event"], ev["actor_id"], ev["from_status"], ev["to_status"], ev["assigned_to"]) == \
++        ("approved", M1, "pending", "approved", None)
++    e = submit(SUB, fmt(lim + 1))
++    s, r = approve(e["id"], M1)
++    assert (s, r["status"], r["current_approver_id"]) == (200, "pending", M2)
++    ev = call("GET", f"/expenses/{e['id']}/audit", SUB)[1]["items"][-1]
++    assert (ev["event"], ev["actor_id"], ev["assigned_to"]) == ("escalated", M1, M2)
++
++
++def test_ac3_fx_rounding_trick(m1_limit):
++    """SPEC-002-AC3 exact vs displayed amount: EUR rate 1.08 (per contract); find an
++    EUR amount whose exact USD is just above limit but display equals limit."""
++    lim = Decimal(m1_limit) / 100
++    # amount EUR a s.t. a*1.08 slightly > lim but rounds to lim : try candidates near lim/1.08
++    base = int((lim / Decimal("1.08")) * 100)
++    found = 0
++    for c in range(max(base - 3, 1), base + 4):
++        a = Decimal(c) / 100
++        exact = a * Decimal("1.0800")
++        disp = exact.quantize(Decimal("0.01"), rounding="ROUND_HALF_UP")
++        if exact > lim and disp == lim:
++            e = submit(SUB, fmt(c), "EUR")
++            assert e["amount_usd"] == f"{lim:.2f}"
++            s, r = approve(e["id"], M1)
++            assert r["status"] == "pending" and r["current_approver_id"] == M2, (c, r)
++            found += 1
++        elif exact <= lim:
++            e = submit(SUB, fmt(c), "EUR")
++            s, r = approve(e["id"], M1)
++            assert r["status"] == "approved", (c, exact, lim, r)
++    if not found:
++        pytest.skip("no trick amount for this limit")
++
++
++def test_ac2_ac3_ac5_climb_and_top_forbidden():
++    """SPEC-002-AC3 climb chain, top has no manager and not within limit -> 403 no change"""
++    e = submit(SUB, *BIG)
++    i = e["id"]
++    assert approve(i, M1)[1]["current_approver_id"] == M2
++    # M1 again -> 403 (AC5)
++    before = snap(i)
++    assert approve(i, M1)[0] == 403
++    assert reject(i, M1, {"reason": "r"})[0] == 403
++    assert approve(i, TOP)[0] == 403  # higher manager not yet reached
++    assert reject(i, TOP, {"reason": "r"})[0] == 403
++    assert snap(i) == before
++    assert approve(i, M2)[1]["current_approver_id"] == TOP
++    before = snap(i)
++    s, r = approve(i, TOP)
++    assert s == 403 and r["error"]["code"] == "forbidden" and r["error"]["field"] is None
++    assert snap(i) == before
++    # TOP may still reject regardless of limit
++    s, r = reject(i, TOP, {"reason": "too much"})
++    assert s == 200 and r["status"] == "rejected" and r["rejection_reason"] == "too much"
++    assert r["current_approver_id"] is None
++
++
++def test_ac4_reject_validation_and_exact_reason():
++    """SPEC-002-AC4"""
++    e = submit(SUB)
++    i = e["id"]
++    before = snap(i)
++    bad_field = [{}, {"reason": ""}, {"reason": "   "}, {"reason": None}, {"reason": "a" * 501},
++                 {"reason": 5}, {"reason": ["x"]}, {"reason": True}, {"reason": "　\t\n"}]
++    for b in bad_field:
++        s, r = reject(i, M1, b)
++        assert s == 422 and r["error"]["code"] == "validation_error" and r["error"]["field"] == "reason", b
++    for b in [b"", b"not json", [], "str", 5, None]:
++        body = b if isinstance(b, bytes) else __import__("json").dumps(b).encode()
++        s, r = reject(i, M1, body)
++        assert s == 422 and r["error"]["field"] is None, (b, s, r)
++    assert snap(i) == before
++    reason = "  " + "é" * 498 + "  "  # 502 chars -> invalid
++    assert reject(i, M1, {"reason": reason})[0] == 422
++    reason = " " + "é" * 498 + " "  # exactly 500, with surrounding spaces
++    s, r = reject(i, M1, {"reason": reason, "extra": 1})
++    assert s == 200 and r["rejection_reason"] == reason and r["status"] == "rejected"
++    ev = call("GET", f"/expenses/{i}/audit", SUB)[1]["items"][-1]
++    assert ev["event"] == "rejected" and ev["reason"] == reason and ev["assigned_to"] is None
++    assert ev["actor_id"] == M1 and ev["from_status"] == "pending" and ev["to_status"] == "rejected"
++    assert call("GET", f"/expenses/{i}", SUB)[1]["rejection_reason"] == reason
++
++
++def test_ac4_one_char_reason_and_astral():
++    """SPEC-002-AC4 boundary lengths by code point"""
++    e = submit(SUB)
++    assert reject(e["id"], M1, {"reason": "\U0001F600" * 501})[0] == 422
++    s, r = reject(e["id"], M1, {"reason": "\U0001F600" * 500})
++    assert s == 200
++    e = submit(SUB)
++    s, r = reject(e["id"], M1, {"reason": "x"})
++    assert s == 200 and r["rejection_reason"] == "x"
++
++
++def test_ac5_submitter_any_status():
++    """SPEC-002-AC5 submitter self-approve/reject => 403, in pending, approved, rejected"""
++    p = submit(SUB)["id"]
++    a = submit(SUB)["id"]
++    approve(a, M1)
++    r_ = submit(SUB)["id"]
++    reject(r_, M1, {"reason": "no"})
++    for i in (p, a, r_):
++        before = snap(i)
++        for s, r in (approve(i, SUB), reject(i, SUB, {"reason": "x"}), reject(i, SUB, {})):
++            assert s == 403 and r["error"]["code"] == "forbidden" and r["error"]["field"] is None
++        assert snap(i) == before
++
++
++def test_ac5_forbidden_precedes_validation():
++    """SPEC-002-AC5 non-current approver with bad reason gets 403 not 422"""
++    i = submit(SUB, *BIG)["id"]
++    assert reject(i, M2, {})[0] == 403
++    assert reject(i, M2, b"junk")[0] == 403
++    assert reject(i, SUB, b"junk")[0] == 403
++
++
++def test_ac6_visibility():
++    """SPEC-002-AC6"""
++    i = submit(SUB)["id"]
++    for uid in (SUB, M1, M2, TOP):
++        assert call("GET", f"/expenses/{i}", uid)[0] == 200
++        assert call("GET", f"/expenses/{i}/audit", uid)[0] == 200
++    before = snap(i)
++    for uid in (PEER,):
++        for r in (call("GET", f"/expenses/{i}", uid), call("GET", f"/expenses/{i}/audit", uid),
++                  approve(i, uid), reject(i, uid, {"reason": "x"})):
++            assert r[0] == 404 and r[1]["error"]["code"] == "not_found" and r[1]["error"]["field"] is None
++    assert snap(i) == before
++    # subordinate of submitter is not in chain: M1's own expense not visible to SUB
++    j = submit(M1)["id"]
++    for r in (call("GET", f"/expenses/{j}", SUB), approve(j, SUB), reject(j, SUB, {"reason": "x"})):
++        assert r[0] == 404
++    assert call("GET", f"/expenses/{j}", M2)[0] == 200
++    # GET /expenses own only
++    ids = [x["id"] for x in call("GET", "/expenses", M1)[1]["items"]]
++    assert j in ids and i not in ids
++    # 404 vs identity ordering; nonexistent / malformed ids
++    assert call("GET", "/expenses/999999", SUB)[0] == 404
++    for bad in ("07", "7.0", "abc", "-1", "1e0"):
++        assert call("GET", f"/expenses/{bad}", SUB)[0] == 404
++        assert approve(bad, SUB)[0] == 404
++    assert call("GET", f"/expenses/{i}")[0] == 401
++    assert call("POST", f"/expenses/{i}/approve")[0] == 401
++    assert call("POST", "/expenses/999999/approve", "nobody")[0] == 401
++
++
++def test_ac7_final_states():
++    """SPEC-002-AC7"""
++    a = submit(SUB)["id"]
++    approve(a, M1)
++    r_ = submit(SUB)["id"]
++    reject(r_, M1, {"reason": "no"})
++    for i in (a, r_):
++        before = snap(i)
++        for uid in (M1, M2, TOP):
++            for s, r in (approve(i, uid), reject(i, uid, {"reason": "again"}), reject(i, uid, {})):
++                assert s == 409 and r["error"]["code"] == "invalid_state" and r["error"]["field"] is None, (uid, s, r)
++        assert snap(i) == before
++        assert approve(i, PEER)[0] == 404
++        assert approve(i, SUB)[0] == 403
++
++
++def test_ac7_top_unreachable_final_vs_forbidden_order():
++    """SPEC-002-AC7 409 precedes 403-not-current-approver and 422"""
++    i = submit(SUB)["id"]
++    approve(i, M1)
++    assert reject(i, TOP, b"junk")[0] == 409
+diff --git a/tests/fast/test_approvals.py b/tests/fast/test_approvals.py
+new file mode 100644
+index 0000000..c6103a3
+--- /dev/null
++++ b/tests/fast/test_approvals.py
+@@ -0,0 +1,47 @@
++"""Unit tests for approval rules. IDs: SPEC-002-AC#."""
++import json
++from decimal import Decimal
++
++import pytest
++
++from app.approvals import Org, exact_usd, validate_reason
++
++with open("seed/org.json", encoding="utf-8") as _f:
++    _SEED = json.load(_f)
++ORG = Org(_SEED["users"])
++FX = _SEED["fx_to_usd"]
++
++
++@pytest.mark.parametrize("amount,cur,ok", [
++    ("5000.00", "USD", True), ("5000.01", "USD", False),
++    ("4629.63", "EUR", False), ("4629.62", "EUR", True)])
++def test_SPEC_002_AC2_within_limit_exact(amount, cur, ok):
++    assert ORG.within_limit("u-mgr-eng", exact_usd(amount, cur, FX)) is ok
++
++
++def test_SPEC_002_AC3_zero_limit_never_within():
++    assert not ORG.within_limit("u-mgr-zero", Decimal("0.00048"))
++
++
++def test_SPEC_002_AC6_chain_and_visibility():
++    assert ORG.chain("u-emp-01") == ["u-mgr-eng", "u-vp-ops", "u-ceo"]
++    assert ORG.chain("u-ceo") == []
++    assert ORG.can_see("u-ceo", "u-emp-01") and ORG.can_see("u-emp-01", "u-emp-01")
++    assert not ORG.can_see("u-emp-03", "u-emp-01")
++    assert not ORG.can_see("u-emp-01", "u-mgr-eng")  # subordinate
++    assert not ORG.can_see("u-mgr-fin", "u-emp-01")
++
++
++@pytest.mark.parametrize("body", [{}, {"reason": ""}, {"reason": "   "}, {"reason": None},
++                                  {"reason": "x" * 501}, {"reason": 5}])
++def test_SPEC_002_AC4_invalid_reason(body):
++    assert validate_reason(body)[0] == "reason"
++
++
++@pytest.mark.parametrize("body", [[], "x", None, 3])
++def test_SPEC_002_AC4_non_object_body(body):
++    assert validate_reason(body)[0] is None
++
++
++def test_SPEC_002_AC4_valid_reason():
++    assert validate_reason({"reason": " x" + "y" * 498}) is None
+diff --git a/tests/integration/adversarial/SPEC-001/test_adv.py b/tests/integration/adversarial/SPEC-001/test_adv.py
+index a117dbf..7c58bf7 100644
+--- a/tests/integration/adversarial/SPEC-001/test_adv.py
++++ b/tests/integration/adversarial/SPEC-001/test_adv.py
+@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
+ import httpx
+ import pytest
+ 
+-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), *[os.pardir] * 4))
+ SEED = {"users": [{"id": "u-a", "name": "A"}, {"id": "u-b", "name": "B"}],
+         "fx_to_usd": {"USD": "1.0000", "EUR": "1.0800", "GBP": "1.2700", "INR": "0.0120"}}
+ GOOD = {"amount": "10.00", "currency": "USD", "category": "travel", "description": "x"}
+@@ -267,7 +267,7 @@ def test_SPEC_001_AC7_audit(svc):
+     e = ev["items"][0]
+     assert {k: e[k] for k in e if k != "at"} == {
+         "seq": 1, "event": "submitted", "actor_id": "u-a", "from_status": None,
+-        "to_status": "pending"}
++        "to_status": "pending", "assigned_to": None, "reason": None}
+     assert re.fullmatch(TS, e["at"]) and re.fullmatch(TS, c["created_at"])
+     httpx.get(svc + "/expenses/%d" % c["id"], headers={"X-User-Id": "u-a"})
+     again = httpx.get(svc + "/expenses/%d/audit" % c["id"], headers={"X-User-Id": "u-a"})
+diff --git a/tests/integration/adversarial/SPEC-001/test_spec001_adv.py b/tests/integration/adversarial/SPEC-001/test_spec001_adv.py
+index f1d1aa2..9b4dd27 100644
+--- a/tests/integration/adversarial/SPEC-001/test_spec001_adv.py
++++ b/tests/integration/adversarial/SPEC-001/test_spec001_adv.py
+@@ -223,7 +223,8 @@ def test_SPEC_001_AC7_audit(svc):
+     assert s == 200 and len(a["items"]) == 1
+     ev = a["items"][0]
+     assert {k: ev[k] for k in ev if k != "at"} == {"seq": 1, "event": "submitted", "actor_id": "u-emp-01",
+-                                                   "from_status": None, "to_status": "pending"}
++                                                   "from_status": None, "to_status": "pending",
++                                                   "assigned_to": None, "reason": None}  # SPEC-002 D-events
+     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z", ev["at"])
+     assert call(svc, "GET", "/expenses/%d/audit" % b["id"], "u-emp-02")[0] == 404
+     assert call(svc, "GET", "/expenses/888888/audit", "u-emp-01")[0] == 404
+diff --git a/tests/integration/test_approvals_api.py b/tests/integration/test_approvals_api.py
+new file mode 100644
+index 0000000..99703cc
+--- /dev/null
++++ b/tests/integration/test_approvals_api.py
+@@ -0,0 +1,211 @@
++"""Integration tests over HTTP. IDs: SPEC-002-AC#."""
++import pytest
++
++from conftest import VALID
++
++EMP, MGR, VP, CEO = "u-emp-01", "u-mgr-eng", "u-vp-ops", "u-ceo"
++
++
++def sub(svc, user=EMP, **kw):
++    r = svc.post({**VALID, **kw}, user=user)
++    assert r.status_code == 201
++    return r.json()
++
++
++def snap(svc, e, user=EMP):
++    return (svc.req("GET", f"/expenses/{e['id']}", user).json(),
++            svc.req("GET", f"/expenses/{e['id']}/audit", user).json())
++
++
++def approve(svc, e, user):
++    return svc.req("POST", f"/expenses/{e['id']}/approve", user)
++
++
++def reject(svc, e, user, **kw):
++    return svc.req("POST", f"/expenses/{e['id']}/reject", user, **kw)
++
++
++def err(r, status, code, field=None):
++    assert r.status_code == status
++    assert r.json()["error"]["code"] == code and r.json()["error"]["field"] == field
++
++
++def test_SPEC_002_AC1_routing_and_approvals_list(fresh):
++    a = sub(fresh)
++    b = sub(fresh, user="u-emp-03")
++    c = sub(fresh, user="u-emp-04")
++    assert a["current_approver_id"] == MGR and a["rejection_reason"] is None
++    ev = fresh.req("GET", f"/expenses/{a['id']}/audit", EMP).json()["items"][0]
++    assert ev["assigned_to"] == MGR and ev["reason"] is None
++    r = fresh.req("GET", "/approvals", MGR)
++    assert [x["id"] for x in r.json()["items"]] == [a["id"], b["id"]]
++    assert c["id"] not in [x["id"] for x in r.json()["items"]]
++    assert fresh.req("GET", "/approvals", EMP).json() == {"items": []}
++    top = sub(fresh, user=CEO)
++    assert top["current_approver_id"] is None
++    assert fresh.req("GET", f"/expenses/{top['id']}/audit", CEO).json()["items"][0][
++        "assigned_to"] is None
++
++
++def test_SPEC_002_AC1_approvals_requires_identity(fresh):
++    err(fresh.req("GET", "/approvals"), 401, "unauthenticated")
++
++
++@pytest.mark.parametrize("amount,cur", [("5000.00", "USD"), ("4629.62", "EUR")])
++def test_SPEC_002_AC2_approve_within_limit(fresh, amount, cur):
++    e = sub(fresh, amount=amount, currency=cur)
++    r = approve(fresh, e, MGR)
++    assert r.status_code == 200
++    j = r.json()
++    assert j["status"] == "approved" and j["current_approver_id"] is None
++    ev = fresh.req("GET", f"/expenses/{e['id']}/audit", EMP).json()["items"]
++    assert [x["event"] for x in ev] == ["submitted", "approved"]
++    x = ev[1]
++    assert (x["seq"], x["actor_id"], x["from_status"], x["to_status"], x["assigned_to"],
++            x["reason"]) == (2, MGR, "pending", "approved", None, None)
++    assert fresh.req("GET", "/approvals", MGR).json() == {"items": []}
++
++
++def test_SPEC_002_AC3_escalation_climbs_and_approves(fresh):
++    e = sub(fresh, amount="25000.00", currency="USD")
++    j = approve(fresh, e, MGR).json()
++    assert j["status"] == "pending" and j["current_approver_id"] == VP
++    assert approve(fresh, e, VP).json()["current_approver_id"] == CEO
++    assert approve(fresh, e, CEO).json()["status"] == "approved"
++    ev = fresh.req("GET", f"/expenses/{e['id']}/audit", EMP).json()["items"]
++    assert [(x["event"], x["actor_id"], x["assigned_to"]) for x in ev] == [
++        ("submitted", EMP, MGR), ("escalated", MGR, VP), ("escalated", VP, CEO),
++        ("approved", CEO, None)]
++    assert [x["seq"] for x in ev] == [1, 2, 3, 4]
++    assert ev[1]["from_status"] == ev[1]["to_status"] == "pending"
++
++
++def test_SPEC_002_AC3_rounding_trap_escalates(fresh):
++    e = sub(fresh, amount="4629.63", currency="EUR")
++    assert e["amount_usd"] == "5000.00"
++    assert approve(fresh, e, MGR).json()["current_approver_id"] == VP
++
++
++def test_SPEC_002_AC3_one_cent_above_and_zero_limit(fresh):
++    e = sub(fresh, amount="5000.01", currency="USD")
++    assert approve(fresh, e, MGR).json()["status"] == "pending"
++    z = sub(fresh, user="u-emp-06", amount="0.01")
++    assert z["current_approver_id"] == "u-mgr-zero"
++    assert approve(fresh, z, "u-mgr-zero").json()["current_approver_id"] == MGR
++
++
++def test_SPEC_002_AC3_top_of_chain_not_within_limit_forbidden(fresh):
++    e = sub(fresh, amount="999999999.99", currency="GBP")
++    assert approve(fresh, e, MGR).status_code == 200
++    assert approve(fresh, e, VP).status_code == 200
++    before = snap(fresh, e)
++    err(approve(fresh, e, CEO), 403, "forbidden")
++    assert snap(fresh, e) == before
++    assert reject(fresh, e, CEO, json={"reason": "no"}).status_code == 200
++
++
++def test_SPEC_002_AC4_reject(fresh):
++    e = sub(fresh, amount="25000.00")
++    reason = "  too much é "
++    r = reject(fresh, e, MGR, json={"reason": reason, "extra": 1})
++    j = r.json()
++    assert r.status_code == 200 and j["status"] == "rejected"
++    assert j["current_approver_id"] is None and j["rejection_reason"] == reason
++    x = fresh.req("GET", f"/expenses/{e['id']}/audit", EMP).json()["items"][1]
++    assert (x["event"], x["actor_id"], x["from_status"], x["to_status"], x["assigned_to"],
++            x["reason"]) == ("rejected", MGR, "pending", "rejected", None, reason)
++
++
++@pytest.mark.parametrize("body", [{}, {"reason": ""}, {"reason": "   "}, {"reason": None},
++                                  {"reason": "x" * 501}, {"reason": 7}])
++def test_SPEC_002_AC4_invalid_reason_422(fresh, body):
++    e = sub(fresh)
++    before = snap(fresh, e)
++    err(reject(fresh, e, MGR, json=body), 422, "validation_error", "reason")
++    assert snap(fresh, e) == before
++
++
++@pytest.mark.parametrize("kw", [{}, {"content": b"not json"}, {"json": []}, {"json": "s"}])
++def test_SPEC_002_AC4_unusable_body_422(fresh, kw):
++    e = sub(fresh)
++    before = snap(fresh, e)
++    err(reject(fresh, e, MGR, **kw), 422, "validation_error", None)
++    assert snap(fresh, e) == before
++
++
++def test_SPEC_002_AC4_reason_500_ok(fresh):
++    e = sub(fresh)
++    assert reject(fresh, e, MGR, json={"reason": "x" * 500}).status_code == 200
++
++
++def test_SPEC_002_AC5_forbidden_cases(fresh):
++    e = sub(fresh, amount="25000.00")
++    before = snap(fresh, e)
++    for act in (lambda u: approve(fresh, e, u),
++                lambda u: reject(fresh, e, u, json={"reason": "r"})):
++        err(act(EMP), 403, "forbidden")      # submitter
++        err(act(VP), 403, "forbidden")       # higher manager not reached
++    assert snap(fresh, e) == before
++    approve(fresh, e, MGR)                   # escalate
++    before = snap(fresh, e)
++    err(approve(fresh, e, MGR), 403, "forbidden")   # already escalated
++    err(reject(fresh, e, MGR, json={"reason": "r"}), 403, "forbidden")
++    assert snap(fresh, e) == before
++
++
++def test_SPEC_002_AC5_no_approver_and_check_order(fresh):
++    e = sub(fresh, user=CEO)
++    before = snap(fresh, e, CEO)
++    err(approve(fresh, e, CEO), 403, "forbidden")                    # submitter
++    err(reject(fresh, e, CEO, json={"reason": "r"}), 403, "forbidden")
++    assert snap(fresh, e, CEO) == before
++    e2 = sub(fresh, user=VP)
++    err(reject(fresh, e2, VP), 403, "forbidden")                     # 403 before 422
++    err(reject(fresh, e2, CEO), 422, "validation_error", None)        # 422 before step 7
++
++
++def test_SPEC_002_AC5_identity_first(fresh):
++    e = sub(fresh)
++    err(fresh.req("POST", f"/expenses/{e['id']}/approve"), 401, "unauthenticated")
++    err(fresh.req("POST", f"/expenses/{e['id']}/reject", "nobody"), 401, "unauthenticated")
++
++
++def test_SPEC_002_AC6_visibility(fresh):
++    e = sub(fresh)
++    for u in (EMP, MGR, VP, CEO):
++        assert fresh.req("GET", f"/expenses/{e['id']}", u).status_code == 200
++        assert fresh.req("GET", f"/expenses/{e['id']}/audit", u).status_code == 200
++    before = snap(fresh, e)
++    for u in ("u-emp-03", "u-mgr-fin", "u-mgr-zero"):
++        err(fresh.req("GET", f"/expenses/{e['id']}", u), 404, "not_found")
++        err(fresh.req("GET", f"/expenses/{e['id']}/audit", u), 404, "not_found")
++        err(approve(fresh, e, u), 404, "not_found")
++        err(reject(fresh, e, u, json={"reason": "r"}), 404, "not_found")
++    m = sub(fresh, user=MGR)   # EMP is a subordinate of MGR
++    err(fresh.req("GET", f"/expenses/{m['id']}", EMP), 404, "not_found")
++    err(approve(fresh, m, EMP), 404, "not_found")
++    err(approve(fresh, {"id": 9999}, MGR), 404, "not_found")
++    assert snap(fresh, e) == before
++    assert [x["id"] for x in fresh.req("GET", "/expenses", MGR).json()["items"]] == [m["id"]]
++
++
++def test_SPEC_002_AC7_final_states_409(fresh):
++    a = sub(fresh)
++    b = sub(fresh)
++    approve(fresh, a, MGR)
++    reject(fresh, b, MGR, json={"reason": "r"})
++    for e in (a, b):
++        before = snap(fresh, e)
++        for u in (MGR, VP, CEO):
++            err(approve(fresh, e, u), 409, "invalid_state")
++            err(reject(fresh, e, u, json={"reason": "r"}), 409, "invalid_state")
++        err(approve(fresh, e, EMP), 403, "forbidden")   # submitter check precedes 409
++        assert snap(fresh, e) == before
++
++
++def test_SPEC_002_AC7_state_survives_restart(fresh):
++    e = sub(fresh)
++    approve(fresh, e, MGR)
++    fresh.stop()
++    fresh.start()
++    assert fresh.req("GET", f"/expenses/{e['id']}", EMP).json()["status"] == "approved"
+diff --git a/tests/integration/test_expenses_api.py b/tests/integration/test_expenses_api.py
+index cc2c160..8cd700a 100644
+--- a/tests/integration/test_expenses_api.py
++++ b/tests/integration/test_expenses_api.py
+@@ -218,7 +218,9 @@ def test_SPEC_001_AC7_audit_single_submitted_event(svc):
+     at = ev.pop("at")
+     assert TS.match(at)
+     assert ev == {"seq": 1, "event": "submitted", "actor_id": "u-emp-03",
+-                  "from_status": None, "to_status": "pending"}
++                  "from_status": None, "to_status": "pending",
++                  # SPEC-002 delta D7 adds these two event fields (u-emp-03 -> u-mgr-eng)
++                  "assigned_to": "u-mgr-eng", "reason": None}
+ 
+ 
+ def test_SPEC_001_AC7_failed_submit_records_no_event_and_hidden_from_others(fresh):

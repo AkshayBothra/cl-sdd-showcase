@@ -1,0 +1,11 @@
+# Acceptance script — SPEC-001
+
+Setup: from the service root run `python -m app --port 8000 --db /tmp/t.db --seed seed/org.json`; wait until `curl localhost:8000/health` returns `{"status":"ok"}`. Let `A` and `B` be two seeded user ids, `H(x)` = header `X-User-Id: x`.
+
+1. **AC1** — `POST /expenses` as A with `{"amount":"925.93","currency":"EUR","category":"travel","description":"Train to Lyon"}`. Expect 201; amount/currency/category/description echo the request; `submitter_id`=A; `status`="pending"; `amount_usd`="1000.00"; integer `id`. Post `"10.05"` INR: `amount_usd`="0.12". Post another: `id` is larger.
+2. **AC2** — As A, `GET /expenses` (note it). POST with amount each of `"0.00"`, `"-1.00"`, `"1"`, `"1.5"`, `"1.505"`, `"01.00"`, `" 1.00"`, `"1e2"`, `"1000000000.00"`, `12.5`, `null`, omitted. Expect 422, `error.code`="validation_error", `error.field`="amount" every time; `GET /expenses` is unchanged.
+3. **AC3** — With valid amount, POST: currency `"usd"`/`"JPY"`/`""`/missing → field "currency"; category `"Travel"`/`"food"`/missing → "category"; description `""`/`"   "`/501 chars/`5`/missing → "description"; invalid currency+category → "currency". Bodies `[]`, `"text"`, `not json` → 422 with `field` null. Expect 422 `validation_error` each; nothing stored in `GET /expenses`.
+4. **AC4** — For POST /expenses (with invalid body), GET /expenses, GET /expenses/1, GET /expenses/1/audit, send with no header, empty header, `U-...` wrong case, ` id` with spaces, unknown id. Expect 401, `error.code`="unauthenticated", `field` null. `GET /health` with no header → 200 `{"status":"ok"}`.
+5. **AC5** — A and B each submit expenses. `GET /expenses` as A returns only A's, ascending `id`; same for B. A seeded user with none gets `{"items":[]}`.
+6. **AC6** — A submits expense N. `GET /expenses/N` as A → 200, identical to the POST response. As B → 404 `not_found`. As A: `/expenses/abc`, `/0`, `/07`, and a nonexistent id → 404 `not_found`.
+7. **AC7** — `GET /expenses/N/audit` as A → 200, `items` has exactly one event: seq 1, event "submitted", actor_id A, from_status null, to_status "pending", `at` a UTC timestamp ending in `Z`. As B → 404; nonexistent id → 404. After a failed POST (invalid amount), the failed attempt creates no expense, so no event is visible in any list or audit.

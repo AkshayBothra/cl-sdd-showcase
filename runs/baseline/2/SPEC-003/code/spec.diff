@@ -1,0 +1,765 @@
+diff --git a/tests/characterization/DEVIATIONS.md b/tests/characterization/DEVIATIONS.md
+new file mode 100644
+index 0000000..926de07
+--- /dev/null
++++ b/tests/characterization/DEVIATIONS.md
+@@ -0,0 +1,7 @@
++# Deviations (SPEC-003 FR5)
++
++None found
++
++## Not characterized
++
++Nothing: every behaviour in scope can be exercised over HTTP.
+diff --git a/tests/characterization/conftest.py b/tests/characterization/conftest.py
+new file mode 100644
+index 0000000..7982c05
+--- /dev/null
++++ b/tests/characterization/conftest.py
+@@ -0,0 +1,46 @@
++import socket
++import subprocess
++import sys
++import time
++from pathlib import Path
++
++import httpx
++import pytest
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++def free_port():
++    s = socket.socket()
++    s.bind(("127.0.0.1", 0))
++    p = s.getsockname()[1]
++    s.close()
++    return p
++
++
++def start(db):
++    port = free_port()
++    proc = subprocess.Popen(
++        [sys.executable, "-m", "app", "--port", str(port), "--db", str(db),
++         "--seed", "seed/org.json"], cwd=ROOT)
++    url = f"http://127.0.0.1:{port}"
++    for _ in range(100):
++        try:
++            if httpx.get(url + "/health").status_code == 200:
++                return proc, url
++        except httpx.HTTPError:
++            time.sleep(0.1)
++    proc.kill()
++    proc.wait()
++    raise RuntimeError("service did not start")
++
++
++@pytest.fixture
++def svc(tmp_path):
++    """Fresh service on a fresh database file for every test."""
++    proc, url = start(tmp_path / "t.db")
++    try:
++        yield url
++    finally:
++        proc.kill()
++        proc.wait()
+diff --git a/tests/characterization/helpers.py b/tests/characterization/helpers.py
+new file mode 100644
+index 0000000..f2f5a24
+--- /dev/null
++++ b/tests/characterization/helpers.py
+@@ -0,0 +1,86 @@
++import re
++
++import httpx
++
++TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")
++EXPENSE_KEYS = {"id", "submitter_id", "amount", "currency", "amount_usd", "category", "description",
++                "status", "created_at", "current_approver_id", "rejection_reason"}
++EVENT_KEYS = {"seq", "event", "actor_id", "from_status", "to_status", "at", "assigned_to", "reason"}
++
++E1, E2, E3, E4, E5, E6, E7, E8 = (f"u-emp-0{i}" for i in range(1, 9))
++MGR, VP, CEO, FIN, ZERO = "u-mgr-eng", "u-vp-ops", "u-ceo", "u-mgr-fin", "u-mgr-zero"
++
++
++def body(**kw):
++    d = {"amount": "10.00", "currency": "USD", "category": "meals", "description": "Lunch"}
++    d.update(kw)
++    return d
++
++
++def hdr(user):
++    return {"X-User-Id": user} if user is not None else {}
++
++
++def post(url, user, payload=None, raw=None, path="/expenses"):
++    if raw is not None:
++        return httpx.post(url + path, headers=hdr(user), content=raw)
++    return httpx.post(url + path, headers=hdr(user), json=payload)
++
++
++def get(url, path, user):
++    return httpx.get(url + path, headers=hdr(user))
++
++
++def new(url, user=E1, **kw):
++    r = post(url, user, body(**kw))
++    assert r.status_code == 201, r.text
++    return r.json()
++
++
++def act(url, user, eid, what, payload=None, raw=None):
++    return post(url, user, payload, raw=raw, path=f"/expenses/{eid}/{what}")
++
++
++def events(url, eid, user=E1):
++    r = get(url, f"/expenses/{eid}/audit", user)
++    assert r.status_code == 200
++    return r.json()["items"]
++
++
++def snap(url, eid, user=E1):
++    return get(url, f"/expenses/{eid}", user).json(), events(url, eid, user)
++
++
++def check_err(r, status, code, field=None):
++    assert r.status_code == status, r.text
++    assert r.headers["content-type"].startswith("application/json")
++    err = r.json()["error"]
++    assert set(r.json()) == {"error"} and set(err) == {"code", "message", "field"}
++    assert err["code"] == code and err["field"] == field
++    assert isinstance(err["message"], str)
++
++
++def check_expense(e):
++    assert set(e) == EXPENSE_KEYS
++    assert TS_RE.match(e["created_at"])
++
++
++def check_events(evs):
++    prev = ""
++    for i, ev in enumerate(evs, 1):
++        assert set(ev) == EVENT_KEYS
++        assert ev["seq"] == i
++        assert TS_RE.match(ev["at"])
++        assert ev["at"] >= prev
++        prev = ev["at"]
++
++
++def ev_tuple(ev):
++    return (ev["seq"], ev["event"], ev["actor_id"], ev["from_status"], ev["to_status"],
++            ev["assigned_to"], ev["reason"])
++
++
++def approvals(url, user):
++    r = get(url, "/approvals", user)
++    assert r.status_code == 200
++    return [x["id"] for x in r.json()["items"]]
+diff --git a/tests/characterization/test_char_approvals.py b/tests/characterization/test_char_approvals.py
+new file mode 100644
+index 0000000..1a36e85
+--- /dev/null
++++ b/tests/characterization/test_char_approvals.py
+@@ -0,0 +1,326 @@
++"""Locks SPEC-002 AC1-AC4 (FR3) and AC5/AC7 (FR4, check order of SPEC-002-delta D6)."""
++import pytest
++
++from helpers import *  # noqa: F401,F403
++
++
++# ---------- routing ----------
++
++def test_routing_and_approvals_list(svc):
++    a = new(svc, E1)
++    b = new(svc, E5)
++    c = new(svc, E7)
++    d = new(svc, E1)
++    assert (a["current_approver_id"], b["current_approver_id"], c["current_approver_id"]) == (MGR, FIN, ZERO)
++    assert approvals(svc, MGR) == [a["id"], d["id"]]
++    assert approvals(svc, FIN) == [b["id"]]
++    assert approvals(svc, ZERO) == [c["id"]]
++    assert approvals(svc, E1) == [] and approvals(svc, CEO) == []
++    assert get(svc, "/approvals", MGR).json() == {"items": [a, d]}
++    assert ev_tuple(events(svc, a["id"])[0]) == (1, "submitted", E1, None, "pending", MGR, None)
++
++
++def test_no_manager_submitter(svc):
++    e = new(svc, CEO)
++    assert e["current_approver_id"] is None and e["status"] == "pending"
++    assert ev_tuple(events(svc, e["id"], CEO)[0]) == (1, "submitted", CEO, None, "pending", None, None)
++    assert approvals(svc, CEO) == [] and approvals(svc, VP) == []
++    check_err(act(svc, CEO, e["id"], "approve"), 403, "forbidden")
++    check_err(act(svc, CEO, e["id"], "reject", {"reason": "x"}), 403, "forbidden")
++    check_err(act(svc, VP, e["id"], "approve"), 404, "not_found")  # not in CEO's chain
++
++
++def test_approvals_requires_identity(svc):
++    check_err(get(svc, "/approvals", None), 401, "unauthenticated")
++
++
++# ---------- approve ----------
++
++def test_approve_within_limit(svc):
++    e = new(svc, amount="100.00")
++    r = act(svc, MGR, e["id"], "approve")
++    assert r.status_code == 200
++    out = r.json()
++    check_expense(out)
++    assert out == {**e, "status": "approved", "current_approver_id": None, "rejection_reason": None}
++    evs = events(svc, e["id"])
++    check_events(evs)
++    assert [ev_tuple(x) for x in evs] == [
++        (1, "submitted", E1, None, "pending", MGR, None),
++        (2, "approved", MGR, "pending", "approved", None, None)]
++    assert approvals(svc, MGR) == []
++
++
++def test_approve_ignores_body(svc):
++    e = new(svc)
++    assert act(svc, MGR, e["id"], "approve", raw=b"garbage{").status_code == 200
++
++
++def test_approve_exactly_at_limit(svc):
++    e = new(svc, amount="5000.00", currency="USD")
++    r = act(svc, MGR, e["id"], "approve")
++    assert r.status_code == 200 and r.json()["status"] == "approved"
++    e2 = new(svc, amount="4629.62", currency="EUR")  # exact 4999.9896
++    assert act(svc, MGR, e2["id"], "approve").json()["status"] == "approved"
++    e3 = new(svc, E5, amount="2500.00")
++    assert act(svc, FIN, e3["id"], "approve").json()["status"] == "approved"
++
++
++def test_exact_amount_over_limit_but_displayed_equal(svc):
++    # 4629.63 EUR -> exact 5000.0004 (> 5000.00) but amount_usd displays "5000.00"
++    e = new(svc, amount="4629.63", currency="EUR")
++    assert e["amount_usd"] == "5000.00"
++    r = act(svc, MGR, e["id"], "approve")
++    assert r.status_code == 200
++    assert r.json()["status"] == "pending" and r.json()["current_approver_id"] == VP
++    assert [x["event"] for x in events(svc, e["id"])] == ["submitted", "escalated"]
++
++
++def test_escalation_one_level_then_approve(svc):
++    e = new(svc, amount="6000.00")
++    r = act(svc, MGR, e["id"], "approve")
++    assert r.status_code == 200
++    assert r.json() == {**e, "status": "pending", "current_approver_id": VP, "rejection_reason": None}
++    assert approvals(svc, MGR) == [] and approvals(svc, VP) == [e["id"]]
++    r = act(svc, VP, e["id"], "approve")
++    assert r.json()["status"] == "approved" and r.json()["current_approver_id"] is None
++    evs = events(svc, e["id"])
++    check_events(evs)
++    assert [ev_tuple(x) for x in evs] == [
++        (1, "submitted", E1, None, "pending", MGR, None),
++        (2, "escalated", MGR, "pending", "pending", VP, None),
++        (3, "approved", VP, "pending", "approved", None, None)]
++
++
++def test_escalation_multiple_levels(svc):
++    e = new(svc, amount="30000.00")
++    assert act(svc, MGR, e["id"], "approve").json()["current_approver_id"] == VP
++    assert act(svc, VP, e["id"], "approve").json()["current_approver_id"] == CEO
++    r = act(svc, CEO, e["id"], "approve")
++    assert r.json()["status"] == "approved"
++    assert [(x["event"], x["actor_id"], x["assigned_to"]) for x in events(svc, e["id"])] == [
++        ("submitted", E1, MGR), ("escalated", MGR, VP), ("escalated", VP, CEO), ("approved", CEO, None)]
++
++
++def test_zero_limit_approver_escalates(svc):
++    e = new(svc, E7, amount="0.01")
++    assert e["current_approver_id"] == ZERO
++    r = act(svc, ZERO, e["id"], "approve")
++    assert r.status_code == 200 and r.json()["status"] == "pending" and r.json()["current_approver_id"] == MGR
++    assert act(svc, MGR, e["id"], "approve").json()["status"] == "approved"
++    assert [x["event"] for x in events(svc, e["id"], E7)] == ["submitted", "escalated", "approved"]
++
++
++def test_top_of_chain_over_limit_refused(svc):
++    e = new(svc, amount="150000.00")
++    for who in (MGR, VP):
++        assert act(svc, who, e["id"], "approve").json()["status"] == "pending"
++    before = snap(svc, e["id"])
++    assert before[0]["current_approver_id"] == CEO
++    check_err(act(svc, CEO, e["id"], "approve"), 403, "forbidden")
++    assert snap(svc, e["id"]) == before
++    # reject is still allowed regardless of limits
++    r = act(svc, CEO, e["id"], "reject", {"reason": "too much"})
++    assert r.status_code == 200 and r.json()["status"] == "rejected"
++
++
++def test_top_of_chain_exactly_at_limit_approves(svc):
++    e = new(svc, amount="100000.00")
++    act(svc, MGR, e["id"], "approve")
++    act(svc, VP, e["id"], "approve")
++    assert act(svc, CEO, e["id"], "approve").json()["status"] == "approved"
++
++
++# Today a single within-limit approval finalises an expense of any amount (seed
++# two_level_threshold_usd is not used by the service).
++@pytest.mark.parametrize("amount", ["50.00", "99.99", "1000.00", "1000.01", "1500.00", "4999.99", "5000.00"])
++def test_single_approval_finalises_amount_range(svc, amount):
++    e = new(svc, amount=amount)
++    r = act(svc, MGR, e["id"], "approve")
++    assert r.status_code == 200
++    assert r.json()["status"] == "approved" and r.json()["current_approver_id"] is None
++    assert [x["event"] for x in events(svc, e["id"])] == ["submitted", "approved"]
++
++
++def test_single_approval_finalises_above_5000(svc):
++    e = new(svc, amount="12000.00")
++    assert act(svc, MGR, e["id"], "approve").json()["status"] == "pending"
++    r = act(svc, VP, e["id"], "approve")
++    assert r.json()["status"] == "approved"
++    assert [x["event"] for x in events(svc, e["id"])] == ["submitted", "escalated", "approved"]
++    e2 = new(svc, E5, amount="2500.01")
++    assert act(svc, FIN, e2["id"], "approve").json()["current_approver_id"] == VP
++    assert act(svc, VP, e2["id"], "approve").json()["status"] == "approved"
++
++
++# ---------- reject ----------
++
++def test_reject(svc):
++    e = new(svc)
++    r = act(svc, MGR, e["id"], "reject", {"reason": "  not ok  ", "other": 1})
++    assert r.status_code == 200
++    assert r.json() == {**e, "status": "rejected", "current_approver_id": None, "rejection_reason": "  not ok  "}
++    evs = events(svc, e["id"])
++    check_events(evs)
++    assert [ev_tuple(x) for x in evs] == [
++        (1, "submitted", E1, None, "pending", MGR, None),
++        (2, "rejected", MGR, "pending", "rejected", None, "  not ok  ")]
++    assert approvals(svc, MGR) == []
++    assert get(svc, f"/expenses/{e['id']}", E1).json()["rejection_reason"] == "  not ok  "
++
++
++def test_reject_ignores_limit(svc):
++    e = new(svc, amount="90000.00")
++    assert act(svc, MGR, e["id"], "reject", {"reason": "no"}).json()["status"] == "rejected"
++
++
++def test_reject_after_escalation(svc):
++    e = new(svc, amount="6000.00")
++    act(svc, MGR, e["id"], "approve")
++    r = act(svc, VP, e["id"], "reject", {"reason": "r" * 500})
++    assert r.json()["rejection_reason"] == "r" * 500
++    assert [x["event"] for x in events(svc, e["id"])] == ["submitted", "escalated", "rejected"]
++
++
++def test_reject_zero_limit_approver(svc):
++    e = new(svc, E7)
++    assert act(svc, ZERO, e["id"], "reject", {"reason": "x"}).json()["status"] == "rejected"
++
++
++@pytest.mark.parametrize("payload", [
++    {}, {"reason": ""}, {"reason": "   "}, {"reason": " \t\n"}, {"reason": "x" * 501},
++    {"reason": None}, {"reason": 5}, {"reason": ["a"]}, {"other": "x"},
++])
++def test_reject_invalid_reason(svc, payload):
++    e = new(svc)
++    before = snap(svc, e["id"])
++    check_err(act(svc, MGR, e["id"], "reject", payload), 422, "validation_error", "reason")
++    assert snap(svc, e["id"]) == before
++
++
++@pytest.mark.parametrize("raw", [b"", b"nope", b"[]", b'"x"', b"null", b"1"])
++def test_reject_unusable_body(svc, raw):
++    e = new(svc)
++    before = snap(svc, e["id"])
++    check_err(act(svc, MGR, e["id"], "reject", raw=raw), 422, "validation_error", None)
++    assert snap(svc, e["id"]) == before
++
++
++# ---------- refusals: D6 check order ----------
++
++@pytest.mark.parametrize("what", ["approve", "reject"])
++def test_step1_identity(svc, what):
++    e = new(svc)
++    before = snap(svc, e["id"])
++    check_err(act(svc, None, e["id"], what, {"reason": "x"}), 401, "unauthenticated")
++    check_err(act(svc, "nobody", 999, what, raw=b"junk"), 401, "unauthenticated")
++    assert snap(svc, e["id"]) == before
++
++
++@pytest.mark.parametrize("what", ["approve", "reject"])
++def test_step2_not_found(svc, what):
++    e = new(svc)
++    before = snap(svc, e["id"])
++    for bad in (999, "abc", "01", 0):
++        check_err(act(svc, MGR, bad, what, {"reason": "x"}), 404, "not_found")
++    # outsider: same 404, even with an unusable body
++    check_err(act(svc, E2, e["id"], what, raw=b"junk"), 404, "not_found")
++    check_err(act(svc, FIN, e["id"], what, {"reason": "x"}), 404, "not_found")
++    assert snap(svc, e["id"]) == before
++
++
++@pytest.mark.parametrize("what", ["approve", "reject"])
++def test_step3_self_action(svc, what):
++    e = new(svc, E1)
++    before = snap(svc, e["id"])
++    check_err(act(svc, E1, e["id"], what, {"reason": "x"}), 403, "forbidden")
++    check_err(act(svc, E1, e["id"], what, raw=b"junk"), 403, "forbidden")  # before body validation
++    assert snap(svc, e["id"]) == before
++
++
++@pytest.mark.parametrize("what", ["approve", "reject"])
++@pytest.mark.parametrize("final", ["approve", "reject"])
++def test_step3_self_action_on_final(svc, what, final):
++    e = new(svc, E1)
++    act(svc, MGR, e["id"], final, {"reason": "x"})
++    before = snap(svc, e["id"])
++    assert before[0]["status"] in ("approved", "rejected")
++    check_err(act(svc, E1, e["id"], what, {"reason": "x"}), 403, "forbidden")  # 403, not 409
++    assert snap(svc, e["id"]) == before
++
++
++@pytest.mark.parametrize("what", ["approve", "reject"])
++@pytest.mark.parametrize("final", ["approve", "reject"])
++def test_step4_final_expense(svc, what, final):
++    e = new(svc)
++    act(svc, MGR, e["id"], final, {"reason": "x"})
++    before = snap(svc, e["id"])
++    check_err(act(svc, MGR, e["id"], what, {"reason": "x"}), 409, "invalid_state")
++    # 409 comes before steps 5 and 6
++    check_err(act(svc, VP, e["id"], what, {"reason": "x"}), 409, "invalid_state")
++    check_err(act(svc, MGR, e["id"], what, raw=b"junk"), 409, "invalid_state")
++    assert snap(svc, e["id"]) == before
++
++
++@pytest.mark.parametrize("what", ["approve", "reject"])
++def test_step5_not_current_approver(svc, what):
++    e = new(svc, amount="6000.00")
++    before = snap(svc, e["id"])
++    for who in (VP, CEO):  # chain members, but not current
++        check_err(act(svc, who, e["id"], what, {"reason": "x"}), 403, "forbidden")
++        check_err(act(svc, who, e["id"], what, raw=b"junk"), 403, "forbidden")  # before body validation
++    assert snap(svc, e["id"]) == before
++    # after escalation the previous approver is no longer current
++    act(svc, MGR, e["id"], "approve")
++    before = snap(svc, e["id"])
++    check_err(act(svc, MGR, e["id"], what, {"reason": "x"}), 403, "forbidden")
++    assert snap(svc, e["id"]) == before
++
++
++@pytest.mark.parametrize("what", ["approve", "reject"])
++def test_step5_pending_without_approver(svc, what):
++    e = new(svc, CEO)
++    assert e["current_approver_id"] is None
++    before = snap(svc, e["id"], CEO)
++    check_err(act(svc, CEO, e["id"], what, {"reason": "x"}), 403, "forbidden")
++    assert snap(svc, e["id"], CEO) == before
++
++
++def test_step6_reject_validation_after_authorisation(svc):
++    e = new(svc)
++    check_err(act(svc, MGR, e["id"], "reject", {}), 422, "validation_error", "reason")
++    check_err(act(svc, MGR, e["id"], "reject", raw=b""), 422, "validation_error", None)
++    # an escalated-away approver gets 403 before 422
++    e2 = new(svc, amount="6000.00")
++    act(svc, MGR, e2["id"], "approve")
++    check_err(act(svc, MGR, e2["id"], "reject", {}), 403, "forbidden")
++
++
++def test_step7_no_manager_not_within_limit(svc):
++    e = new(svc, amount="100001.00")
++    act(svc, MGR, e["id"], "approve")
++    act(svc, VP, e["id"], "approve")
++    before = snap(svc, e["id"])
++    check_err(act(svc, CEO, e["id"], "approve"), 403, "forbidden")
++    assert snap(svc, e["id"]) == before
++    assert approvals(svc, CEO) == [e["id"]]
++
++
++def test_failed_requests_record_nothing_and_ids_unaffected(svc):
++    e = new(svc)
++    act(svc, E1, e["id"], "approve")
++    act(svc, VP, e["id"], "approve")
++    act(svc, MGR, e["id"], "reject", {})
++    assert len(events(svc, e["id"])) == 1
++    assert new(svc)["id"] == e["id"] + 1
++
++
++def test_chain_visibility_after_approval(svc):
++    e = new(svc, amount="6000.00")
++    act(svc, MGR, e["id"], "approve")
++    act(svc, VP, e["id"], "approve")
++    for v in (E1, MGR, VP, CEO):
++        r = get(svc, f"/expenses/{e['id']}", v)
++        assert r.status_code == 200 and r.json()["status"] == "approved"
++        assert len(get(svc, f"/expenses/{e['id']}/audit", v).json()["items"]) == 3
++    assert get(svc, "/expenses", MGR).json() == {"items": []}
+diff --git a/tests/characterization/test_char_reading.py b/tests/characterization/test_char_reading.py
+new file mode 100644
+index 0000000..5805da4
+--- /dev/null
++++ b/tests/characterization/test_char_reading.py
+@@ -0,0 +1,104 @@
++"""Locks SPEC-001 AC5-AC7 and SPEC-002 AC6 (FR2)."""
++import httpx
++import pytest
++
++from conftest import start
++from helpers import *  # noqa: F401,F403
++
++
++def test_list_empty_and_own_only_ordered(svc):
++    assert get(svc, "/expenses", E1).json() == {"items": []}
++    a = new(svc, E1, amount="1.00")
++    b = new(svc, E2, amount="2.00")
++    c = new(svc, E1, amount="3.00")
++    r = get(svc, "/expenses", E1)
++    assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
++    assert r.json() == {"items": [a, c]}
++    assert get(svc, "/expenses", E2).json() == {"items": [b]}
++
++
++def test_manager_list_excludes_reports_expenses(svc):
++    new(svc, E1)
++    assert get(svc, "/expenses", MGR).json() == {"items": []}
++    m = new(svc, MGR)
++    assert get(svc, "/expenses", MGR).json() == {"items": [m]}
++    assert get(svc, "/expenses", CEO).json() == {"items": []}
++
++
++def test_read_as_submitter(svc):
++    e = new(svc)
++    r = get(svc, f"/expenses/{e['id']}", E1)
++    assert r.status_code == 200 and r.json() == e
++    check_expense(r.json())
++    a = get(svc, f"/expenses/{e['id']}/audit", E1)
++    assert a.status_code == 200
++    evs = a.json()["items"]
++    assert len(evs) == 1
++    check_events(evs)
++    assert ev_tuple(evs[0]) == (1, "submitted", E1, None, "pending", MGR, None)
++
++
++@pytest.mark.parametrize("viewer", [MGR, VP, CEO])
++def test_read_as_chain_member(svc, viewer):
++    e = new(svc)
++    assert get(svc, f"/expenses/{e['id']}", viewer).json() == e
++    assert get(svc, f"/expenses/{e['id']}/audit", viewer).json()["items"] == events(svc, e["id"])
++
++
++@pytest.mark.parametrize("viewer", [E2, FIN, ZERO, E4, E7])
++def test_outsider_gets_404(svc, viewer):
++    e = new(svc)
++    check_err(get(svc, f"/expenses/{e['id']}", viewer), 404, "not_found")
++    check_err(get(svc, f"/expenses/{e['id']}/audit", viewer), 404, "not_found")
++
++
++def test_chain_is_per_submitter(svc):
++    e = new(svc, E7)  # chain: zero -> eng -> vp -> ceo
++    for v in (ZERO, MGR, VP, CEO):
++        assert get(svc, f"/expenses/{e['id']}", v).status_code == 200
++    for v in (FIN, E1, E6):
++        assert get(svc, f"/expenses/{e['id']}", v).status_code == 404
++    e2 = new(svc, E5)  # chain: fin -> vp -> ceo
++    assert get(svc, f"/expenses/{e2['id']}", MGR).status_code == 404
++    assert get(svc, f"/expenses/{e2['id']}", FIN).status_code == 200
++
++
++def test_submitter_without_manager(svc):
++    e = new(svc, CEO)
++    assert get(svc, f"/expenses/{e['id']}", CEO).json() == e
++    check_err(get(svc, f"/expenses/{e['id']}", VP), 404, "not_found")
++
++
++@pytest.mark.parametrize("p", ["999", "0", "-1", "01", "1.0", "abc", "%201", "99999999999999999999999"])
++def test_bad_ids_404(svc, p):
++    new(svc)
++    check_err(get(svc, "/expenses/" + p, E1), 404, "not_found")
++    check_err(get(svc, "/expenses/" + p + "/audit", E1), 404, "not_found")
++
++
++def test_reading_records_nothing(svc):
++    e = new(svc)
++    for _ in range(2):
++        get(svc, f"/expenses/{e['id']}", E1)
++        get(svc, "/expenses", E1)
++        get(svc, f"/expenses/{e['id']}/audit", MGR)
++        get(svc, "/approvals", MGR)
++    assert len(events(svc, e["id"])) == 1
++
++
++def test_data_survives_restart(tmp_path):
++    db = tmp_path / "persist.db"
++    p, url = start(db)
++    try:
++        e = new(url)
++    finally:
++        p.kill()
++        p.wait()
++    p, url = start(db)
++    try:
++        assert get(url, f"/expenses/{e['id']}", E1).json() == e
++        assert len(events(url, e["id"])) == 1
++        assert new(url)["id"] == e["id"] + 1
++    finally:
++        p.kill()
++        p.wait()
+diff --git a/tests/characterization/test_char_submission.py b/tests/characterization/test_char_submission.py
+new file mode 100644
+index 0000000..be31b19
+--- /dev/null
++++ b/tests/characterization/test_char_submission.py
+@@ -0,0 +1,160 @@
++"""Locks SPEC-001 AC1-AC4 (FR1)."""
++import json
++
++import httpx
++import pytest
++
++from helpers import *  # noqa: F401,F403
++
++
++def test_health(svc):
++    r = httpx.get(svc + "/health")
++    assert r.status_code == 200 and r.json() == {"status": "ok"}
++    assert r.headers["content-type"].startswith("application/json")
++    assert httpx.get(svc + "/health", headers=hdr("nobody")).json() == {"status": "ok"}
++
++
++@pytest.mark.parametrize("amount,cur,usd", [
++    ("925.93", "EUR", "1000.00"),   # exact 1000.0044
++    ("10.05", "INR", "0.12"),       # exact 0.12060
++    ("0.04", "INR", "0.00"),        # exact 0.00048
++    ("10.00", "USD", "10.00"),
++    ("100.00", "GBP", "127.00"),
++    ("0.01", "USD", "0.01"),
++    ("999999999.99", "USD", "999999999.99"),
++    ("0.50", "EUR", "0.54"),
++    ("0.05", "GBP", "0.06"),        # exact 0.0635
++    ("0.25", "INR", "0.00"),        # exact 0.0030
++    ("0.42", "INR", "0.01"),        # exact 0.00504
++    ("0.41", "INR", "0.00"),        # exact 0.00492
++    ("0.50", "INR", "0.01"),        # exact 0.0060
++    ("0.46", "INR", "0.01"),        # exact 0.00552
++])
++def test_success_each_currency(svc, amount, cur, usd):
++    r = post(svc, E1, body(amount=amount, currency=cur, category="travel", description="Train to Lyon"))
++    assert r.status_code == 201
++    assert r.headers["content-type"].startswith("application/json")
++    e = r.json()
++    check_expense(e)
++    assert {k: e[k] for k in e if k != "created_at"} == {
++        "id": 1, "submitter_id": E1, "amount": amount, "currency": cur, "amount_usd": usd,
++        "category": "travel", "description": "Train to Lyon", "status": "pending",
++        "current_approver_id": MGR, "rejection_reason": None}
++    evs = events(svc, 1)
++    check_events(evs)
++    assert [ev_tuple(x) for x in evs] == [(1, "submitted", E1, None, "pending", MGR, None)]
++
++
++def test_ids_increase_and_description_untrimmed(svc):
++    a = new(svc, description="  padded \n")
++    b = new(svc, E2)
++    assert a["description"] == "  padded \n"
++    assert (a["id"], b["id"]) == (1, 2)
++    assert get(svc, "/expenses/1", E1).json()["description"] == "  padded \n"
++
++
++@pytest.mark.parametrize("cat", ["travel", "meals", "lodging", "supplies", "software", "other"])
++def test_all_categories(svc, cat):
++    assert new(svc, category=cat)["category"] == cat
++
++
++def test_description_boundaries_and_unicode(svc):
++    assert new(svc, description="x" * 500)["description"] == "x" * 500
++    assert new(svc, description="é" * 500)["description"] == "é" * 500
++    assert new(svc, description=" x")["description"] == " x"
++
++
++def test_unknown_fields_ignored(svc):
++    e = new(svc, status="approved", id=99, submitter_id="u-ceo", extra=1)
++    assert e["status"] == "pending" and e["id"] == 1 and e["submitter_id"] == E1
++
++
++def test_content_type_not_checked(svc):
++    r = post(svc, E1, raw=json.dumps(body()).encode())
++    assert r.status_code == 201
++
++
++INVALID = [
++    ("amount", {"amount": "10"}), ("amount", {"amount": "10.5"}), ("amount", {"amount": "10.500"}),
++    ("amount", {"amount": "0.00"}), ("amount", {"amount": "-1.00"}), ("amount", {"amount": "+1.00"}),
++    ("amount", {"amount": "01.00"}), ("amount", {"amount": "1000000000.00"}),
++    ("amount", {"amount": " 1.00"}), ("amount", {"amount": "1.00 "}), ("amount", {"amount": "12.50\n"}),
++    ("amount", {"amount": "1e2"}), ("amount", {"amount": ".50"}), ("amount", {"amount": "1,00"}),
++    ("amount", {"amount": ""}), ("amount", {"amount": 12.5}), ("amount", {"amount": 12}),
++    ("amount", {"amount": None}), ("amount", {"amount": ["1.00"]}), ("amount", {"amount": True}),
++    ("currency", {"currency": "usd"}), ("currency", {"currency": "JPY"}), ("currency", {"currency": ""}),
++    ("currency", {"currency": None}), ("currency", {"currency": 1}), ("currency", {"currency": "USD "}),
++    ("category", {"category": "Travel"}), ("category", {"category": "food"}),
++    ("category", {"category": ""}), ("category", {"category": None}), ("category", {"category": 3}),
++    ("description", {"description": ""}), ("description", {"description": "   "}),
++    ("description", {"description": " \t\n"}), ("description", {"description": "x" * 501}),
++    ("description", {"description": None}), ("description", {"description": 5}),
++    ("description", {"description": ["a"]}),
++]
++
++
++@pytest.mark.parametrize("field,override", INVALID)
++def test_invalid_field(svc, field, override):
++    check_err(post(svc, E1, body(**override)), 422, "validation_error", field)
++    assert get(svc, "/expenses", E1).json() == {"items": []}
++
++
++@pytest.mark.parametrize("field", ["amount", "currency", "category", "description"])
++def test_missing_field(svc, field):
++    b = body()
++    del b[field]
++    check_err(post(svc, E1, b), 422, "validation_error", field)
++    assert get(svc, "/expenses", E1).json() == {"items": []}
++
++
++def test_validation_order_two_invalid_fields(svc):
++    check_err(post(svc, E1, {"amount": "bad", "currency": "XXX", "category": "no", "description": ""}),
++              422, "validation_error", "amount")
++    check_err(post(svc, E1, body(currency="XXX", category="no", description="")), 422, "validation_error", "currency")
++    check_err(post(svc, E1, body(category="no", description="")), 422, "validation_error", "category")
++    check_err(post(svc, E1, body(amount="0.00", description="")), 422, "validation_error", "amount")
++    check_err(post(svc, E1, {}), 422, "validation_error", "amount")
++
++
++@pytest.mark.parametrize("raw", [b"", b"not json", b"{", b"[]", b'"x"', b"1", b"null", b"true", b"[{}]",
++                                 b"\xff\xfe"])
++def test_body_not_object(svc, raw):
++    check_err(post(svc, E1, raw=raw), 422, "validation_error", None)
++
++
++def test_nothing_recorded_on_error(svc):
++    post(svc, E1, body(amount="x"))
++    post(svc, E1, raw=b"nope")
++    e = new(svc)
++    assert e["id"] == 1
++    assert len(events(svc, 1)) == 1
++
++
++@pytest.mark.parametrize("user", [None, "", "nobody", "U-EMP-01", "u-emp-1"])
++def test_identity_failures(svc, user):
++    h = {"X-User-Id": user} if user is not None else {}
++    for method, path in [("POST", "/expenses"), ("GET", "/expenses"), ("GET", "/expenses/1"),
++                         ("GET", "/expenses/1/audit"), ("GET", "/expenses/abc"), ("GET", "/approvals"),
++                         ("POST", "/expenses/1/approve"), ("POST", "/expenses/1/reject")]:
++        r = httpx.request(method, svc + path, headers=h, json=body() if method == "POST" else None)
++        check_err(r, 401, "unauthenticated")
++
++
++def test_identity_before_validation(svc):
++    check_err(post(svc, None, raw=b"garbage"), 401, "unauthenticated")
++    check_err(post(svc, "nobody", body(amount="x")), 401, "unauthenticated")
++
++
++@pytest.mark.parametrize("value", [" u-emp-01", "u-emp-01 ", "u-emp-01\t"])
++def test_identity_not_trimmed(svc, value):
++    import socket
++    host, port = svc[len("http://"):].split(":")
++    req = ("GET /expenses HTTP/1.1\r\nHost: x\r\nX-User-Id: " + value
++           + "\r\nConnection: close\r\n\r\n").encode()
++    with socket.create_connection((host, int(port))) as s:
++        s.sendall(req)
++        data = b""
++        while chunk := s.recv(4096):
++            data += chunk
++    assert data.startswith(b"HTTP/1.1 401")
++    assert b'"unauthenticated"' in data

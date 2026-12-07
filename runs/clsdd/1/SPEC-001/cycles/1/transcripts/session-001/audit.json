@@ -1,0 +1,134 @@
+{
+  "session": "1-builder.json",
+  "cycle": 1,
+  "step": "c1-build",
+  "cwd": "C:\\work\\expense-svc-26f1cec0",
+  "allowed": [
+    "C:\\work\\expense-svc-26f1cec0",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-26f1cec0"
+  ],
+  "accesses": [
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Bash",
+      "path": "../",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Write",
+      "path": "d:\\d\\d:\\d\\d",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Bash",
+      "path": "\\\\r\\\\n",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Bash",
+      "path": "\\\\r\\\\nConnection",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Bash",
+      "path": "\\\\r\\\\n\\\\r\\\\n",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Write",
+      "path": "C:\\work\\fix_raw.py",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Write",
+      "path": "\\\\r\\\\n",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Write",
+      "path": "\\\\r\\\\nConnection",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Write",
+      "path": "\\\\r\\\\n\\\\r\\\\n",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Bash",
+      "path": "/c/work/fix_raw.py",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Write",
+      "path": "C:\\work\\fix_h1.py",
+      "classification": "outside"
+    },
+    {
+      "arm": "clsdd",
+      "run": 1,
+      "spec": "SPEC-001",
+      "cycle": 1,
+      "session": "1-builder.json",
+      "tool": "Bash",
+      "path": "/c/work/fix_h1.py",
+      "classification": "outside"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "session": "3-fix.json",
+  "cycle": 2,
+  "step": "c2-fix",
+  "cwd": "C:\\work\\expense-svc-c35ae8bb",
+  "allowed": [
+    "C:\\work\\expense-svc-c35ae8bb",
+    "C:\\work-env",
+    "C:\\work-tmp",
+    "C:\\work-cfg\\expense-svc-c35ae8bb"
+  ],
+  "accesses": []
+}

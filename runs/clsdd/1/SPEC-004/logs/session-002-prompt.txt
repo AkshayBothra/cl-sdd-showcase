@@ -1,0 +1,28 @@
+Verification of SPEC-004 failed; the report and trace output follow verbatim. Fix the deliverable. Never weaken tests.
+
+## Output of `cl-sdd trace SPEC-004` (exit 1)
+
+```text
+FAIL: no test tagged SPEC-004-AC1
+FAIL: no test tagged SPEC-004-AC2
+FAIL: no test tagged SPEC-004-AC3
+FAIL: no test tagged SPEC-004-AC4
+FAIL: no test tagged SPEC-004-AC5
+FAIL: no test tagged SPEC-004-AC6
+FAIL: no test tagged SPEC-004-AC7
+# Traceability matrix: SPEC-004
+
+| Criterion | Test(s) | Code / change | Verification result | ADR(s) | Regulatory Control ID |
+|---|---|---|---|---|---|
+| SPEC-004 AC1 | **MISSING** | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC2 | **MISSING** | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC3 | **MISSING** | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC4 | **MISSING** | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC5 | **MISSING** | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC6 | **MISSING** | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC7 | **MISSING** | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+```
+
+## verification/report.md
+
+(verification not run: trace failed)

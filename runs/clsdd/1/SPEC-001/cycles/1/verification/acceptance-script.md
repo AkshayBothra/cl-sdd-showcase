@@ -1,0 +1,12 @@
+# Acceptance script — SPEC-001
+
+Setup: `python -m app --port 8000 --db /tmp/t.db --seed seed/org.json` (fresh db). Let A and B be two seeded user ids, and $B1 be A's expense id. Use `curl -i -H "X-User-Id: A"`.
+
+1. **AC1** — POST `/expenses` as A with `{"amount":"925.93","currency":"EUR","category":"travel","description":"Train to Lyon"}`. Expect 201, `status` "pending", `submitter_id` A, `amount_usd` "1000.00". Post `{"amount":"10.05","currency":"INR",...}` and expect `amount_usd` "0.12". Post again and expect a larger `id`.
+2. **AC2** — POST amounts `"0.00"`, `"1"`, `"1.505"`, `"1e2"`, `"1000000000.00"`, `12.5`, `null`, and one with the amount missing. Each expects 422, `code` validation_error, `field` "amount". `GET /expenses` is unchanged.
+3. **AC3** — POST `currency` "usd"; `category` "Travel"; `description` "", "   " and 501 characters. Each expects 422 with `field` naming that field. Post a description of exactly 500 characters and expect 201. Post a body with several invalid fields and expect the first in the order amount, currency, category, description. Post `[]`, `"text"` and `not json` and expect 422 with `field` null. Confirm nothing was stored.
+4. **AC4** — Call all four endpoints with the header missing, empty, `U-EMP-01` (wrong case) or with surrounding spaces, including a POST with an invalid body and a GET for a missing id. Each expects 401 `unauthenticated` with `field` null. `GET /health` without the header expects 200 `{"status":"ok"}`.
+5. **AC5** — Have A and B each submit expenses. `GET /expenses` as each: expect only their own, ascending by id. A user with none gets `{"items":[]}`.
+6. **AC6** — `GET /expenses/$B1` as A: expect 200 and the same object as at submission. As B: expect 404 `not_found`. As A, request `/expenses/abc`, `/0`, `/07`, `/99999` and **`/99999999999999999999`**. Each expects 404 `not_found`. **The last one currently fails: the connection closes with no response (D1).**
+7. **AC7** — `GET /expenses/$B1/audit` as A: expect exactly one event `{seq:1, event:"submitted", actor_id:A, from_status:null, to_status:"pending", at:<timestamp>}`. After a failed POST, check that no new event or expense exists. As B, or with a nonexistent id (including `9223372036854775808`), expect 404 `not_found`. **The huge-id case currently fails (D1).**
+8. **Automated check** — `python -m pytest tests/adversarial -q`: expect all pass once D1 is fixed. Currently 3 fail, all D1.

@@ -1,0 +1,416 @@
+diff --git a/app/server.py b/app/server.py
+index a737567..3e57a3a 100644
+--- a/app/server.py
++++ b/app/server.py
+@@ -11,7 +11,7 @@ from .logic import ValidationError, validate_expense, validate_reason, usd_displ
+ 
+ LOCK = threading.Lock()
+ ID_RE = re.compile(r"[1-9][0-9]{0,17}")
+-COLS = "id,submitter_id,amount,currency,category,description,status,created_at,current_approver_id,rejection_reason"
++COLS = "id,submitter_id,amount,currency,category,description,status,created_at,current_approver_id,rejection_reason,approvals_required,approvals"
+ 
+ 
+ def now():
+@@ -31,6 +31,8 @@ def init_db(path, users):
+       PRIMARY KEY(expense_id, seq));
+     """)
+     for table, col in (("expenses", "current_approver_id TEXT"), ("expenses", "rejection_reason TEXT"),
++                       ("expenses", "approvals_required INTEGER NOT NULL DEFAULT 1"),
++                       ("expenses", "approvals TEXT NOT NULL DEFAULT '[]'"),
+                        ("events", "assigned_to TEXT"), ("events", "reason TEXT")):
+         have = [r[1] for r in c.execute("PRAGMA table_info(%s)" % table)]
+         if col.split()[0] not in have:
+@@ -48,12 +50,15 @@ def init_db(path, users):
+     c.close()
+ 
+ 
+-def make_handler(db_path, users, fx):
++def make_handler(db_path, users, fx, threshold="1000.00"):
++    threshold = Decimal(threshold)
++
+     def expense_obj(r):
+         return {"id": r[0], "submitter_id": r[1], "amount": r[2], "currency": r[3],
+                 "amount_usd": usd_display(r[2], fx[r[3]]), "category": r[4],
+                 "description": r[5], "status": r[6], "created_at": r[7],
+-                "current_approver_id": r[8], "rejection_reason": r[9]}
++                "current_approver_id": r[8], "rejection_reason": r[9],
++                "approvals_required": r[10], "approvals": json.loads(r[11])}
+ 
+     def chain(uid):
+         out, seen = [], {uid}
+@@ -139,9 +144,11 @@ def make_handler(db_path, users, fx):
+                     conn = sqlite3.connect(db_path)
+                     try:
+                         t = now()
++                        need = 2 if Decimal(a) * Decimal(fx[c]) >= threshold else 1
+                         cur = conn.execute(
+-                            "INSERT INTO expenses(submitter_id,amount,currency,category,description,status,created_at)"
+-                            " VALUES(?,?,?,?,?,'pending',?)", (uid, a, c, cat, d, t))
++                            "INSERT INTO expenses(submitter_id,amount,currency,category,description,status,created_at,"
++                            "approvals_required,approvals) VALUES(?,?,?,?,?,'pending',?,?,'[]')",
++                            (uid, a, c, cat, d, t, need))
+                         mgr = users[uid].get("manager_id")
+                         conn.execute("UPDATE expenses SET current_approver_id=? WHERE id=?", (mgr, cur.lastrowid))
+                         eid = cur.lastrowid
+@@ -199,6 +206,7 @@ def make_handler(db_path, users, fx):
+                     if row[8] != uid:
+                         return self.err(403, "forbidden", "you are not the current approver")
+                     reason = None
++                    approvals = json.loads(row[11])
+                     if action == "reject":
+                         try:
+                             try:
+@@ -213,7 +221,13 @@ def make_handler(db_path, users, fx):
+                         mgr = users[uid].get("manager_id")
+                         exact = Decimal(row[2]) * Decimal(fx[row[3]])
+                         if exact <= Decimal(users[uid]["approval_limit_usd"]):
+-                            new_status, assigned, event = "approved", None, "approved"
++                            if row[10] == 2 and not approvals:
++                                if mgr is None:
++                                    return self.err(403, "forbidden", "no manager to give the second approval")
++                                new_status, assigned, event = "pending", mgr, "first_approval"
++                            else:
++                                new_status, assigned, event = "approved", None, "approved"
++                            approvals = approvals + [uid]
+                         elif mgr is None:
+                             return self.err(403, "forbidden", "over limit and no manager to escalate to")
+                         else:
+@@ -221,8 +235,9 @@ def make_handler(db_path, users, fx):
+                     seq = conn.execute("SELECT MAX(seq) FROM events WHERE expense_id=?", (row[0],)).fetchone()[0] + 1
+                     last = conn.execute("SELECT MAX(at) FROM events WHERE expense_id=?", (row[0],)).fetchone()[0]
+                     t = max(now(), last)
+-                    conn.execute("UPDATE expenses SET status=?, current_approver_id=?, rejection_reason=?"
+-                                 " WHERE id=?", (new_status, assigned, reason, row[0]))
++                    conn.execute("UPDATE expenses SET status=?, current_approver_id=?, rejection_reason=?,"
++                                 " approvals=? WHERE id=?",
++                                 (new_status, assigned, reason, json.dumps(approvals), row[0]))
+                     conn.execute("INSERT INTO events VALUES(?,?,?,?,'pending',?,?,?,?)",
+                                  (row[0], seq, event, uid, new_status, t, assigned, reason))
+                     conn.commit()
+@@ -247,6 +262,6 @@ def run(port, db, seed):
+         s = json.load(f)
+     users = {u["id"]: u for u in s["users"]}
+     init_db(db, users)
+-    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(db, users, s["fx_to_usd"]))
++    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(db, users, s["fx_to_usd"], s["two_level_threshold_usd"]))
+     srv.daemon_threads = True
+     srv.serve_forever()
+diff --git a/tests/characterization/CHANGED-BY-SPEC-004.md b/tests/characterization/CHANGED-BY-SPEC-004.md
+new file mode 100644
+index 0000000..3da6056
+--- /dev/null
++++ b/tests/characterization/CHANGED-BY-SPEC-004.md
+@@ -0,0 +1,19 @@
++# Characterization tests changed by SPEC-004
++
++Reason for all: an expense at or above `two_level_threshold_usd` (exact USD, 1000.00) now needs
++two approvals (`contracts/SPEC-004-delta.md` §E2, §E4), so a single within-limit approval no
++longer finalises it; Expense objects also gain `approvals_required` and `approvals` (§E3).
++
++| Test | Change |
++| :--- | :--- |
++| `test_approval_outcomes.py::test_approve_at_exactly_the_limit` | 5000.00 / 2500.00 now first approval, then second approval by vp-ops. |
++| `test_approval_outcomes.py::test_displayed_usd_equals_limit_but_exact_exceeds` | vp-ops approval is the first approval; ceo gives the second. |
++| `test_approval_outcomes.py::test_exact_below_limit_approves` | Approve is a first approval; second needed. |
++| `test_approval_outcomes.py::test_escalation_over_two_levels` | ceo (no manager) approve is now `403`; history ends at the second escalation. |
++| `test_approval_outcomes.py::test_illustrative_history_6000` | History is submitted, escalated, first_approval, approved (ceo second). |
++| `test_approval_outcomes.py::test_top_at_limit_can_approve` | ceo has no manager: `403`, nothing changes. |
++| `test_approval_outcomes.py::test_single_approval_finalises_any_amount` | Restricted to amounts below the threshold; large cases moved to new `test_two_approvals_finalise_large_amount`. |
++| `test_approval_outcomes.py::test_currency_conversion_used_for_limit` | 4999.99 USD approve is a first approval (pending). |
++| `test_reading.py::test_audit_full_history_ordering` | Uses 6000.00; events submitted, escalated, first_approval, approved. |
++| `test_submission.py::test_submit_success_shape` | Expense keys include `approvals_required`, `approvals`; 925.93 EUR needs 2. |
++| `tests/test_approvals.py::test_approve_within_limit_and_equal`, `::test_escalation_chain` | Same reason (5000.00 and 6000.00 need two approvals). |
+diff --git a/tests/characterization/test_approval_outcomes.py b/tests/characterization/test_approval_outcomes.py
+index b582fce..bd8b13c 100644
+--- a/tests/characterization/test_approval_outcomes.py
++++ b/tests/characterization/test_approval_outcomes.py
+@@ -75,10 +75,12 @@ def test_approve_ignores_request_body(svc):
+ 
+ def test_approve_at_exactly_the_limit(svc):
+     e = svc.new("u-emp-01", amount="5000.00")
+-    st, b = svc.approve("u-mgr-eng", e["id"])
+-    assert st == 200 and b["status"] == "approved"
++    st, b = svc.approve("u-mgr-eng", e["id"])          # SPEC-004: first of two approvals
++    assert st == 200 and b["status"] == "pending" and b["approvals"] == ["u-mgr-eng"]
++    assert svc.approve("u-vp-ops", e["id"])[1]["status"] == "approved"
+     f = svc.new("u-emp-04", amount="2500.00")
+-    assert svc.approve("u-mgr-fin", f["id"])[1]["status"] == "approved"
++    assert svc.approve("u-mgr-fin", f["id"])[1]["approvals"] == ["u-mgr-fin"]
++    assert svc.approve("u-vp-ops", f["id"])[1]["status"] == "approved"
+ 
+ 
+ def test_one_cent_over_limit_escalates(svc):
+@@ -94,14 +96,17 @@ def test_displayed_usd_equals_limit_but_exact_exceeds(svc):
+     assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-vp-ops"
+     assert b["amount_usd"] == "5000.00"
+     assert events(svc, "u-emp-01", e["id"])[1] == (2, "escalated", "u-mgr-eng", "pending", "pending", "u-vp-ops", None)
+-    st, b = svc.approve("u-vp-ops", e["id"])
+-    assert st == 200 and b["status"] == "approved"
++    st, b = svc.approve("u-vp-ops", e["id"])          # SPEC-004: first approval, ceo is second
++    assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-ceo"
++    assert svc.approve("u-ceo", e["id"])[1]["status"] == "approved"
+ 
+ 
+ def test_exact_below_limit_approves(svc):
+     e = svc.new("u-emp-01", amount="4629.62", currency="EUR")   # exact 4999.9896
+     assert e["amount_usd"] == "4999.99"
+-    assert svc.approve("u-mgr-eng", e["id"])[1]["status"] == "approved"
++    b = svc.approve("u-mgr-eng", e["id"])[1]                    # within limit: first approval
++    assert b["status"] == "pending" and b["approvals"] == ["u-mgr-eng"]
++    assert svc.approve("u-vp-ops", e["id"])[1]["status"] == "approved"
+ 
+ 
+ def test_escalation_over_two_levels(svc):
+@@ -111,20 +116,23 @@ def test_escalation_over_two_levels(svc):
+     assert b["rejection_reason"] is None
+     st, b = svc.approve("u-vp-ops", e["id"])
+     assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-ceo"
+-    st, b = svc.approve("u-ceo", e["id"])
+-    assert st == 200 and b["status"] == "approved" and b["current_approver_id"] is None
++    # SPEC-004: ceo is within limit but has no manager for a second approval -> 403, nothing changes
++    before = svc.snapshot(e["id"])
++    assert svc.approve("u-ceo", e["id"])[0] == 403
++    assert svc.snapshot(e["id"]) == before
+     assert events(svc, "u-emp-01", e["id"]) == [
+         (1, "submitted", "u-emp-01", None, "pending", "u-mgr-eng", None),
+         (2, "escalated", "u-mgr-eng", "pending", "pending", "u-vp-ops", None),
+-        (3, "escalated", "u-vp-ops", "pending", "pending", "u-ceo", None),
+-        (4, "approved", "u-ceo", "pending", "approved", None, None)]
++        (3, "escalated", "u-vp-ops", "pending", "pending", "u-ceo", None)]
+ 
+ 
+ def test_illustrative_history_6000(svc):
+     e = svc.new("u-emp-01", amount="6000.00")
+     svc.approve("u-mgr-eng", e["id"])
+     svc.approve("u-vp-ops", e["id"])
+-    assert [x[1] for x in events(svc, "u-emp-01", e["id"])] == ["submitted", "escalated", "approved"]
++    svc.approve("u-ceo", e["id"])
++    assert [x[1] for x in events(svc, "u-emp-01", e["id"])] == [
++        "submitted", "escalated", "first_approval", "approved"]
+ 
+ 
+ def test_zero_limit_approver_escalates_anything(svc):
+@@ -158,8 +166,10 @@ def test_top_without_limit_cannot_approve(svc):
+ 
+ def test_top_at_limit_can_approve(svc):
+     e = svc.new("u-vp-ops", amount="100000.00")
+-    st, b = svc.approve("u-ceo", e["id"])
+-    assert st == 200 and b["status"] == "approved"
++    # SPEC-004: ceo has no manager, so cannot give the first of two approvals
++    before = svc.snapshot(e["id"])
++    assert svc.approve("u-ceo", e["id"])[0] == 403
++    assert svc.snapshot(e["id"]) == before
+ 
+ 
+ def test_escalate_to_top_then_refused(svc):
+@@ -175,15 +185,7 @@ def test_escalate_to_top_then_refused(svc):
+ @pytest.mark.parametrize("amount,currency,approver,submitter", [
+     ("50.00", "USD", "u-mgr-eng", "u-emp-01"),       # below 100 USD
+     ("99.99", "USD", "u-mgr-eng", "u-emp-01"),
+-    ("1000.00", "USD", "u-mgr-eng", "u-emp-01"),
+-    ("1000.01", "USD", "u-mgr-eng", "u-emp-01"),     # between 1000 and 5000
+-    ("2000.00", "USD", "u-mgr-eng", "u-emp-01"),
+-    ("4999.99", "USD", "u-mgr-eng", "u-emp-01"),
+-    ("2500.00", "USD", "u-mgr-fin", "u-emp-04"),
+-    ("5000.01", "USD", "u-vp-ops", "u-mgr-eng"),     # above 5000
+-    ("6000.00", "USD", "u-vp-ops", "u-mgr-fin"),
+-    ("20000.00", "USD", "u-vp-ops", "u-mgr-eng"),
+-    ("15000.00", "EUR", "u-vp-ops", "u-mgr-eng"),    # 16200 USD
++    ("999.99", "USD", "u-mgr-eng", "u-emp-01"),      # SPEC-004: >= 1000.00 needs two approvals
+ ])
+ def test_single_approval_finalises_any_amount(svc, amount, currency, approver, submitter):
+     e = svc.new(submitter, amount=amount, currency=currency)
+@@ -193,11 +195,33 @@ def test_single_approval_finalises_any_amount(svc, amount, currency, approver, s
+     assert [x[1] for x in events(svc, submitter, e["id"])] == ["submitted", "approved"]
+ 
+ 
++@pytest.mark.parametrize("amount,currency,first,second,submitter", [
++    ("1000.00", "USD", "u-mgr-eng", "u-vp-ops", "u-emp-01"),
++    ("1000.01", "USD", "u-mgr-eng", "u-vp-ops", "u-emp-01"),
++    ("2000.00", "USD", "u-mgr-eng", "u-vp-ops", "u-emp-01"),
++    ("4999.99", "USD", "u-mgr-eng", "u-vp-ops", "u-emp-01"),
++    ("2500.00", "USD", "u-mgr-fin", "u-vp-ops", "u-emp-04"),
++    ("5000.01", "USD", "u-vp-ops", "u-ceo", "u-mgr-eng"),
++    ("6000.00", "USD", "u-vp-ops", "u-ceo", "u-mgr-fin"),
++    ("20000.00", "USD", "u-vp-ops", "u-ceo", "u-mgr-eng"),
++    ("15000.00", "EUR", "u-vp-ops", "u-ceo", "u-mgr-eng"),    # 16200 USD
++])
++def test_two_approvals_finalise_large_amount(svc, amount, currency, first, second, submitter):
++    e = svc.new(submitter, amount=amount, currency=currency)
++    assert e["current_approver_id"] == first
++    st, b = svc.approve(first, e["id"])
++    assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == second
++    st, b = svc.approve(second, e["id"])
++    assert st == 200 and b["status"] == "approved" and b["current_approver_id"] is None
++    assert [x[1] for x in events(svc, submitter, e["id"])] == ["submitted", "first_approval", "approved"]
++
++
+ def test_currency_conversion_used_for_limit(svc):
+     e = svc.new("u-emp-01", amount="3937.01", currency="GBP")    # 5000.0027 USD -> escalate
+     assert svc.approve("u-mgr-eng", e["id"])[1]["current_approver_id"] == "u-vp-ops"
+     f = svc.new("u-emp-01", amount="3937.00", currency="GBP")    # 4999.99 -> approve
+-    assert svc.approve("u-mgr-eng", f["id"])[1]["status"] == "approved"
++    b = svc.approve("u-mgr-eng", f["id"])[1]                     # within limit: first approval
++    assert b["status"] == "pending" and b["approvals"] == ["u-mgr-eng"]
+     g = svc.new("u-emp-01", amount="500000.00", currency="INR")  # 6000 USD
+     assert svc.approve("u-mgr-eng", g["id"])[1]["current_approver_id"] == "u-vp-ops"
+ 
+diff --git a/tests/characterization/test_reading.py b/tests/characterization/test_reading.py
+index 776a5a7..a5788fb 100644
+--- a/tests/characterization/test_reading.py
++++ b/tests/characterization/test_reading.py
+@@ -103,7 +103,7 @@ def test_bad_or_missing_id_404(svc, sid):
+ 
+ 
+ def test_audit_full_history_ordering(svc):
+-    e = svc.new("u-emp-01", amount="25000.00")
++    e = svc.new("u-emp-01", amount="6000.00")
+     svc.approve("u-mgr-eng", e["id"])
+     svc.approve("u-vp-ops", e["id"])
+     svc.approve("u-ceo", e["id"])
+@@ -111,7 +111,7 @@ def test_audit_full_history_ordering(svc):
+     assert st == 200
+     items = a["items"]
+     assert [i["seq"] for i in items] == [1, 2, 3, 4]
+-    assert [i["event"] for i in items] == ["submitted", "escalated", "escalated", "approved"]
++    assert [i["event"] for i in items] == ["submitted", "escalated", "first_approval", "approved"]
+     ats = [i["at"] for i in items]
+     assert all(re.match(TS_RE, t) for t in ats)
+     assert ats == sorted(ats)
+diff --git a/tests/characterization/test_submission.py b/tests/characterization/test_submission.py
+index 2264c24..e9820de 100644
+--- a/tests/characterization/test_submission.py
++++ b/tests/characterization/test_submission.py
+@@ -6,7 +6,8 @@ import pytest
+ from conftest import TS_RE
+ 
+ EXPENSE_KEYS = {"id", "submitter_id", "amount", "currency", "amount_usd", "category", "description",
+-                "status", "created_at", "current_approver_id", "rejection_reason"}
++                "status", "created_at", "current_approver_id", "rejection_reason",
++                "approvals_required", "approvals"}
+ 
+ 
+ def check_err(resp, status, code, field):
+@@ -37,6 +38,7 @@ def test_submit_success_shape(svc):
+     assert b["status"] == "pending"
+     assert b["current_approver_id"] == "u-mgr-eng"
+     assert b["rejection_reason"] is None
++    assert b["approvals_required"] == 2 and b["approvals"] == []   # SPEC-004
+     assert re.match(TS_RE, b["created_at"])
+ 
+ 
+diff --git a/tests/test_approvals.py b/tests/test_approvals.py
+index 33b7efd..4baef89 100644
+--- a/tests/test_approvals.py
++++ b/tests/test_approvals.py
+@@ -36,10 +36,12 @@ def test_submit_fields(svc):
+ def test_approve_within_limit_and_equal(svc):
+     e = sub(svc, "u-emp-01", "5000.00")
+     st, r = svc.req("POST", "/expenses/%d/approve" % e["id"], "u-mgr-eng")
++    assert st == 200 and r["status"] == "pending" and r["current_approver_id"] == "u-vp-ops"
++    st, r = svc.req("POST", "/expenses/%d/approve" % e["id"], "u-vp-ops")
+     assert st == 200 and r["status"] == "approved" and r["current_approver_id"] is None
+     ev = svc.req("GET", "/expenses/%d/audit" % e["id"], "u-emp-01")[1]["items"][-1]
+     assert (ev["seq"], ev["event"], ev["actor_id"], ev["from_status"], ev["to_status"], ev["assigned_to"]) == \
+-        (2, "approved", "u-mgr-eng", "pending", "approved", None)
++        (3, "approved", "u-vp-ops", "pending", "approved", None)
+     assert e["id"] not in [x["id"] for x in svc.req("GET", "/approvals", "u-mgr-eng")[1]["items"]]
+ 
+ 
+@@ -51,10 +53,12 @@ def test_escalation_chain(svc):
+     # already-escalated manager, and a higher manager not yet reached
+     assert svc.req("POST", "/expenses/%d/approve" % i, "u-mgr-eng")[0] == 403
+     assert svc.req("POST", "/expenses/%d/approve" % i, "u-ceo")[0] == 403
+-    assert svc.req("POST", "/expenses/%d/approve" % i, "u-vp-ops")[1]["status"] == "approved"
++    r = svc.req("POST", "/expenses/%d/approve" % i, "u-vp-ops")[1]
++    assert r["status"] == "pending" and r["current_approver_id"] == "u-ceo"
++    assert svc.req("POST", "/expenses/%d/approve" % i, "u-ceo")[1]["status"] == "approved"
+     evs = svc.req("GET", "/expenses/%d/audit" % i, "u-ceo")[1]["items"]
+     assert [(x["event"], x["assigned_to"]) for x in evs] == \
+-        [("submitted", "u-mgr-eng"), ("escalated", "u-vp-ops"), ("approved", None)]
++        [("submitted", "u-mgr-eng"), ("escalated", "u-vp-ops"), ("first_approval", "u-ceo"), ("approved", None)]
+     ats = [x["at"] for x in evs]
+     assert ats == sorted(ats)
+ 
+diff --git a/tests/test_spec004.py b/tests/test_spec004.py
+new file mode 100644
+index 0000000..f7ca958
+--- /dev/null
++++ b/tests/test_spec004.py
+@@ -0,0 +1,76 @@
++"""SPEC-004 AC1-AC7: two approvals at or above the threshold."""
++import sys, os
++import pytest
++
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), "characterization"))
++from conftest import svc  # noqa: F401,E402
++
++
++def events(svc, uid, eid):
++    return svc.audit(uid, eid)[1]["items"]
++
++
++@pytest.mark.parametrize("amount,cur,need", [
++    ("1000.00", "USD", 2), ("999.99", "USD", 1), ("925.93", "EUR", 2), ("925.92", "EUR", 1)])
++def test_ac1_required_fixed_at_submission(svc, amount, cur, need):
++    e = svc.new("u-emp-01", amount=amount, currency=cur)
++    assert e["approvals_required"] == need and e["approvals"] == []
++    assert svc.get("u-emp-01", e["id"])[1]["approvals_required"] == need
++    assert svc.req("GET", "/expenses", "u-emp-01")[1]["items"][0]["approvals_required"] == need
++
++
++def test_ac2_ac3_full_flow(svc):
++    e = svc.new("u-emp-01", amount="1500.00")
++    st, b = svc.approve("u-mgr-eng", e["id"])
++    assert st == 200 and b["status"] == "pending" and b["approvals"] == ["u-mgr-eng"]
++    assert b["current_approver_id"] == "u-vp-ops"
++    assert [i["id"] for i in svc.req("GET", "/approvals", "u-vp-ops")[1]["items"]] == [e["id"]]
++    st, b = svc.approve("u-vp-ops", e["id"])
++    assert st == 200 and b["status"] == "approved" and b["current_approver_id"] is None
++    assert b["approvals"] == ["u-mgr-eng", "u-vp-ops"] and b["approvals_required"] == 2
++    ev = events(svc, "u-emp-01", e["id"])
++    assert [(i["event"], i["actor_id"], i["from_status"], i["to_status"], i["assigned_to"]) for i in ev] == [
++        ("submitted", "u-emp-01", None, "pending", "u-mgr-eng"),
++        ("first_approval", "u-mgr-eng", "pending", "pending", "u-vp-ops"),
++        ("approved", "u-vp-ops", "pending", "approved", None)]
++    assert svc.approve("u-vp-ops", e["id"])[0] == 409
++    assert svc.reject("u-vp-ops", e["id"])[0] == 409
++
++
++def test_ac4_escalation_is_not_approval(svc):
++    e = svc.new("u-emp-01", amount="6000.00")
++    st, b = svc.approve("u-mgr-eng", e["id"])
++    assert st == 200 and b["status"] == "pending" and b["current_approver_id"] == "u-vp-ops"
++    assert b["approvals"] == []
++    assert events(svc, "u-emp-01", e["id"])[-1]["event"] == "escalated"
++    st, b = svc.approve("u-vp-ops", e["id"])
++    assert b["approvals"] == ["u-vp-ops"] and b["current_approver_id"] == "u-ceo"
++
++
++def test_ac5_first_approver_locked_out_and_reject(svc):
++    e = svc.new("u-emp-01", amount="1000.00")
++    svc.approve("u-mgr-eng", e["id"])
++    before = svc.snapshot(e["id"])
++    assert svc.approve("u-mgr-eng", e["id"])[0] == 403
++    assert svc.reject("u-mgr-eng", e["id"])[0] == 403
++    assert svc.approve("u-ceo", e["id"])[0] == 403       # higher than current approver
++    assert svc.snapshot(e["id"]) == before
++    st, b = svc.reject("u-vp-ops", e["id"], "no")
++    assert st == 200 and b["status"] == "rejected" and b["approvals"] == ["u-mgr-eng"]
++
++
++def test_ac6_first_approver_without_manager(svc):
++    e = svc.new("u-vp-ops", amount="1000.00")   # current approver ceo: no manager
++    before = svc.snapshot(e["id"])
++    st, b = svc.approve("u-ceo", e["id"])
++    assert st == 403 and b["error"]["code"] == "forbidden"
++    assert svc.snapshot(e["id"]) == before
++    assert svc.reject("u-ceo", e["id"], "no")[1]["status"] == "rejected"
++
++
++def test_ac7_single_approval(svc):
++    e = svc.new("u-emp-01", amount="999.99")
++    assert e["approvals_required"] == 1
++    st, b = svc.approve("u-mgr-eng", e["id"])
++    assert st == 200 and b["status"] == "approved" and b["approvals"] == ["u-mgr-eng"]
++    assert events(svc, "u-emp-01", e["id"])[-1]["event"] == "approved"

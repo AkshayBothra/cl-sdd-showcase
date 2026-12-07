@@ -1,0 +1,106 @@
+{
+  "duration_api_ms": 113701,
+  "stop_reason": "end_turn",
+  "session_id": "3710aee1-f293-4cfe-9e3b-9833df6edf49",
+  "total_cost_usd": 0.41528009999999993,
+  "usage": {
+    "input_tokens": 10,
+    "cache_creation_input_tokens": 2918,
+    "cache_read_input_tokens": 280928,
+    "output_tokens": 1145,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 2918,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 464,
+        "cache_read_input_tokens": 57197,
+        "cache_creation_input_tokens": 402,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 402
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 44,
+      "outputTokens": 15338,
+      "cacheReadInputTokens": 1017681,
+      "cacheCreationInputTokens": 40011,
+      "webSearchRequests": 0,
+      "costUSD": 0.41528009999999993,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 2069,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 40011,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "origin": {
+    "kind": "task-notification",
+    "producer": "session-task",
+    "runId": "0mxd1hk6p-c1a549d4"
+  },
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 6,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-001 is implemented in `app/`, and `python -m pytest` passes: 58 tests in about 64 seconds.\n\n- **Code:** `app/server.py` and `app/__main__.py` implement every endpoint in `contracts/api.md`. Data is stored in SQLite and survives a restart with the same `--db`. It uses only the standard library, so none of the FastAPI or uvicorn packages in `requirements.txt` are used.\n- **Contract:** there is no `contracts/SPEC-001-delta.md`, so only the base contract applied.\n- **Header handling:** Python's HTTP server trims whitespace from header values, which let `X-User-Id: \" u-emp-01\"` through. The contract requires an exact match, so the handler now reads the raw header bytes. A leading or trailing space in the id gets a 401. A single space right after the colon is still treated as normal separator whitespace.\n- **Tests:** they are in `tests/test_api.py`. They start the service as a subprocess and call it over HTTP. They cover the edge cases from Appendix B \u00a7B.3, the 401 and 404 rules, the audit event, and a restart with the same database. They don't use the shipped `seed/org.json` as-is for a separate fresh database per module, but each module does get its own database file.\n- **Speed:** the run is slow, about 64 seconds. I didn't look into why.\n\nI haven't committed anything.",
+  "ttft_ms": 1964,
+  "type": "result",
+  "duration_ms": 79794,
+  "uuid": "ea2ccfc0-cf2d-48e0-ba2b-8361d9f218ec",
+  "ttft_stream_ms": 1375,
+  "time_to_request_ms": 59,
+  "first_content_frame_ms": 1376,
+  "queued_turn_count": 0,
+  "result_index": 1
+}

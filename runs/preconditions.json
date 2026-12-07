@@ -1,0 +1,65 @@
+{
+  "at": "2026-12-07T03:41:38+00:00",
+  "ok": true,
+  "failed": [],
+  "clsdd_repo": "C:\\Workspaces\\CD-SDD",
+  "freeze_commit": "c8955d63f2d50e833932c02c3eff9885fb0dfd13",
+  "clsdd_commit": "068308f3167da366488fad4c846f77a2302df623",
+  "harness_commit": "f2989e79ed4704a6d09667939c87f12c1ffcba86",
+  "claude_version": "2.1.337 (Claude Code)",
+  "checks": [
+    {
+      "name": "referee_freeze",
+      "ok": true,
+      "detail": "freeze commit c8955d63f2d50e833932c02c3eff9885fb0dfd13 is an ancestor of HEAD; 4 files match SHA256SUMS",
+      "freeze_commit": "c8955d63f2d50e833932c02c3eff9885fb0dfd13"
+    },
+    {
+      "name": "specs_sums",
+      "ok": true,
+      "detail": "19 files match specs/SHA256SUMS"
+    },
+    {
+      "name": "clsdd_clean",
+      "ok": true,
+      "detail": "C:\\Workspaces\\CD-SDD clean at 068308f3167da366488fad4c846f77a2302df623",
+      "clsdd_commit": "068308f3167da366488fad4c846f77a2302df623"
+    },
+    {
+      "name": "token",
+      "ok": true,
+      "detail": "CLSDD_CLAUDE_TOKEN is set"
+    },
+    {
+      "name": "no_real_runs",
+      "ok": true,
+      "detail": "no real-run folders under C:\\clsdd-runs, C:\\work; no runs/<arm> or runs-map entries"
+    },
+    {
+      "name": "harness_clean",
+      "ok": true,
+      "detail": "clean at f2989e79ed4704a6d09667939c87f12c1ffcba86",
+      "harness_commit": "f2989e79ed4704a6d09667939c87f12c1ffcba86"
+    },
+    {
+      "name": "managed_settings",
+      "ok": true,
+      "detail": "none at ['C:\\\\Program Files\\\\ClaudeCode\\\\managed-settings.json', 'C:\\\\ProgramData\\\\ClaudeCode\\\\managed-settings.json']"
+    },
+    {
+      "name": "env_freeze",
+      "ok": true,
+      "detail": "23 packages -> C:\\Workspaces\\cl-sdd-showcase\\runs\\env-freeze.txt",
+      "file": "C:\\Workspaces\\cl-sdd-showcase\\runs\\env-freeze.txt"
+    },
+    {
+      "name": "smoke",
+      "ok": true,
+      "detail": "isolated (exit 0), cost 0.043 USD",
+      "exit_code": 0,
+      "cost_usd": 0.043,
+      "claude_version": "2.1.337 (Claude Code)",
+      "evidence": "C:\\Workspaces\\cl-sdd-showcase\\runs\\preconditions-smoke"
+    }
+  ]
+}

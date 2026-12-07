@@ -1,0 +1,373 @@
+diff --git a/app/server.py b/app/server.py
+index e8ddf7c..cf46b23 100644
+--- a/app/server.py
++++ b/app/server.py
+@@ -1,4 +1,4 @@
+-"""Expense service (SPEC-001), stdlib only."""
++"""Expense service (SPEC-001, SPEC-002), stdlib only."""
+ import json
+ import re
+ import sqlite3
+@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS expenses (
+   category TEXT NOT NULL,
+   description TEXT NOT NULL,
+   status TEXT NOT NULL,
+-  created_at TEXT NOT NULL
++  created_at TEXT NOT NULL,
++  current_approver_id TEXT,
++  rejection_reason TEXT
+ );
+ CREATE TABLE IF NOT EXISTS events (
+   expense_id INTEGER NOT NULL,
+@@ -31,6 +33,8 @@ CREATE TABLE IF NOT EXISTS events (
+   from_status TEXT,
+   to_status TEXT NOT NULL,
+   at TEXT NOT NULL,
++  assigned_to TEXT,
++  reason TEXT,
+   PRIMARY KEY (expense_id, seq)
+ );
+ """
+@@ -49,14 +53,45 @@ class Store:
+         with open(seed_path, encoding="utf-8") as f:
+             seed = json.load(f)
+         self.users = {u["id"] for u in seed["users"]}
++        self.managers = {u["id"]: u.get("manager_id") for u in seed["users"]}
++        self.limits = {u["id"]: Decimal(str(u.get("approval_limit_usd", "0"))) for u in seed["users"]}
+         self.fx = {k: Decimal(v) for k, v in seed["fx_to_usd"].items()}
+         self.lock = threading.Lock()
+         self.db = sqlite3.connect(db_path, check_same_thread=False)
+         self.db.executescript(SCHEMA)
++        self._migrate()
+         self.db.commit()
+ 
++    def _migrate(self):
++        for table, col in (("expenses", "current_approver_id"), ("expenses", "rejection_reason"),
++                           ("events", "assigned_to"), ("events", "reason")):
++            cols = [r[1] for r in self.db.execute(f"PRAGMA table_info({table})")]
++            if col not in cols:
++                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
++
++    def chain(self, user):
++        out, seen = [], {user}
++        m = self.managers.get(user)
++        while m is not None and m not in seen:
++            out.append(m)
++            seen.add(m)
++            m = self.managers.get(m)
++        return out
++
++    def can_see(self, user, submitter):
++        return user == submitter or user in self.chain(submitter)
++
++    def _row(self, eid):
++        return self.db.execute("SELECT * FROM expenses WHERE id=?", (eid,)).fetchone()
++
++    def _event(self, eid, event, actor, frm, to, ts, assigned, reason):
++        seq = self.db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE expense_id=?", (eid,)).fetchone()[0]
++        self.db.execute("INSERT INTO events (expense_id, seq, event, actor_id, from_status, to_status, at,"
++                        " assigned_to, reason) VALUES (?,?,?,?,?,?,?,?,?)",
++                        (eid, seq, event, actor, frm, to, ts, assigned, reason))
++
+     def expense_dict(self, row):
+-        id_, sub, amount, cur, cat, desc, status, created = row
++        id_, sub, amount, cur, cat, desc, status, created, appr, rreason = row
+         usd = Decimal(amount) * self.fx[cur]
+         return {
+             "id": id_,
+@@ -68,23 +103,23 @@ class Store:
+             "description": json.loads(desc),
+             "status": status,
+             "created_at": created,
++            "current_approver_id": appr,
++            "rejection_reason": rreason,
+         }
+ 
+     def create(self, user, amount, cur, cat, desc):
+         ts = now_ts()
++        mgr = self.managers.get(user)
+         with self.lock:
+             c = self.db.cursor()
+             try:
+                 c.execute(
+                     "INSERT INTO expenses (submitter_id, amount, currency, category,"
+-                    " description, status, created_at) VALUES (?,?,?,?,?,?,?)",
+-                    (user, amount, cur, cat, json.dumps(desc), "pending", ts),
++                    " description, status, created_at, current_approver_id) VALUES (?,?,?,?,?,?,?,?)",
++                    (user, amount, cur, cat, json.dumps(desc), "pending", ts, mgr),
+                 )
+                 eid = c.lastrowid
+-                c.execute(
+-                    "INSERT INTO events VALUES (?,?,?,?,?,?,?)",
+-                    (eid, 1, "submitted", user, None, "pending", ts),
+-                )
++                self._event(eid, "submitted", user, None, "pending", ts, mgr, None)
+                 self.db.commit()
+             except Exception:
+                 self.db.rollback()
+@@ -101,24 +136,73 @@ class Store:
+ 
+     def get(self, user, eid):
+         with self.lock:
+-            row = self.db.execute(
+-                "SELECT * FROM expenses WHERE id=? AND submitter_id=?", (eid, user)
+-            ).fetchone()
+-        return self.expense_dict(row) if row else None
++            row = self._row(eid)
++            if not row or not self.can_see(user, row[1]):
++                return None
++        return self.expense_dict(row)
++
++    def approvals(self, user):
++        with self.lock:
++            rows = self.db.execute(
++                "SELECT * FROM expenses WHERE status='pending' AND current_approver_id=? ORDER BY id", (user,)
++            ).fetchall()
++        return [self.expense_dict(r) for r in rows]
++
++    def act(self, user, eid, action, body):
++        """Returns (status, payload) where payload is an Expense or (code, message, field)."""
++        with self.lock:
++            row = self._row(eid)
++            if not row or not self.can_see(user, row[1]):
++                return 404, ("not_found", "expense not found", None)
++            if user == row[1]:
++                return 403, ("forbidden", "cannot act on own expense", None)
++            if row[6] != "pending":
++                return 409, ("invalid_state", "expense is not pending", None)
++            if row[8] != user:
++                return 403, ("forbidden", "not the current approver", None)
++            reason = None
++            if action == "reject":
++                try:
++                    parsed = json.loads(body.decode("utf-8"))
++                except (ValueError, UnicodeDecodeError):
++                    return 422, ("validation_error", "body is not valid JSON", None)
++                if not isinstance(parsed, dict):
++                    return 422, ("validation_error", "body must be a JSON object", None)
++                reason = parsed.get("reason")
++                if not (isinstance(reason, str) and 1 <= len(reason) <= 500 and not reason.isspace()):
++                    return 422, ("validation_error", "reason must be 1-500 characters and not blank", "reason")
++                new_status, new_appr, event = "rejected", None, "rejected"
++            else:
++                usd = Decimal(row[2]) * self.fx[row[3]]
++                if usd <= self.limits[user]:
++                    new_status, new_appr, event = "approved", None, "approved"
++                else:
++                    mgr = self.managers.get(user)
++                    if mgr is None:
++                        return 403, ("forbidden", "over limit and no manager to escalate to", None)
++                    new_status, new_appr, event = "pending", mgr, "escalated"
++            ts = now_ts()
++            try:
++                self.db.execute("UPDATE expenses SET status=?, current_approver_id=?, rejection_reason=? WHERE id=?",
++                                (new_status, new_appr, reason, eid))
++                self._event(eid, event, user, "pending", new_status, ts, new_appr, reason)
++                self.db.commit()
++            except Exception:
++                self.db.rollback()
++                raise
++            return 200, self.expense_dict(self._row(eid))
+ 
+     def audit(self, user, eid):
+         with self.lock:
+-            ok = self.db.execute(
+-                "SELECT 1 FROM expenses WHERE id=? AND submitter_id=?", (eid, user)
+-            ).fetchone()
+-            if not ok:
++            ok = self._row(eid)
++            if not ok or not self.can_see(user, ok[1]):
+                 return None
+             rows = self.db.execute(
+-                "SELECT seq, event, actor_id, from_status, to_status, at FROM events"
++                "SELECT seq, event, actor_id, from_status, to_status, at, assigned_to, reason FROM events"
+                 " WHERE expense_id=? ORDER BY seq",
+                 (eid,),
+             ).fetchall()
+-        keys = ("seq", "event", "actor_id", "from_status", "to_status", "at")
++        keys = ("seq", "event", "actor_id", "from_status", "to_status", "at", "assigned_to", "reason")
+         return [dict(zip(keys, r)) for r in rows]
+ 
+ 
+@@ -242,7 +326,18 @@ class Handler(BaseHTTPRequestHandler):
+                 return self.send_json(201, self.store.create(user, amount, cur, cat, desc))
+             if method == "GET":
+                 return self.send_json(200, {"items": self.store.list_for(user)})
++        elif path == "/approvals":
++            if method == "GET":
++                return self.send_json(200, {"items": self.store.approvals(user)})
+         else:
++            m = re.fullmatch(r"/expenses/([^/]*)/(approve|reject)", path)
++            if m and method == "POST":
++                if ID_RE.fullmatch(m.group(1)) and int(m.group(1)) < 2**63:
++                    st, pl = self.store.act(user, int(m.group(1)), m.group(2), body)
++                    if st == 200:
++                        return self.send_json(200, pl)
++                    return self.error(st, *pl)
++                return self.error(404, "not_found", "expense not found")
+             m = re.fullmatch(r"/expenses/([^/]*)(/audit)?", path)
+             if m and method == "GET":
+                 if ID_RE.fullmatch(m.group(1)):
+diff --git a/tests/test_approvals.py b/tests/test_approvals.py
+new file mode 100644
+index 0000000..1723b45
+--- /dev/null
++++ b/tests/test_approvals.py
+@@ -0,0 +1,157 @@
++import httpx
++import pytest
++
++from test_api import svc, body, post, get  # noqa: F401
++
++E1, E2, E3, E7 = "u-emp-01", "u-emp-02", "u-emp-03", "u-emp-07"
++MGR, VP, CEO, FIN, ZERO = "u-mgr-eng", "u-vp-ops", "u-ceo", "u-mgr-fin", "u-mgr-zero"
++
++
++def act(url, user, eid, what, payload=None, raw=None):
++    h = {"X-User-Id": user} if user else {}
++    if raw is not None:
++        return httpx.post(f"{url}/expenses/{eid}/{what}", headers=h, content=raw)
++    return httpx.post(f"{url}/expenses/{eid}/{what}", headers=h, json=payload)
++
++
++def new(svc, user=E1, **kw):
++    r = post(svc, user, body(**kw))
++    assert r.status_code == 201
++    return r.json()
++
++
++def err(r, status, code, field=None):
++    assert r.status_code == status
++    assert r.json()["error"]["code"] == code and r.json()["error"]["field"] == field
++
++
++def events(svc, eid, user=E1):
++    return get(svc, f"/expenses/{eid}/audit", user).json()["items"]
++
++
++def approver_ids(svc, user):
++    return [x["id"] for x in get(svc, "/approvals", user).json()["items"]]
++
++
++def test_submit_routing_and_approvals_list(svc):
++    e = new(svc)
++    assert e["current_approver_id"] == MGR and e["rejection_reason"] is None
++    ev = events(svc, e["id"])[0]
++    assert ev["assigned_to"] == MGR and ev["reason"] is None
++    ids = approver_ids(svc, MGR)
++    assert e["id"] in ids and ids == sorted(ids)
++    assert get(svc, "/approvals", E1).json() == {"items": []}
++    assert get(svc, "/approvals", None).status_code == 401
++
++
++def test_no_manager_submitter(svc):
++    e = new(svc, CEO)
++    assert e["current_approver_id"] is None and e["status"] == "pending"
++    assert events(svc, e["id"], CEO)[0]["assigned_to"] is None
++    err(act(svc, CEO, e["id"], "approve"), 403, "forbidden")
++    err(act(svc, CEO, e["id"], "reject", {"reason": "x"}), 403, "forbidden")
++    err(act(svc, VP, e["id"], "approve"), 404, "not_found")  # not in a chain
++
++
++@pytest.mark.parametrize("amount,cur", [("5000.00", "USD"), ("4629.62", "EUR")])
++def test_approve_within_limit(svc, amount, cur):
++    e = new(svc, amount=amount, currency=cur)
++    r = act(svc, MGR, e["id"], "approve")
++    assert r.status_code == 200
++    j = r.json()
++    assert j["status"] == "approved" and j["current_approver_id"] is None
++    ev = events(svc, e["id"])[-1]
++    assert (ev["event"], ev["actor_id"], ev["from_status"], ev["to_status"], ev["assigned_to"]) == \
++        ("approved", MGR, "pending", "approved", None)
++    err(act(svc, MGR, e["id"], "approve"), 409, "invalid_state")
++    err(act(svc, MGR, e["id"], "reject", {"reason": "r"}), 409, "invalid_state")
++    err(act(svc, VP, e["id"], "approve"), 409, "invalid_state")
++    err(act(svc, E1, e["id"], "approve"), 403, "forbidden")
++    assert len(events(svc, e["id"])) == 2
++
++
++def test_exact_amount_over_limit_escalates_chain(svc):
++    # displays 5000.00 but exact 5000.0044 > 5000
++    e = new(svc, amount="4629.63", currency="EUR")
++    assert e["amount_usd"] == "5000.00"
++    r = act(svc, MGR, e["id"], "approve")
++    assert r.status_code == 200 and r.json()["status"] == "pending"
++    assert r.json()["current_approver_id"] == VP
++    ev = events(svc, e["id"])[-1]
++    assert (ev["event"], ev["actor_id"], ev["from_status"], ev["to_status"], ev["assigned_to"]) == \
++        ("escalated", MGR, "pending", "pending", VP)
++    err(act(svc, MGR, e["id"], "approve"), 403, "forbidden")  # already escalated
++    err(act(svc, CEO, e["id"], "approve"), 403, "forbidden")  # not reached
++    assert e["id"] not in approver_ids(svc, MGR)
++    assert e["id"] in approver_ids(svc, VP)
++    assert act(svc, VP, e["id"], "approve").json()["status"] == "approved"
++    assert [x["event"] for x in events(svc, e["id"])] == ["submitted", "escalated", "approved"]
++
++
++def test_zero_limit_and_top_without_manager(svc):
++    e = new(svc, E7, amount="0.01")  # manager u-mgr-zero, limit 0
++    assert e["current_approver_id"] == ZERO
++    r = act(svc, ZERO, e["id"], "approve")
++    assert r.json()["current_approver_id"] == MGR
++    assert act(svc, MGR, e["id"], "approve").json()["status"] == "approved"
++    big = new(svc, amount="100000.01")
++    act(svc, MGR, big["id"], "approve")
++    act(svc, VP, big["id"], "approve")
++    err(act(svc, CEO, big["id"], "approve"), 403, "forbidden")
++    assert get(svc, f"/expenses/{big['id']}", E1).json()["current_approver_id"] == CEO
++    assert len(events(svc, big["id"])) == 3
++    assert act(svc, CEO, big["id"], "reject", {"reason": "too much"}).status_code == 200
++
++
++def test_reject(svc):
++    e = new(svc, amount="999999.00")
++    reason = "  too much \n"
++    r = act(svc, MGR, e["id"], "reject", {"reason": reason, "x": 1})
++    j = r.json()
++    assert r.status_code == 200 and j["status"] == "rejected"
++    assert j["current_approver_id"] is None and j["rejection_reason"] == reason
++    ev = events(svc, e["id"])[-1]
++    assert ev["event"] == "rejected" and ev["reason"] == reason and ev["assigned_to"] is None
++    err(act(svc, MGR, e["id"], "reject", {"reason": "again"}), 409, "invalid_state")
++
++
++@pytest.mark.parametrize("payload,raw,field", [
++    ({}, None, "reason"), ({"reason": ""}, None, "reason"), ({"reason": " \t"}, None, "reason"),
++    ({"reason": 5}, None, "reason"), ({"reason": None}, None, "reason"),
++    ({"reason": "x" * 501}, None, "reason"), ([1], None, None), (None, b"", None),
++    (None, b"nope", None)])
++def test_reject_validation(svc, payload, raw, field):
++    e = new(svc)
++    r = act(svc, MGR, e["id"], "reject", payload, raw=raw if raw is not None else
++            (b"" if payload is None else None))
++    err(r, 422, "validation_error", field)
++    assert get(svc, f"/expenses/{e['id']}", E1).json()["status"] == "pending"
++    assert len(events(svc, e["id"])) == 1
++    assert act(svc, MGR, e["id"], "reject", {"reason": "x" * 500}).status_code == 200
++
++
++def test_check_order(svc):
++    e = new(svc)
++    err(act(svc, VP, e["id"], "reject", {}), 403, "forbidden")  # 403 beats 422
++    act(svc, MGR, e["id"], "approve")
++    err(act(svc, E1, e["id"], "reject", {"reason": "x"}), 403, "forbidden")  # submitter
++    err(act(svc, MGR, e["id"], "reject", {}), 409, "invalid_state")  # 409 beats 422
++
++
++def test_visibility(svc):
++    e = new(svc)
++    i = e["id"]
++    for u in (E1, MGR, VP, CEO):
++        assert get(svc, f"/expenses/{i}", u).status_code == 200
++        assert get(svc, f"/expenses/{i}/audit", u).status_code == 200
++    for u in (E2, E3, FIN, ZERO):
++        err(get(svc, f"/expenses/{i}", u), 404, "not_found")
++        err(get(svc, f"/expenses/{i}/audit", u), 404, "not_found")
++        err(act(svc, u, i, "approve"), 404, "not_found")
++        err(act(svc, u, i, "reject", {"reason": "x"}), 404, "not_found")
++    assert i not in [x["id"] for x in get(svc, "/expenses", MGR).json()["items"]]
++    err(act(svc, E2, 99999, "approve"), 404, "not_found")
++    err(act(svc, E2, "07", "approve"), 404, "not_found")
++    assert act(svc, None, i, "approve").status_code == 401
++    assert act(svc, "nobody", "abc", "approve").status_code == 401
++    assert get(svc, f"/expenses/{i}", E1).json()["status"] == "pending"

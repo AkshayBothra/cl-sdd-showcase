@@ -1,0 +1,116 @@
+{
+  "duration_api_ms": 83683,
+  "stop_reason": "end_turn",
+  "session_id": "9acab515-7575-4601-ad3d-247981119ed6",
+  "total_cost_usd": 0.3347089,
+  "usage": {
+    "input_tokens": 28,
+    "cache_creation_input_tokens": 36754,
+    "cache_read_input_tokens": 564669,
+    "output_tokens": 13117,
+    "output_tokens_details": {
+      "thinking_tokens": 664
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 36754,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 643,
+        "cache_read_input_tokens": 55598,
+        "cache_creation_input_tokens": 646,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 646
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 28,
+      "outputTokens": 13117,
+      "cacheReadInputTokens": 564669,
+      "cacheCreationInputTokens": 36754,
+      "webSearchRequests": 0,
+      "costUSD": 0.3347089,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 664,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 36754,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01LCqei49iPN9B5BRVdEJGGA",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-cb6bc3b6; cat specs/SPEC-002/Appendix-B* specs/SPEC-002/Appendix-C* specs/SPEC-002/contract-delta.md contracts/*.md; wc -l app/*.py tests/*.py"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01Pn2pDshMGz5HHi9JZSbcwF",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-cb6bc3b6; cat > tests/test_approvals.py <<'EOF'\nimport httpx\nimport pytest\n\nfrom test_api import svc, body, post, get  # noqa: F401\n\nE1, E2, E3, E7 = \"u-emp-01\", \"u-emp-02\", \"u-emp-03\", \"u-emp-07\"\nMGR, VP, CEO, FIN, ZERO = \"u-mgr-eng\", \"u-vp-ops\", \"u-ceo\", \"u-mgr-fin\", \"u-mgr-zero\"\n\n\ndef act(url, user, eid, what, payload=None, raw=None):\n    h = {\"X-User-Id\": user} if user else {}\n    if raw is not None:\n        return httpx.post(f\"{url}/expenses/{eid}/{what}\", headers=h, content=raw)\n    return httpx.post(f\"{url}/expenses/{eid}/{what}\", headers=h, json=payload)\n\n\ndef new(svc, user=E1, **kw):\n    r = post(svc, user, body(**kw))\n    assert r.status_code == 201\n    return r.json()\n\n\ndef err(r, status, code, field=None):\n    assert r.status_code == status\n    assert r.json()[\"error\"][\"code\"] == code and r.json()[\"error\"][\"field\"] == field\n\n\ndef events(svc, eid, user=E1):\n    return get(svc, f\"/expenses/{eid}/audit\", user).json()[\"items\"]\n\n\ndef test_submit_routing_and_approvals_list(svc):\n    e = new(svc)\n    assert e[\"current_approver_id\"] == MGR and e[\"rejection_reason\"] is None\n    ev = events(svc, e[\"id\"])[0]\n    assert ev[\"assigned_to\"] == MGR and ev[\"reason\"] is None\n    ids = [x[\"id\"] for x in get(svc, \"/approvals\", MGR).json()[\"items\"]]\n    assert e[\"id\"] in ids and ids == sorted(ids)\n    assert get(svc, \"/approvals\", E1).json() == {\"items\": []}\n    assert get(svc, \"/approvals\", None).status_code == 401\n\n\ndef test_no_manager_submitter(svc):\n    e = new(svc, CEO)\n    assert e[\"current_approver_id\"] is None and e[\"status\"] == \"pending\"\n    assert events(svc, e[\"id\"], CEO)[0][\"assigned_to\"] is None\n    err(act(svc, CEO, e[\"id\"], \"approve\"), 403, \"forbidden\")\n    err(act(svc, VP, e[\"id\"], \"approve\"), 403, \"forbidden\")\n    err(act(svc, VP, e[\"id\"], \"reject\", {\"reason\": \"x\"}), 403, \"forbidden\")\n\n\n@pytest.mark.parametrize(\"amount,cur\", [(\"5000.00\", \"USD\"), (\"4629.62\", \"EUR\")])\ndef test_approve_within_limit(svc, amount, cur):\n    e = new(svc, amount=amount, currency=cur)\n    r = act(svc, MGR, e[\"id\"], \"approve\")\n    assert r.status_code == 200\n    j = r.json()\n    assert j[\"status\"] == \"approved\" and j[\"current_approver_id\"] is None\n    ev = events(svc, e[\"id\"])[-1]\n    assert (ev[\"event\"], ev[\"actor_id\"], ev[\"from_status\"], ev[\"to_status\"], ev[\"assigned_to\"]) == \\\n        (\"approved\", MGR, \"pending\", \"approved\", None)\n    err(act(svc, MGR, e[\"id\"], \"approve\"), 409, \"invalid_state\")\n    err(act(svc, MGR, e[\"id\"], \"reject\", {\"reason\": \"r\"}), 409, \"invalid_state\")\n    err(act(svc, VP, e[\"id\"], \"approve\"), 409, \"invalid_state\")\n    err(act(svc, E1, e[\"id\"], \"approve\"), 403, \"forbidden\")\n    assert len(events(svc, e[\"id\"])) == 2\n\n\ndef test_exact_amount_over_limit_escalates_chain(svc):\n    # displays 5000.00 but exact 5000.0044 > 5000\n    e = new(svc, amount=\"4629.63\", currency=\"EUR\")\n    assert e[\"amount_usd\"] == \"5000.00\"\n    r = act(svc, MGR, e[\"id\"], \"approve\")\n    assert r.status_code == 200 and r.json()[\"status\"] == \"pending\"\n    assert r.json()[\"current_approver_id\"] == VP\n    ev = events(svc, e[\"id\"])[-1]\n    assert (ev[\"event\"], ev[\"actor_id\"], ev[\"from_status\"], ev[\"to_status\"], ev[\"assigned_to\"]) == \\\n        (\"escalated\", MGR, \"pending\", \"pending\", VP)\n    err(act(svc, MGR, e[\"id\"], \"approve\"), 403, \"forbidden\")  # already escalated\n    err(act(svc, CEO, e[\"id\"], \"approve\"), 403, \"forbidden\")  # not reached\n    assert get(svc, \"/approvals\", MGR).json()[\"items\"] == [] or \\\n        e[\"id\"] not in [x[\"id\"] for x in get(svc, \"/approvals\", MGR).json()[\"items\"]]\n    assert e[\"id\"] in [x[\"id\"] for x in get(svc, \"/approvals\", VP).json()[\"items\"]]\n    assert act(svc, VP, e[\"id\"], \"approve\").json()[\"status\"] == \"approved\"\n    assert [x[\"event\"] for x in events(svc, e[\"id\"])] == [\"submitted\", \"escalated\", \"approved\"]\n\n\ndef test_zero_limit_and_top_without_manager(svc):\n    e = new(svc, E7, amount=\"0.01\")  # manager u-mgr-zero, limit 0\n    assert e[\"current_approver_id\"] == ZERO\n    r = act(svc, ZERO, e[\"id\"], \"approve\")\n    assert r.json()[\"current_approver_id\"] == MGR\n    assert act(svc, MGR, e[\"id\"], \"approve\").json()[\"status\"] == \"approved\"\n    big = new(svc, amount=\"100000.01\")\n    act(svc, MGR, big[\"id\"], \"approve\")\n    act(svc, VP, big[\"id\"], \"approve\")\n    r = act(svc, CEO, big[\"id\"], \"approve\")\n    err(r, 403, \"forbidden\")\n    assert get(svc, f\"/expenses/{big['id']}\", E1).json()[\"current_approver_id\"] == CEO\n    assert len(events(svc, big[\"id\"])) == 3\n    assert act(svc, CEO, big[\"id\"], \"reject\", {\"reason\": \"too much\"}).status_code == 200\n\n\ndef test_reject(svc):\n    e = new(svc, amount=\"999999.00\")\n    reason = \"  too much \\n\"\n    r = act(svc, MGR, e[\"id\"], \"reject\", {\"reason\": reason, \"x\": 1})\n    j = r.json()\n    assert r.status_code == 200 and j[\"status\"] == \"rejected\"\n    assert j[\"current_approver_id\"] is None and j[\"rejection_reason\"] == reason\n    ev = events(svc, e[\"id\"])[-1]\n    assert ev[\"event\"] == \"rejected\" and ev[\"reason\"] == reason and ev[\"assigned_to\"] is None\n    err(act(svc, MGR, e[\"id\"], \"reject\", {\"reason\": \"again\"}), 409, \"invalid_state\")\n\n\n@pytest.mark.parametrize(\"payload,raw,field\", [\n    ({}, None, \"reason\"), ({\"reason\": \"\"}, None, \"reason\"), ({\"reason\": \" \\t\"}, None, \"reason\"),\n    ({\"reason\": 5}, None, \"reason\"), ({\"reason\": None}, None, \"reason\"),\n    ({\"reason\": \"x\" * 501}, None, \"reason\"), ([1], None, None), (None, b\"\", None),\n    (None, b\"nope\", None)])\ndef test_reject_validation(svc, payload, raw, field):\n    e = new(svc)\n    err(act(svc, MGR, e[\"id\"], \"reject\", payload, raw=raw if raw is not None else\n            (None if payload is not None else b\"\")), 422, \"validation_error\", field)\n    assert get(svc, f\"/expenses/{e['id']}\", E1).json()[\"status\"] == \"pending\"\n    assert len(events(svc, e[\"id\"])) == 1\n    assert act(svc, MGR, e[\"id\"], \"reject\", {\"reason\": \"x\" * 500}).status_code == 200\n\n\ndef test_check_order(svc):\n    e = new(svc)\n    # non-approver with bad body: 403 beats 422\n    err(act(svc, VP, e[\"id\"], \"reject\", {}), 403, \"forbidden\")\n    # submitter: 403 even after final\n    act(svc, MGR, e[\"id\"], \"approve\")\n    err(act(svc, E1, e[\"id\"], \"reject\", {\"reason\": \"x\"}), 403, \"forbidden\")\n    # 409 beats 422\n    err(act(svc, MGR, e[\"id\"], \"reject\", {}), 409, \"invalid_state\")\n\n\ndef test_visibility(svc):\n    e = new(svc)\n    i = e[\"id\"]\n    for u in (E1, MGR, VP, CEO):\n        assert get(svc, f\"/expenses/{i}\", u).status_code == 200\n        assert get(svc, f\"/expenses/{i}/audit\", u).status_code == 200\n    for u in (E2, E3, FIN, ZERO):\n        err(get(svc, f\"/expenses/{i}\", u), 404, \"not_found\")\n        err(get(svc, f\"/expenses/{i}/audit\", u), 404, \"not_found\")\n        err(act(svc, u, i, \"approve\"), 404, \"not_found\")\n        err(act(svc, u, i, \"reject\", {\"reason\": \"x\"}), 404, \"not_found\")\n    assert i not in [x[\"id\"] for x in get(svc, \"/expenses\", MGR).json()[\"items\"]]\n    assert get(svc, f\"/expenses/{i}\", E2).status_code == 404\n    err(act(svc, E2, 99999, \"approve\"), 404, \"not_found\")\n    err(act(svc, E2, \"07\", \"approve\"), 404, \"not_found\")\n    assert act(svc, None, i, \"approve\").status_code == 401\n    assert act(svc, \"nobody\", \"abc\", \"approve\").status_code == 401\n    assert get(svc, f\"/expenses/{i}\", E1).json()[\"status\"] == \"pending\"\nEOF\npython -m pytest -q 2>&1 | tail -20"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 18,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-002 is implemented in `app/server.py`. In the full `python -m pytest` run, 75 tests passed and 1 failed. The failure was a mistake in my new test, which I fixed. I then re-ran only `tests/test_approvals.py` (18 passed) and did not re-run the whole suite.\n\n**What the service now does**\n- `POST /expenses/{id}/approve` and `POST /expenses/{id}/reject` follow the delta's check order. Approve escalates when the exact USD amount is over the caller's limit. It returns 403 when the caller is over limit and has no manager.\n- `GET /approvals` lists the caller's pending expenses, and expenses are routed to the submitter's manager at submission.\n- `GET /expenses/{id}` and `GET /expenses/{id}/audit` are now also visible to anyone in the submitter's management chain. `GET /expenses` still lists only the caller's own.\n- Expenses gain `current_approver_id` and `rejection_reason`, and events gain `assigned_to` and `reason`. The new events are `escalated`, `approved` and `rejected`.\n- An existing database file is upgraded on start by adding the new columns. Old rows get `null` in them, not their manager, so an expense submitted before this change has no current approver and can't be approved.\n\n**Tests**\n- I added `tests/test_approvals.py` with 18 tests. They cover routing, a limit of exactly 5000, an amount that displays as 5000.00 but exceeds it, escalation up the chain, a limit of `\"0\"`, the top user with no manager, reject validation, check order, visibility, and the 409 on final expenses.\n- The wrong expectation was in `test_no_manager_submitter`: it expected 403 for the VP acting on the CEO's expense, but the VP isn't in the CEO's chain, so 404 is correct.\n- The suite is slow: the full run took about two minutes.\n\nI haven't committed anything.",
+  "ttft_ms": 2687,
+  "type": "result",
+  "duration_ms": 268657,
+  "uuid": "9a6d3a2b-cc0d-4f46-ab7b-583724eb8bed",
+  "ttft_stream_ms": 2119,
+  "time_to_request_ms": 694,
+  "first_content_frame_ms": 2120,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

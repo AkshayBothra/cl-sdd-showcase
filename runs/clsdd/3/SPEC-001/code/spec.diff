@@ -1,0 +1,1494 @@
+diff --git a/app/__main__.py b/app/__main__.py
+new file mode 100644
+index 0000000..75f56df
+--- /dev/null
++++ b/app/__main__.py
+@@ -0,0 +1,20 @@
++import argparse
++
++from .server import create_server
++
++
++def main():
++    p = argparse.ArgumentParser(prog="app")
++    p.add_argument("--port", type=int, required=True)
++    p.add_argument("--db", required=True)
++    p.add_argument("--seed", required=True)
++    a = p.parse_args()
++    server = create_server(a.port, a.db, a.seed)
++    try:
++        server.serve_forever()
++    except KeyboardInterrupt:
++        pass
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/app/money.py b/app/money.py
+new file mode 100644
+index 0000000..5fffc6a
+--- /dev/null
++++ b/app/money.py
+@@ -0,0 +1,28 @@
++"""Money parsing and USD conversion (contracts/api.md section 6). No floats."""
++import re
++from decimal import Decimal, ROUND_HALF_UP
++
++CURRENCIES = ("USD", "EUR", "GBP", "INR")
++_MONEY_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.[0-9]{2}")
++_CENT = Decimal("0.01")
++
++
++def parse_money(value):
++    """Return Decimal for a valid money string, else None."""
++    if not isinstance(value, str) or not _MONEY_RE.fullmatch(value):
++        return None
++    return Decimal(value)
++
++
++def is_valid_amount(value):
++    d = parse_money(value)
++    return d is not None and d > 0
++
++
++def format_money(d):
++    return format(d.quantize(_CENT, rounding=ROUND_HALF_UP), "f")
++
++
++def amount_usd(amount, rate):
++    """Display USD: exact product rounded ROUND_HALF_UP to two places."""
++    return format_money(Decimal(amount) * Decimal(rate))
+diff --git a/app/server.py b/app/server.py
+new file mode 100644
+index 0000000..961c13a
+--- /dev/null
++++ b/app/server.py
+@@ -0,0 +1,161 @@
++"""HTTP layer implementing contracts/api.md (stdlib only)."""
++import json
++import re
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++
++from . import money
++from .store import Store
++
++CATEGORIES = ("travel", "meals", "lodging", "supplies", "software", "other")
++_ID_RE = re.compile(r"[1-9][0-9]*")
++_PATH_RE = re.compile(r"/expenses/([^/]*)(/audit)?")
++
++
++class ApiError(Exception):
++    def __init__(self, status, code, message, field=None):
++        super().__init__(message)
++        self.status, self.code, self.message, self.field = status, code, message, field
++
++
++def _bad(field, msg):
++    return ApiError(422, "validation_error", msg, field)
++
++
++def _has_surrogate(s):
++    try:
++        s.encode("utf-8")
++    except UnicodeEncodeError:
++        return True
++    return False
++
++
++def validate_body(body):
++    """Return the four validated fields or raise ApiError(422)."""
++    if not isinstance(body, dict):
++        raise _bad(None, "body must be a JSON object")
++    if not money.is_valid_amount(body.get("amount")):
++        raise _bad("amount", "amount must be a string > 0 with exactly two decimal places")
++    cur = body.get("currency")
++    if not isinstance(cur, str) or cur not in money.CURRENCIES:
++        raise _bad("currency", "currency must be one of USD, EUR, GBP, INR")
++    cat = body.get("category")
++    if not isinstance(cat, str) or cat not in CATEGORIES:
++        raise _bad("category", "category is not allowed")
++    d = body.get("description")
++    if not isinstance(d, str) or not 1 <= len(d) <= 500 or d.isspace() or _has_surrogate(d):
++        raise _bad("description", "description must be 1-500 characters, not only whitespace")
++    return {k: body[k] for k in ("amount", "currency", "category", "description")}
++
++
++class Service:
++    def __init__(self, store, users, fx):
++        self.store, self.users, self.fx = store, users, fx
++
++    def expense_view(self, e):
++        return {
++            "id": e["id"],
++            "submitter_id": e["submitter_id"],
++            "amount": e["amount"],
++            "currency": e["currency"],
++            "amount_usd": money.amount_usd(e["amount"], self.fx[e["currency"]]),
++            "category": e["category"],
++            "description": e["description"],
++            "status": e["status"],
++            "created_at": e["created_at"],
++        }
++
++    def _visible(self, caller, raw_id):
++        if not _ID_RE.fullmatch(raw_id):
++            raise ApiError(404, "not_found", "expense not found")
++        e = self.store.get_expense(int(raw_id))
++        if e is None or e["submitter_id"] != caller:
++            raise ApiError(404, "not_found", "expense not found")
++        return e
++
++    def handle(self, method, path, headers, raw_body):
++        """Return (status, dict) or raise ApiError."""
++        path = path.split("?", 1)[0]
++        if method == "GET" and path == "/health":
++            return 200, {"status": "ok"}
++        caller = headers.get("X-User-Id")
++        if not caller or caller not in self.users:
++            raise ApiError(401, "unauthenticated", "missing or unknown X-User-Id")
++        if path == "/expenses" and method == "POST":
++            try:
++                body = json.loads(raw_body.decode("utf-8"))
++            except (ValueError, UnicodeDecodeError, RecursionError):
++                body = None
++            v = validate_body(body)
++            e = self.store.create_expense(
++                caller, v["amount"], v["currency"], v["category"], v["description"]
++            )
++            return 201, self.expense_view(e)
++        if path == "/expenses" and method == "GET":
++            return 200, {"items": [self.expense_view(e) for e in self.store.list_expenses(caller)]}
++        m = _PATH_RE.fullmatch(path)
++        if m and method == "GET":
++            e = self._visible(caller, m.group(1))
++            if m.group(2):
++                return 200, {"items": self.store.events(e["id"])}
++            return 200, self.expense_view(e)
++        raise ApiError(404, "not_found", "no such resource")
++
++
++def make_handler(service):
++    class Handler(BaseHTTPRequestHandler):
++        protocol_version = "HTTP/1.1"
++        disable_nagle_algorithm = True
++
++        def _respond(self, status, payload):
++            data = json.dumps(payload).encode("utf-8")
++            self.send_response(status)
++            self.send_header("Content-Type", "application/json")
++            self.send_header("Content-Length", str(len(data)))
++            self.end_headers()
++            self.wfile.write(data)
++
++        def _run(self, method):
++            try:
++                n = int(self.headers.get("Content-Length") or 0)
++            except ValueError:
++                n = 0
++            raw = self.rfile.read(n) if n > 0 else b""
++            try:
++                status, payload = service.handle(method, self.path, self.headers, raw)
++            except ApiError as e:
++                status = e.status
++                payload = {"error": {"code": e.code, "message": e.message, "field": e.field}}
++            except Exception:
++                status = 500
++                payload = {"error": {"code": "internal_error", "message": "internal error", "field": None}}
++            self._respond(status, payload)
++
++        def do_GET(self):
++            self._run("GET")
++
++        def do_POST(self):
++            self._run("POST")
++
++        def do_PUT(self):
++            self._run("PUT")
++
++        def do_DELETE(self):
++            self._run("DELETE")
++
++        def do_PATCH(self):
++            self._run("PATCH")
++
++        def log_message(self, *args):
++            pass
++
++    return Handler
++
++
++def create_server(port, db_path, seed_path):
++    with open(seed_path, encoding="utf-8") as f:
++        seed = json.load(f)
++    users = {u["id"] for u in seed["users"]}
++    service = Service(Store(db_path), users, seed["fx_to_usd"])
++    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(service))
++    server.daemon_threads = True
++    return server
+diff --git a/app/store.py b/app/store.py
+new file mode 100644
+index 0000000..735f81a
+--- /dev/null
++++ b/app/store.py
+@@ -0,0 +1,88 @@
++"""SQLite persistence for expenses and their audit events."""
++import sqlite3
++import threading
++from datetime import datetime, timezone
++
++_SCHEMA = """
++CREATE TABLE IF NOT EXISTS expenses (
++  id INTEGER PRIMARY KEY AUTOINCREMENT,
++  submitter_id TEXT NOT NULL,
++  amount TEXT NOT NULL,
++  currency TEXT NOT NULL,
++  category TEXT NOT NULL,
++  description TEXT NOT NULL,
++  status TEXT NOT NULL,
++  created_at TEXT NOT NULL
++);
++CREATE TABLE IF NOT EXISTS events (
++  expense_id INTEGER NOT NULL REFERENCES expenses(id),
++  seq INTEGER NOT NULL,
++  event TEXT NOT NULL,
++  actor_id TEXT NOT NULL,
++  from_status TEXT,
++  to_status TEXT NOT NULL,
++  at TEXT NOT NULL,
++  PRIMARY KEY (expense_id, seq)
++);
++"""
++
++MAX_ID = 2**63 - 1
++
++
++def now():
++    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
++
++
++class Store:
++    def __init__(self, path):
++        self._lock = threading.Lock()
++        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
++        self._db.row_factory = sqlite3.Row
++        self._db.executescript(_SCHEMA)
++
++    @staticmethod
++    def _row(cur):
++        r = cur.fetchone()
++        return dict(r) if r else None
++
++    def create_expense(self, submitter, amount, currency, category, description):
++        ts = now()
++        with self._lock:
++            self._db.execute("BEGIN IMMEDIATE")
++            try:
++                cur = self._db.execute(
++                    "INSERT INTO expenses (submitter_id, amount, currency, category,"
++                    " description, status, created_at) VALUES (?,?,?,?,?,?,?)",
++                    (submitter, amount, currency, category, description, "pending", ts),
++                )
++                eid = cur.lastrowid
++                self._db.execute(
++                    "INSERT INTO events VALUES (?,?,?,?,?,?,?)",
++                    (eid, 1, "submitted", submitter, None, "pending", ts),
++                )
++                self._db.execute("COMMIT")
++            except Exception:
++                self._db.execute("ROLLBACK")
++                raise
++            return self._row(self._db.execute("SELECT * FROM expenses WHERE id=?", (eid,)))
++
++    def get_expense(self, eid):
++        if eid > MAX_ID:
++            return None
++        with self._lock:
++            return self._row(self._db.execute("SELECT * FROM expenses WHERE id=?", (eid,)))
++
++    def list_expenses(self, submitter):
++        with self._lock:
++            rows = self._db.execute(
++                "SELECT * FROM expenses WHERE submitter_id=? ORDER BY id", (submitter,)
++            ).fetchall()
++        return [dict(r) for r in rows]
++
++    def events(self, eid):
++        with self._lock:
++            rows = self._db.execute(
++                "SELECT seq, event, actor_id, from_status, to_status, at FROM events"
++                " WHERE expense_id=? ORDER BY seq", (eid,)
++            ).fetchall()
++        return [dict(r) for r in rows]
+diff --git a/specs/SPEC-001/Appendix-H-Traceability-and-Signoff.md b/specs/SPEC-001/Appendix-H-Traceability-and-Signoff.md
+index 330ff9f..604e664 100644
+--- a/specs/SPEC-001/Appendix-H-Traceability-and-Signoff.md
++++ b/specs/SPEC-001/Appendix-H-Traceability-and-Signoff.md
+@@ -4,7 +4,13 @@
+ 
+ | Criterion | Test(s) | Code / Change | Verification Result | ADR(s) | Regulatory Control ID |
+ | :--- | :--- | :--- | :--- | :--- | :--- |
+-| `SPEC-001 AC1` | `[Test IDs]` | `[Commit / PR]` | `[Pass/Fail + VR ID]` | `ADR-0001` | `[Control ID or N/A]` |
++| `SPEC-001 AC1` | fast `test_SPEC_001_AC1_*`; integration `test_SPEC_001_AC1_submit_valid` | `app/money.py`, `app/server.py` (uncommitted, awaiting Gate 2) | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-001 AC2` | fast `test_SPEC_001_AC2_*`; integration `test_SPEC_001_AC2_invalid_amount_http` | `app/server.py` validate_body, `app/money.py` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-001 AC3` | fast `test_SPEC_001_AC3_*`; integration `test_SPEC_001_AC3_other_fields_and_body_http` | `app/server.py` validate_body | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-001 AC4` | fast `test_SPEC_001_AC4_*`; integration `test_SPEC_001_AC4_unauthenticated_http` | `app/server.py` Service.handle | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-001 AC5` | fast `test_SPEC_001_AC5_list_scoped_and_ordered`; integration `test_SPEC_001_AC5_list_http`, `test_SPEC_001_AC5_persists_across_restart` | `app/store.py`, `app/server.py` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-001 AC6` | fast `test_SPEC_001_AC6_read_and_404`; integration `test_SPEC_001_AC6_read_http` | `app/server.py` Service._visible | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
++| `SPEC-001 AC7` | fast `test_SPEC_001_AC7_audit`; integration `test_SPEC_001_AC7_audit_http` | `app/store.py` events, `app/server.py` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |
+ 
+ ## H.2 Gate Sign-Off Log (Never Sign Retroactively)
+ 
+diff --git a/specs/SPEC-001/verification/acceptance-script.md b/specs/SPEC-001/verification/acceptance-script.md
+new file mode 100644
+index 0000000..3b9e391
+--- /dev/null
++++ b/specs/SPEC-001/verification/acceptance-script.md
+@@ -0,0 +1,13 @@
++# Acceptance script — SPEC-001
++
++Setup (all steps): `python -m app --port 8000 --db fresh.db --seed seed/org.json`; wait for `GET http://127.0.0.1:8000/health` → 200. Let A and B be two seeded user ids. Use curl with `-H "X-User-Id: <id>"`.
++
++1. **AC1** — As A, POST `/expenses` `{"amount":"925.93","currency":"EUR","category":"travel","description":"Train"}`. Expect 201; amount/currency/category/description equal the request; `submitter_id` = A; `status` "pending"; `amount_usd` "1000.00"; integer `id`. Repeat with `"10.05"` INR → `amount_usd` "0.12"; the new `id` is larger than the first.
++2. **AC2** — As A, POST each amount: `"0.00"`, `"-1.00"`, `"1"`, `"1.5"`, `"1.505"`, `"01.00"`, `" 1.00"`, `"1e2"`, `"1000000000.00"`, JSON number `12.5`, `null`, and the field omitted. Expect 422 `{"error":{"code":"validation_error","message":...,"field":"amount"}}` each time, and `GET /expenses` unchanged. `"0.01"` and `"999999999.99"` return 201.
++3. **AC3** — As A, with otherwise valid bodies, send `currency` `"usd"`, `"JPY"`, `""`, missing; `category` `"Travel"`, `"food"`, missing; `description` `""`, `"   "`, 501 characters, number 5, missing. Expect 422 with `field` naming that field, and nothing stored. A 500-character description (including non-ASCII) returns 201. Set both `currency` and `description` invalid → `field` "currency". Send body `[]`, `"text"` and `not json` → 422 with `field` null.
++4. **AC4** — For POST `/expenses`, GET `/expenses`, GET `/expenses/1`, GET `/expenses/1/audit`, send the header missing, empty, `U-EMP-01` (wrong case), and unknown. Expect 401 `unauthenticated` with `field` null, including with an invalid body and a nonexistent id. `GET /health` with no header → 200 `{"status":"ok"}`.
++5. **AC5** — A submits two expenses and B submits one. `GET /expenses` as A returns only A's two in ascending id order; as B only B's. A seeded user with none gets `{"items":[]}`.
++6. **AC6** — As A, GET `/expenses/{id}` of A's expense → 200, identical to the POST response. As B, the same id → 404 `not_found`. As A, GET `/expenses/99999`, `/abc`, `/0`, `/0<id>` → 404 `not_found`.
++7. **AC7** — As A, GET `/expenses/{id}/audit` of a new expense → 200 with exactly one event: `seq` 1, `event` "submitted", `actor_id` A, `from_status` null, `to_status` "pending", `at` like `2026-12-07T10:15:30.123456Z`. Submit an invalid body, then re-check: no new event or expense appears. As B the same URL → 404; a nonexistent id → 404.
++
++Automated equivalent: `python -m pytest tests/adversarial` (needs `httpx`; uses its own seed).
+diff --git a/specs/SPEC-001/verification/manifest.json b/specs/SPEC-001/verification/manifest.json
+new file mode 100644
+index 0000000..727ba84
+--- /dev/null
++++ b/specs/SPEC-001/verification/manifest.json
+@@ -0,0 +1,37 @@
++{
++  "adapter": "claude-code",
++  "agent_verdict": "Pass",
++  "cl_sdd_version": "1.4",
++  "cost_usd": 0.41344289999999995,
++  "deliverable_hash": "89f7a3a939c3f50e4c7b1bd50757b572c36bc7396ab9911b677e5b2ad7d62539",
++  "duration_s": 282.316,
++  "mode": "white-box",
++  "model": "claude-sonnet-5-5",
++  "prompt_sha256": "bdeb81cb556229e0a605eb198833f558f7b3172a7dbc8fb32e392849591cd5fc",
++  "session_id": "c4e7f021-0e3a-4447-9409-4140c24fd089",
++  "spec_id": "SPEC-001",
++  "started_at": "2026-12-07T13:24:29Z",
++  "test_results": {
++    "fast": 0,
++    "integration": 0
++  },
++  "verdict": "Pass",
++  "workspace_files": {
++    "app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
++    "app/__main__.py": "b4e12d43612e20d1908196a397429ba68fe1be5f854f1a6d03b94e5226f8eb15",
++    "app/money.py": "74b264283e7cef34d6729b8936b370ef3fb9f0da07aa71c7b683c94c7ba77367",
++    "app/server.py": "4d5812d06d06de68b45a6c60bd9beac7955af1ea045b1e8f9727a6f81966f930",
++    "app/store.py": "db9bb342d12c536538f2c738ee088098f859aaed5aa3a880dcfe3b4ae3033500",
++    "contracts/api.md": "4c6fe7f36f0e41722f32adc3ab11482964cd6eb57110ca905979e908841ec223",
++    "specs/SPEC-001/Appendix-B-Feature-Spec.md": "39ffcfc948faafc73d9fe33af5c7df3c4aea1891e2310709609b7033ad3c5978",
++    "specs/SPEC-001/Appendix-C-Acceptance-Criteria.md": "f0a59efe95759ed131f63292c307fa817495713c550e16e3c41a0614c389a1c2",
++    "specs/SPEC-001/Appendix-D-Test-Plan.md": "d7cc34aceccd3a2f98d794f96ec089770ee63d3eadee62ee52c7c1165549c8cb",
++    "tests/e2e/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
++    "tests/fast/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
++    "tests/fast/test_money_and_validation.py": "1af0fb9a4bed8c96f9c1e8dc9722eb215863b3aa3c9b197644dd49fb3be04357",
++    "tests/integration/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
++    "tests/integration/adversarial/SPEC-001/test_adversarial.py": "25e39778952a7648c45d5bd1341311945b3552848d786025fd9f6cda13c001a4",
++    "tests/integration/adversarial/SPEC-001/test_verifier.py": "82a032a2cd27dbbc0c953aa4295ee51aee2bb02361cb44093b77727bd9d7115f",
++    "tests/integration/test_http.py": "22d297630522ea45a26de479b043af3d39e52e4231776bda9c48762e9174555f"
++  }
++}
+diff --git a/specs/SPEC-001/verification/report.md b/specs/SPEC-001/verification/report.md
+new file mode 100644
+index 0000000..713efda
+--- /dev/null
++++ b/specs/SPEC-001/verification/report.md
+@@ -0,0 +1,32 @@
++# Verification report — SPEC-001 (white-box)
++
++## Evidence base
++- `test-results.txt`: fast suite `50 passed in 0.80s` (exit 0); integration suite `224 passed in 36.77s` (exit 0). E2E suite: not run (not in test-results.txt; `tests/e2e` holds only `.gitkeep`).
++- Source read: `app/server.py`, `app/money.py`, `app/store.py`, against `contracts/api.md`.
++- Note: `seed/org.json` is not in the workspace, so I ran my adversarial tests against a seed I wrote (users `u-emp-01..03`, rates USD 1.0000, EUR 1.0800, GBP 1.2700, INR 0.0120). The real seed was exercised only by the tool-run suites.
++- My run: `python -m pytest tests/adversarial` gave 84 passed in the first run, plus 2 failures from the harness (httpx refuses to send padded header values). I replaced them with raw-socket tests, which pass (3 passed). The final complete file was re-run only in parts (`-k identity`, `-k raw_socket`), not as a single full run after that edit.
++
++## Per-criterion results
++
++| Criterion | Evidence | Result |
++| :--- | :--- | :--- |
++| AC1 | Integration `test_SPEC_001_AC1_submit_valid` passes (in 224 passed). Mine: `AC1_boundaries_and_rounding` (999999999.99 GBP exact product, 0.01 INR and 0.04 INR → `"0.00"`, ids strictly increasing) and `AC1_description_exact_roundtrip` (500 code points, non-ASCII, leading/trailing U+3000 stored unchanged) pass. | Pass |
++| AC2 | 22 invalid amount strings (`"1e2"`, `"12.50\n"`, `"١.00"`, `"1000000000.00"`, `"0.00"`, etc.), 8 wrong types (12.5, null, true, …), missing, and raw JSON `12.50` all gave 422 `validation_error` field `amount`; the list was unchanged each time. | Pass |
++| AC3 | 22 parametrised field-rule cases, 3 missing-field cases, the field-order test, and 12 non-object/not-JSON bodies (incl. invalid UTF-8, 100000 nested `[`) gave 422 with the correct field or `null`; nothing stored. Empty body gave 422 `null`; `text/plain` content type was accepted. | Pass |
++| AC4 | `bad_identity_all_endpoints`: 6 header variants × 8 requests (invalid body, nonexistent/malformed ids) all gave 401 `unauthenticated` with `field` null. Trailing space or tab in the header gave 401 (raw socket). `/health` gave 200 `{"status":"ok"}` with no header or a bogus one. A leading space is stripped by HTTP header parsing (OWS), so it can't be tested over the wire; not counted as a defect. | Pass |
++| AC5 | `AC5_isolation_and_order`: two users' lists are disjoint, ascending, and a user with none gets `{"items": []}`. | Pass |
++| AC6 | `AC6_read_and_404s`: owner gets 200 equal to the POST response. Another user's response is identical to a nonexistent id's. 11 malformed ids (`abc`, `0`, `07`-style, `7.0`, `+1`, `%20`, 2^63, huge) all gave 404 `not_found`. | Pass |
++| AC7 | `AC7_audit`: exactly one event with the required values and a valid timestamp; 404 for another user, a nonexistent id and a zero-padded id; reads add no events. `failed_submission_no_event_and_ids_increase` passes. | Pass |
++
++## Adversarial tests written
++`tests/adversarial/test_adv_spec001.py` (every test name carries `SPEC_001_AC#`). Outcome: no defect found in any case.
++
++## Defects found
++None.
++
++## Observations (not defects)
++- A lone-surrogate description (`"a\ud800b"`) is rejected with 422 `description` (`server.py` `_has_surrogate`). The contract does not specify this case; I accepted either 201 or 422.
++- The service returns 500 `internal_error` on unexpected exceptions; this code is outside the contract's error table, though I never triggered it.
++- Not verified: restart persistence with the same `--db`, the 10-second start requirement, and the E2E suite. These are not acceptance criteria AC1–AC7 and I did not test them myself.
++
++**Verdict:** Pass
+diff --git a/tests/fast/test_money_and_validation.py b/tests/fast/test_money_and_validation.py
+new file mode 100644
+index 0000000..b7e6299
+--- /dev/null
++++ b/tests/fast/test_money_and_validation.py
+@@ -0,0 +1,174 @@
++"""Fast tests: money, conversion, validation, service logic in-process."""
++import json
++import os
++import tempfile
++
++import pytest
++
++from app import money
++from app.server import ApiError, Service, validate_body
++from app.store import Store
++
++ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++with open(os.path.join(ROOT, "seed", "org.json"), encoding="utf-8") as _f:
++    SEED = json.load(_f)
++USERS = {u["id"] for u in SEED["users"]}
++
++
++@pytest.fixture
++def svc(tmp_path):
++    return Service(Store(str(tmp_path / "t.db")), USERS, SEED["fx_to_usd"])
++
++
++def post(svc, user, body):
++    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
++    return svc.handle("POST", "/expenses", {"X-User-Id": user}, raw)
++
++
++def get(svc, user, path):
++    return svc.handle("GET", path, {"X-User-Id": user} if user is not None else {}, b"")
++
++
++VALID = {"amount": "925.93", "currency": "EUR", "category": "travel", "description": "Train"}
++
++
++def err(fn, *a):
++    with pytest.raises(ApiError) as e:
++        fn(*a)
++    return e.value
++
++
++def test_SPEC_001_AC1_conversion_rounding():
++    assert money.amount_usd("925.93", "1.0800") == "1000.00"
++    assert money.amount_usd("10.05", "0.0120") == "0.12"
++    assert money.amount_usd("0.04", "0.0120") == "0.00"
++    assert money.amount_usd("0.01", "1") == "0.01"
++    assert money.amount_usd("999999999.99", "1.2700") == "1269999999.99"
++
++
++def test_SPEC_001_AC1_create_returns_expense(svc):
++    status, e = post(svc, "u-emp-01", VALID)
++    assert status == 201
++    assert e["id"] == 1 and e["status"] == "pending" and e["submitter_id"] == "u-emp-01"
++    assert e["amount_usd"] == "1000.00"
++    _, e2 = post(svc, "u-emp-02", VALID)
++    assert e2["id"] > e["id"]
++
++
++@pytest.mark.parametrize("amount", ["0.00", "-1.00", "1", "1.5", "1.505", "01.00", " 1.00",
++                                    "1e2", "1000000000.00", 12.5, None, "12.50\n", "1.00 ", ""])
++def test_SPEC_001_AC2_invalid_amounts(svc, amount):
++    e = err(post, svc, "u-emp-01", dict(VALID, amount=amount))
++    assert (e.status, e.code, e.field) == (422, "validation_error", "amount")
++    assert get(svc, "u-emp-01", "/expenses")[1] == {"items": []}
++
++
++def test_SPEC_001_AC2_missing_amount_and_boundaries(svc):
++    body = dict(VALID)
++    del body["amount"]
++    assert err(post, svc, "u-emp-01", body).field == "amount"
++    assert post(svc, "u-emp-01", dict(VALID, amount="0.01", currency="USD"))[0] == 201
++    assert post(svc, "u-emp-01", dict(VALID, amount="999999999.99"))[0] == 201
++
++
++@pytest.mark.parametrize("field,value", [
++    ("currency", "usd"), ("currency", "JPY"), ("currency", ""), ("currency", None),
++    ("category", "Travel"), ("category", "food"), ("category", None),
++    ("description", ""), ("description", "   "), ("description", "x" * 501),
++    ("description", 5), ("description", None),
++])
++def test_SPEC_001_AC3_invalid_fields(svc, field, value):
++    e = err(post, svc, "u-emp-01", dict(VALID, **{field: value}))
++    assert (e.status, e.code, e.field) == (422, "validation_error", field)
++    assert get(svc, "u-emp-01", "/expenses")[1] == {"items": []}
++
++
++def test_SPEC_001_AC3_missing_fields(svc):
++    for f in ("currency", "category", "description"):
++        body = dict(VALID)
++        del body[f]
++        assert err(post, svc, "u-emp-01", body).field == f
++
++
++def test_SPEC_001_AC3_first_invalid_wins():
++    bad = {"amount": "x", "currency": "x", "category": "x", "description": ""}
++    assert err(validate_body, bad).field == "amount"
++    del bad["amount"]
++    bad["amount"] = "1.00"
++    assert err(validate_body, bad).field == "currency"
++    bad["currency"] = "USD"
++    assert err(validate_body, bad).field == "category"
++    bad["category"] = "meals"
++    assert err(validate_body, bad).field == "description"
++
++
++@pytest.mark.parametrize("raw", [b"[]", b'"text"', b"not json", b"", b"\xff\xfe", b"null"])
++def test_SPEC_001_AC3_non_object_body(svc, raw):
++    e = err(post, svc, "u-emp-01", raw)
++    assert (e.status, e.code, e.field) == (422, "validation_error", None)
++
++
++def test_SPEC_001_AC3_description_length_and_extras(svc):
++    assert post(svc, "u-emp-01", dict(VALID, description="é" * 500, extra=1))[0] == 201
++    assert err(post, svc, "u-emp-01", dict(VALID, description="é" * 501)).field == "description"
++    s, e = post(svc, "u-emp-01", dict(VALID, description="  padded  "))
++    assert e["description"] == "  padded  "
++
++
++@pytest.mark.parametrize("user", [None, "", "U-EMP-01", " u-emp-01", "u-emp-01 ", "nobody"])
++def test_SPEC_001_AC4_unauthenticated(svc, user):
++    h = {} if user is None else {"X-User-Id": user}
++    for method, path, body in [("POST", "/expenses", b"garbage"), ("GET", "/expenses", b""),
++                               ("GET", "/expenses/999", b""), ("GET", "/expenses/1/audit", b"")]:
++        e = err(svc.handle, method, path, h, body)
++        assert (e.status, e.code, e.field) == (401, "unauthenticated", None)
++
++
++def test_SPEC_001_AC4_health_needs_no_header(svc):
++    assert svc.handle("GET", "/health", {}, b"") == (200, {"status": "ok"})
++
++
++def test_SPEC_001_AC5_list_scoped_and_ordered(svc):
++    post(svc, "u-emp-01", VALID)
++    post(svc, "u-emp-02", VALID)
++    post(svc, "u-emp-01", VALID)
++    ids = [e["id"] for e in get(svc, "u-emp-01", "/expenses")[1]["items"]]
++    assert ids == [1, 3]
++    assert [e["id"] for e in get(svc, "u-emp-02", "/expenses")[1]["items"]] == [2]
++    assert get(svc, "u-emp-03", "/expenses") == (200, {"items": []})
++
++
++def test_SPEC_001_AC6_read_and_404(svc):
++    _, created = post(svc, "u-emp-01", VALID)
++    assert get(svc, "u-emp-01", "/expenses/1") == (200, created)
++    for user, path in [("u-emp-02", "/expenses/1"), ("u-emp-01", "/expenses/2"),
++                       ("u-emp-01", "/expenses/abc"), ("u-emp-01", "/expenses/0"),
++                       ("u-emp-01", "/expenses/07"), ("u-emp-01", "/expenses/1.0"),
++                       ("u-emp-01", "/expenses/99999999999999999999999")]:
++        e = err(get, svc, user, path)
++        assert (e.status, e.code, e.field) == (404, "not_found", None)
++
++
++def test_SPEC_001_AC7_audit(svc):
++    _, created = post(svc, "u-emp-01", VALID)
++    err(post, svc, "u-emp-01", dict(VALID, amount="bad"))
++    status, body = get(svc, "u-emp-01", "/expenses/1/audit")
++    assert status == 200 and len(body["items"]) == 1
++    ev = body["items"][0]
++    assert {k: v for k, v in ev.items() if k != "at"} == {
++        "seq": 1, "event": "submitted", "actor_id": "u-emp-01",
++        "from_status": None, "to_status": "pending"}
++    assert ev["at"] == created["created_at"]
++    assert err(get, svc, "u-emp-02", "/expenses/1/audit").code == "not_found"
++    assert err(get, svc, "u-emp-01", "/expenses/2/audit").code == "not_found"
++
++
++def test_SPEC_001_AC3_deep_nesting_is_422(svc):
++    e = err(post, svc, "u-emp-01", b"[" * 100000)
++    assert (e.status, e.code, e.field) == (422, "validation_error", None)
++
++
++def test_SPEC_001_AC3_lone_surrogate_description_is_422(svc):
++    raw = rb'{"amount":"1.00","currency":"USD","category":"other","description":"\ud800"}'
++    e = err(post, svc, "u-emp-01", raw)
++    assert (e.status, e.field) == (422, "description")
+diff --git a/tests/integration/adversarial/SPEC-001/test_adv_spec001.py b/tests/integration/adversarial/SPEC-001/test_adv_spec001.py
+new file mode 100644
+index 0000000..7180615
+--- /dev/null
++++ b/tests/integration/adversarial/SPEC-001/test_adv_spec001.py
+@@ -0,0 +1,249 @@
++"""Adversarial white-box tests for SPEC-001 (own seed file, real server process)."""
++import json
++import os
++import re
++import socket
++import subprocess
++import sys
++import time
++from decimal import Decimal, ROUND_HALF_UP
++
++import httpx
++import pytest
++
++ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++SEED = {"users": [{"id": "u-emp-01", "name": "A"}, {"id": "u-emp-02", "name": "B"},
++                  {"id": "u-emp-03", "name": "C"}],
++        "fx_to_usd": {"USD": "1.0000", "EUR": "1.0800", "GBP": "1.2700", "INR": "0.0120"}}
++V = {"amount": "10.00", "currency": "USD", "category": "meals", "description": "x"}
++
++
++@pytest.fixture(scope="module")
++def srv(tmp_path_factory):
++    d = tmp_path_factory.mktemp("adv")
++    seed = d / "org.json"
++    seed.write_text(json.dumps(SEED))
++    with socket.socket() as s:
++        s.bind(("127.0.0.1", 0))
++        port = s.getsockname()[1]
++    p = subprocess.Popen([sys.executable, "-m", "app", "--port", str(port), "--db",
++                          str(d / "t.db"), "--seed", str(seed)], cwd=ROOT)
++    base = f"http://127.0.0.1:{port}"
++    for _ in range(100):
++        try:
++            if httpx.get(base + "/health", timeout=1).status_code == 200:
++                break
++        except httpx.HTTPError:
++            time.sleep(0.1)
++    else:
++        p.kill()
++        pytest.skip("service did not start")
++    yield base
++    p.terminate()
++    p.wait(10)
++
++
++def call(base, method, path, user=None, raw=None, **kw):
++    h = {"X-User-Id": user} if user is not None else {}
++    if raw is not None:
++        h["Content-Type"] = "application/json"
++        kw["content"] = raw
++    return httpx.request(method, base + path, headers=h, timeout=10, **kw)
++
++
++def count(base, u):
++    return len(call(base, "GET", "/expenses", u).json()["items"])
++
++
++def test_SPEC_001_AC1_boundaries_and_rounding(srv):
++    r = call(srv, "POST", "/expenses", "u-emp-01", json=dict(V, amount="999999999.99", currency="GBP"))
++    exp = (Decimal("999999999.99") * Decimal("1.2700")).quantize(Decimal("0.01"), ROUND_HALF_UP)
++    assert r.status_code == 201 and r.json()["amount_usd"] == format(exp, "f")
++    r = call(srv, "POST", "/expenses", "u-emp-01", json=dict(V, amount="0.01", currency="INR"))
++    assert r.status_code == 201 and r.json()["amount_usd"] == "0.00"
++    r = call(srv, "POST", "/expenses", "u-emp-01", json=dict(V, amount="0.04", currency="INR"))
++    assert r.json()["amount_usd"] == "0.00"
++    ids = [e["id"] for e in call(srv, "GET", "/expenses", "u-emp-01").json()["items"]]
++    assert ids == sorted(ids) and len(set(ids)) == len(ids)
++
++
++def test_SPEC_001_AC1_description_exact_roundtrip(srv):
++    d = " \u00e9" * 250
++    r = call(srv, "POST", "/expenses", "u-emp-01", json=dict(V, description=d))
++    assert r.status_code == 201 and r.json()["description"] == d
++    d2 = "\u3000a\u3000"
++    r = call(srv, "POST", "/expenses", "u-emp-01", json=dict(V, description=d2))
++    assert r.status_code == 201 and r.json()["description"] == d2
++    r = call(srv, "POST", "/expenses", "u-emp-01", json=dict(V, description="\U0001F600" * 500))
++    assert r.status_code == 201
++
++
++BAD_AMOUNTS = ["0.00", "-1.00", "1", "1.5", "1.505", "01.00", " 1.00", "1.00 ", "1e2",
++               "1000000000.00", "12.50\n", "+1.00", "1,00", ".50", "1.", "\u0661.00",
++               "1.0\u0660", "0x1.00", "NaN", "", "00.01", "1_0.00"]
++
++
++@pytest.mark.parametrize("a", BAD_AMOUNTS)
++def test_SPEC_001_AC2_bad_amount_string(srv, a):
++    n = count(srv, "u-emp-02")
++    r = call(srv, "POST", "/expenses", "u-emp-02", json=dict(V, amount=a))
++    assert r.status_code == 422, a
++    e = r.json()["error"]
++    assert e["code"] == "validation_error" and e["field"] == "amount" and isinstance(e["message"], str)
++    assert count(srv, "u-emp-02") == n
++
++
++@pytest.mark.parametrize("a", [12.5, 12, 0, None, True, [], {}, ["1.00"]])
++def test_SPEC_001_AC2_bad_amount_types(srv, a):
++    r = call(srv, "POST", "/expenses", "u-emp-02", json=dict(V, amount=a))
++    assert r.status_code == 422 and r.json()["error"]["field"] == "amount"
++
++
++def test_SPEC_001_AC2_amount_missing_and_json_number_raw(srv):
++    b = dict(V)
++    del b["amount"]
++    assert call(srv, "POST", "/expenses", "u-emp-02", json=b).json()["error"]["field"] == "amount"
++    r = call(srv, "POST", "/expenses", "u-emp-02",
++             raw='{"amount": 12.50, "currency":"USD","category":"meals","description":"x"}')
++    assert r.status_code == 422 and r.json()["error"]["field"] == "amount"
++
++
++@pytest.mark.parametrize("field,val", [
++    ("currency", "usd"), ("currency", "JPY"), ("currency", ""), ("currency", None), ("currency", 1),
++    ("currency", "USD "), ("currency", ["USD"]),
++    ("category", "Travel"), ("category", "food"), ("category", ""), ("category", None),
++    ("category", "meals "),
++    ("description", ""), ("description", "   "), ("description", "\t\n"), ("description", "\u3000"),
++    ("description", "\u00a0"), ("description", "a" * 501), ("description", "\u00e9" * 501),
++    ("description", 5), ("description", None), ("description", ["a"])])
++def test_SPEC_001_AC3_field_rules(srv, field, val):
++    n = count(srv, "u-emp-02")
++    r = call(srv, "POST", "/expenses", "u-emp-02", json=dict(V, **{field: val}))
++    assert r.status_code == 422 and r.json()["error"]["field"] == field
++    assert r.json()["error"]["code"] == "validation_error"
++    assert count(srv, "u-emp-02") == n
++
++
++@pytest.mark.parametrize("field", ["currency", "category", "description"])
++def test_SPEC_001_AC3_missing_field(srv, field):
++    b = dict(V)
++    del b[field]
++    assert call(srv, "POST", "/expenses", "u-emp-02", json=b).json()["error"]["field"] == field
++
++
++def test_SPEC_001_AC3_order_of_fields(srv):
++    allbad = {"amount": "0", "currency": "x", "category": "x", "description": ""}
++    seq = ["amount", "currency", "category", "description"]
++    for i in range(4):
++        b = dict(V)
++        for f in seq[i:]:
++            b[f] = allbad[f]
++        assert call(srv, "POST", "/expenses", "u-emp-02", json=b).json()["error"]["field"] == seq[i]
++
++
++@pytest.mark.parametrize("raw", ["[]", '"text"', "not json", "", "null", "123", "true", "{", "[{}]",
++                                 b"\xff\xfe", b"\xff{}", "[" * 100000])
++def test_SPEC_001_AC3_non_object_body(srv, raw):
++    n = count(srv, "u-emp-02")
++    r = call(srv, "POST", "/expenses", "u-emp-02", raw=raw)
++    assert r.status_code == 422, raw
++    e = r.json()["error"]
++    assert e["code"] == "validation_error" and e["field"] is None
++    assert count(srv, "u-emp-02") == n
++
++
++def test_SPEC_001_AC3_no_body_and_content_type_ignored(srv):
++    r = call(srv, "POST", "/expenses", "u-emp-02")
++    assert r.status_code == 422 and r.json()["error"]["field"] is None
++    r = httpx.post(srv + "/expenses", headers={"X-User-Id": "u-emp-02", "Content-Type": "text/plain"},
++                   content=json.dumps(V))
++    assert r.status_code == 201
++
++
++def test_SPEC_001_AC3_lone_surrogate_description(srv):
++    # A JSON-valid string; contract: any 1..500 non-whitespace string is valid. Must not 500.
++    r = call(srv, "POST", "/expenses", "u-emp-02",
++             raw='{"amount":"1.00","currency":"USD","category":"meals","description":"a\\ud800b"}')
++    assert r.status_code in (201, 422)
++
++
++@pytest.mark.parametrize("hdr", [None, "", "U-EMP-01", "nobody",
++                                 "u-emp-01,u-emp-02", "u-emp-0"])
++def test_SPEC_001_AC4_bad_identity_all_endpoints(srv, hdr):
++    call(srv, "POST", "/expenses", "u-emp-01", json=V)
++    h = {"X-User-Id": hdr} if hdr is not None else {}
++    cases = [("POST", "/expenses", b"garbage"), ("POST", "/expenses", b"{}"),
++             ("GET", "/expenses", None), ("GET", "/expenses/1", None),
++             ("GET", "/expenses/999999", None), ("GET", "/expenses/abc", None),
++             ("GET", "/expenses/1/audit", None), ("GET", "/expenses/zz/audit", None)]
++    for m, p, body in cases:
++        r = httpx.request(m, srv + p, headers=h, timeout=5, content=body)
++        assert r.status_code == 401, (m, p, hdr, r.text)
++        e = r.json()["error"]
++        assert e["code"] == "unauthenticated" and e["field"] is None
++
++
++@pytest.mark.parametrize("val", ["u-emp-01 ", "u-emp-01\t", "u-emp-01  "])  # leading space is HTTP OWS, stripped on the wire
++def test_SPEC_001_AC4_padded_identity_raw_socket(srv, val):
++    """SPEC-001-AC4: surrounding whitespace in X-User-Id -> 401 (raw socket; httpx refuses)."""
++    port = int(srv.rsplit(":", 1)[1])
++    with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
++        c.sendall(("GET /expenses HTTP/1.1\r\nHost: x\r\nX-User-Id:" + val
++                   + "\r\nConnection: close\r\n\r\n").encode())
++        data = b""
++        while chunk := c.recv(4096):
++            data += chunk
++    assert data.split(b" ", 2)[1] == b"401", data
++
++
++def test_SPEC_001_AC4_health(srv):
++    assert call(srv, "GET", "/health").json() == {"status": "ok"}
++    assert call(srv, "GET", "/health", "bogus").json() == {"status": "ok"}
++
++
++def test_SPEC_001_AC5_isolation_and_order(srv):
++    a = [call(srv, "POST", "/expenses", "u-emp-01", json=V).json()["id"] for _ in range(3)]
++    b = [call(srv, "POST", "/expenses", "u-emp-02", json=V).json()["id"] for _ in range(2)]
++    la = [e["id"] for e in call(srv, "GET", "/expenses", "u-emp-01").json()["items"]]
++    lb = [e["id"] for e in call(srv, "GET", "/expenses", "u-emp-02").json()["items"]]
++    assert set(a) <= set(la) and not set(b) & set(la) and set(b) <= set(lb) and not set(a) & set(lb)
++    assert la == sorted(la) and lb == sorted(lb)
++    assert call(srv, "GET", "/expenses", "u-emp-03").json() == {"items": []}
++
++
++def test_SPEC_001_AC6_read_and_404s(srv):
++    e = call(srv, "POST", "/expenses", "u-emp-01", json=V).json()
++    r = call(srv, "GET", f"/expenses/{e['id']}", "u-emp-01")
++    assert r.status_code == 200 and r.json() == e
++    other = call(srv, "GET", f"/expenses/{e['id']}", "u-emp-02")
++    missing = call(srv, "GET", "/expenses/99999", "u-emp-02")
++    assert other.status_code == 404 and other.json() == missing.json()
++    for p in ["abc", "0", f"0{e['id']}", f"{e['id']}.0", "+1", "-1", "1%20", "1e0",
++              "99999999999999999999999999", "9223372036854775808", "1/x"]:
++        r = call(srv, "GET", f"/expenses/{p}", "u-emp-01")
++        assert r.status_code == 404 and r.json()["error"]["code"] == "not_found", p
++    assert call(srv, "GET", f"/expenses/{e['id']}?x=1", "u-emp-01").status_code == 200
++
++
++def test_SPEC_001_AC7_audit(srv):
++    e = call(srv, "POST", "/expenses", "u-emp-01", json=V).json()
++    r = call(srv, "GET", f"/expenses/{e['id']}/audit", "u-emp-01")
++    items = r.json()["items"]
++    assert r.status_code == 200 and len(items) == 1
++    ev = items[0]
++    assert {k: ev[k] for k in ("seq", "event", "actor_id", "from_status", "to_status")} == \
++        {"seq": 1, "event": "submitted", "actor_id": "u-emp-01", "from_status": None,
++         "to_status": "pending"}
++    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z", ev["at"])
++    assert call(srv, "GET", f"/expenses/{e['id']}/audit", "u-emp-02").status_code == 404
++    assert call(srv, "GET", "/expenses/9999999/audit", "u-emp-01").status_code == 404
++    assert call(srv, "GET", f"/expenses/0{e['id']}/audit", "u-emp-01").status_code == 404
++    assert len(call(srv, "GET", f"/expenses/{e['id']}/audit", "u-emp-01").json()["items"]) == 1
++
++
++def test_SPEC_001_AC7_failed_submission_no_event_and_ids_increase(srv):
++    e1 = call(srv, "POST", "/expenses", "u-emp-01", json=V).json()
++    call(srv, "POST", "/expenses", "u-emp-01", json=dict(V, amount="bad"))
++    e2 = call(srv, "POST", "/expenses", "u-emp-01", json=V).json()
++    assert e2["id"] > e1["id"]
++    assert len(call(srv, "GET", f"/expenses/{e2['id']}/audit", "u-emp-01").json()["items"]) == 1
+diff --git a/tests/integration/adversarial/SPEC-001/test_adversarial.py b/tests/integration/adversarial/SPEC-001/test_adversarial.py
+new file mode 100644
+index 0000000..62289be
+--- /dev/null
++++ b/tests/integration/adversarial/SPEC-001/test_adversarial.py
+@@ -0,0 +1,194 @@
++"""Adversarial tests for SPEC-001. Spawns the real service with a self-made seed."""
++import http.client
++import json
++import os
++import re
++import socket
++import subprocess
++import sys
++import time
++
++import pytest
++
++ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), *[os.pardir] * 4))
++SEED = {"users": [{"id": "u-a", "name": "A"}, {"id": "u-b", "name": "B"}],
++        "fx_to_usd": {"USD": "1.0000", "EUR": "1.0800", "GBP": "1.2700", "INR": "0.0120"}}
++OK = {"amount": "925.93", "currency": "EUR", "category": "travel", "description": "x"}
++
++
++def with_(**kw):
++    d = dict(OK)
++    d.update(kw)
++    return d
++
++
++@pytest.fixture(scope="module")
++def srv(tmp_path_factory):
++    d = tmp_path_factory.mktemp("adv")
++    seed = d / "seed.json"
++    seed.write_text(json.dumps(SEED))
++    with socket.socket() as s:
++        s.bind(("127.0.0.1", 0))
++        port = s.getsockname()[1]
++    p = subprocess.Popen([sys.executable, "-m", "app", "--port", str(port), "--db", str(d / "t.db"),
++                          "--seed", str(seed)], cwd=ROOT)
++    for _ in range(100):
++        try:
++            http.client.HTTPConnection("127.0.0.1", port, timeout=1).request("GET", "/health")
++            break
++        except OSError:
++            time.sleep(0.1)
++    yield port
++    p.terminate()
++    p.wait(10)
++
++
++def call(port, method, path, user=None, body=None, raw=None):
++    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
++    h = {"X-User-Id": user} if user is not None else {}
++    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
++    c.request(method, path, body=data, headers=h)
++    r = c.getresponse()
++    t = r.read()
++    return r.status, json.loads(t)
++
++
++@pytest.mark.parametrize("amt", ["0.00", "-1.00", "1", "1.5", "1.505", "01.00", " 1.00", "1e2",
++                                 "1000000000.00", "1.00\n", "\u0661.00", "1.00 ", 12.5, None, True, [],
++                                 "+1.00", ".50"])
++def test_SPEC_001_AC2_bad_amount(srv, amt):
++    before = call(srv, "GET", "/expenses", "u-a")[1]
++    s, b = call(srv, "POST", "/expenses", "u-a", with_(amount=amt))
++    assert s == 422 and b["error"]["field"] == "amount" and b["error"]["code"] == "validation_error"
++    assert call(srv, "GET", "/expenses", "u-a")[1] == before
++
++
++@pytest.mark.parametrize("amt", ["0.01", "999999999.99"])
++def test_SPEC_001_AC1_boundary_amount(srv, amt):
++    s, b = call(srv, "POST", "/expenses", "u-a", with_(amount=amt))
++    assert s == 201 and b["amount"] == amt
++
++
++def test_SPEC_001_AC1_rounding(srv):
++    for amt, cur, exp in [("925.93", "EUR", "1000.00"), ("10.05", "INR", "0.12"),
++                          ("0.04", "INR", "0.00"), ("0.50", "INR", "0.01"),
++                          ("0.05", "INR", "0.00"), ("0.50", "EUR", "0.54"),
++                          ("999999999.99", "GBP", "1269999999.99")]:
++        s, b = call(srv, "POST", "/expenses", "u-a", with_(amount=amt, currency=cur))
++        assert s == 201 and b["amount_usd"] == exp, (amt, cur, b)
++
++
++def test_SPEC_001_AC1_ids_increase_and_exact_echo(srv):
++    desc = " \u00e9\t\u00a0 "
++    a = call(srv, "POST", "/expenses", "u-a", with_(description=desc))[1]
++    b = call(srv, "POST", "/expenses", "u-b", OK)[1]
++    assert b["id"] > a["id"] and a["description"] == desc and a["status"] == "pending"
++    assert a["submitter_id"] == "u-a"
++
++
++@pytest.mark.parametrize("patch,field", [
++    ({"currency": "usd"}, "currency"), ({"currency": "JPY"}, "currency"), ({"currency": ""}, "currency"),
++    ({"currency": 1}, "currency"), ({"category": "Travel"}, "category"), ({"category": "food"}, "category"),
++    ({"category": None}, "category"), ({"description": ""}, "description"),
++    ({"description": "   "}, "description"), ({"description": "\u2003\n"}, "description"),
++    ({"description": "a" * 501}, "description"), ({"description": "\u00e9" * 501}, "description"),
++    ({"description": 5}, "description"),
++    ({"currency": "JPY", "category": "x", "description": ""}, "currency"),
++    ({"category": "x", "description": ""}, "category")])
++def test_SPEC_001_AC3_bad_fields(srv, patch, field):
++    s, b = call(srv, "POST", "/expenses", "u-a", with_(**patch))
++    assert s == 422 and b["error"]["field"] == field
++
++
++@pytest.mark.parametrize("k", ["amount", "currency", "category", "description"])
++def test_SPEC_001_AC3_missing(srv, k):
++    body = {x: v for x, v in OK.items() if x != k}
++    s, b = call(srv, "POST", "/expenses", "u-a", body)
++    assert s == 422 and b["error"]["field"] == k
++
++
++def test_SPEC_001_AC3_valid_500_and_extra(srv):
++    s, b = call(srv, "POST", "/expenses", "u-a", with_(description="\u00e9" * 500, extra=1))
++    assert s == 201 and len(b["description"]) == 500
++
++
++@pytest.mark.parametrize("raw", [b"[]", b'"text"', b"nope", b"", b"null", b"\xff\xfe", b"12",
++                                 b"\xef\xbb\xbf{}"])
++def test_SPEC_001_AC3_non_object(srv, raw):
++    s, b = call(srv, "POST", "/expenses", "u-a", raw=raw)
++    assert s == 422 and b["error"]["field"] is None
++
++
++def test_SPEC_001_AC3_lone_surrogate_description(srv):
++    """Lone surrogate escape is valid JSON; service must still answer."""
++    raw = b'{"amount":"1.00","currency":"USD","category":"other","description":"\\ud800"}'
++    try:
++        s, b = call(srv, "POST", "/expenses", "u-a", raw=raw)
++    except Exception as e:
++        pytest.fail("no valid response: %r" % (e,))
++    assert s in (201, 422)
++
++
++def test_SPEC_001_AC3_deep_nesting(srv):
++    raw = b"[" * 100000
++    try:
++        s, b = call(srv, "POST", "/expenses", "u-a", raw=raw)
++    except Exception as e:
++        pytest.fail("no valid response: %r" % (e,))
++    assert s == 422 and b["error"]["field"] is None
++
++
++@pytest.mark.parametrize("uid", [None, "", "U-A", "u-a ", "u-c"])
++@pytest.mark.parametrize("m,p", [("POST", "/expenses"), ("GET", "/expenses"), ("GET", "/expenses/1"),
++                                 ("GET", "/expenses/1/audit"), ("GET", "/expenses/abc"),
++                                 ("GET", "/expenses/999/audit")])
++def test_SPEC_001_AC4_unauth(srv, uid, m, p):
++    s, b = call(srv, m, p, uid, raw=b"garbage" if m == "POST" else None)
++    assert s == 401 and b["error"]["code"] == "unauthenticated" and b["error"]["field"] is None
++
++
++def test_SPEC_001_AC4_health(srv):
++    assert call(srv, "GET", "/health") == (200, {"status": "ok"})
++    assert call(srv, "GET", "/health", "bogus") == (200, {"status": "ok"})
++
++
++def test_SPEC_001_AC5_isolation_and_order(srv):
++    call(srv, "POST", "/expenses", "u-b", OK)
++    call(srv, "POST", "/expenses", "u-a", OK)
++    for u in ("u-a", "u-b"):
++        items = call(srv, "GET", "/expenses", u)[1]["items"]
++        assert items and all(i["submitter_id"] == u for i in items)
++        assert [i["id"] for i in items] == sorted(i["id"] for i in items)
++
++
++def test_SPEC_001_AC6_not_found_variants(srv):
++    e = call(srv, "POST", "/expenses", "u-a", OK)[1]
++    assert call(srv, "GET", "/expenses/%d" % e["id"], "u-a")[1] == e
++    for p in ["/expenses/%d" % e["id"], "/expenses/%d/audit" % e["id"]]:
++        s, b = call(srv, "GET", p, "u-b")
++        assert s == 404 and b["error"]["code"] == "not_found"
++    for i in ["abc", "0", "07", "0%d" % e["id"], "%d.0" % e["id"], "-1", "+1",
++              "99999999999999999999999", "%D9%A3", "1%20", ""]:
++        for suffix in ("", "/audit"):
++            s, b = call(srv, "GET", "/expenses/%s%s" % (i, suffix), "u-a")
++            assert s == 404 and b["error"]["code"] == "not_found" and b["error"]["field"] is None, (i, s)
++
++
++def test_SPEC_001_AC7_audit(srv):
++    e = call(srv, "POST", "/expenses", "u-a", OK)[1]
++    s, b = call(srv, "GET", "/expenses/%d/audit" % e["id"], "u-a")
++    assert s == 200 and len(b["items"]) == 1
++    ev = b["items"][0]
++    assert {k: ev[k] for k in ev if k != "at"} == {"seq": 1, "event": "submitted", "actor_id": "u-a",
++                                                    "from_status": None, "to_status": "pending"}
++    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z", ev["at"])
++
++
++def test_SPEC_001_AC7_failed_submit_records_nothing(srv):
++    a = call(srv, "POST", "/expenses", "u-a", OK)[1]
++    n = len(call(srv, "GET", "/expenses", "u-a")[1]["items"])
++    call(srv, "POST", "/expenses", "u-a", with_(amount="0.00"))
++    assert len(call(srv, "GET", "/expenses", "u-a")[1]["items"]) == n
++    b = call(srv, "POST", "/expenses", "u-a", OK)[1]
++    assert b["id"] > a["id"]
++    assert call(srv, "GET", "/expenses/%d/audit" % b["id"], "u-a")[1]["items"][0]["seq"] == 1
+diff --git a/tests/integration/adversarial/SPEC-001/test_verifier.py b/tests/integration/adversarial/SPEC-001/test_verifier.py
+new file mode 100644
+index 0000000..27bf85c
+--- /dev/null
++++ b/tests/integration/adversarial/SPEC-001/test_verifier.py
+@@ -0,0 +1,240 @@
++"""Verifier adversarial tests for SPEC-001 (white-box: spawns the real service with its own seed)."""
++import http.client, json, os, socket, subprocess, sys, time, re
++import pytest
++
++ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), *[os.pardir] * 4))
++SEED = {"users": [{"id": "u-a", "name": "A"}, {"id": "u-b", "name": "B"}, {"id": "u-c", "name": "C"}],
++        "fx_to_usd": {"USD": "1.0000", "EUR": "1.0800", "GBP": "1.2700", "INR": "0.0120"}}
++OK = {"amount": "925.93", "currency": "EUR", "category": "travel", "description": "x"}
++TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")
++
++
++def start(d, db):
++    seed = d / "seed.json"
++    seed.write_text(json.dumps(SEED))
++    with socket.socket() as s:
++        s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
++    p = subprocess.Popen([sys.executable, "-m", "app", "--port", str(port), "--db", str(db),
++                          "--seed", str(seed)], cwd=ROOT)
++    for _ in range(100):
++        try:
++            c = http.client.HTTPConnection("127.0.0.1", port, timeout=1); c.request("GET", "/health"); c.getresponse().read(); break
++        except OSError:
++            time.sleep(0.1)
++    return p, port
++
++
++@pytest.fixture(scope="module")
++def srv(tmp_path_factory):
++    d = tmp_path_factory.mktemp("v")
++    p, port = start(d, d / "t.db")
++    yield port
++    p.terminate(); p.wait(10)
++
++
++def call(port, method, path, user=None, body=None, raw=None, headers=None):
++    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
++    h = dict(headers or {})
++    if user is not None:
++        h["X-User-Id"] = user
++    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
++    c.request(method, path, body=data, headers=h)
++    r = c.getresponse(); t = r.read()
++    return r.status, json.loads(t), r
++
++
++def w(**kw):
++    d = dict(OK); d.update(kw); return d
++
++
++def test_SPEC_001_AC1_examples_and_ids(srv):
++    s, b, r = call(srv, "POST", "/expenses", "u-a", w())
++    assert s == 201 and b["amount_usd"] == "1000.00" and b["status"] == "pending" and b["submitter_id"] == "u-a"
++    assert r.getheader("Content-Type").startswith("application/json") and TS.match(b["created_at"])
++    s2, b2, _ = call(srv, "POST", "/expenses", "u-b", w(amount="10.05", currency="INR"))
++    assert b2["amount_usd"] == "0.12" and b2["id"] > b["id"]
++    _, b3, _ = call(srv, "POST", "/expenses", "u-a", w(amount="0.04", currency="INR"))
++    assert b3["amount_usd"] == "0.00"
++    _, b4, _ = call(srv, "POST", "/expenses", "u-a", w(amount="999999999.99", currency="GBP"))
++    assert b4["amount_usd"] == "1269999999.99"  # 999999999.99 * 1.27 = 1269999999.9873
++    _, b5, _ = call(srv, "POST", "/expenses", "u-a", w(amount="0.01", currency="USD"))
++    assert b5["amount_usd"] == "0.01"
++    _, b6, _ = call(srv, "POST", "/expenses", "u-a", w(amount="0.04", currency="GBP"))
++    assert b6["amount_usd"] == "0.05"  # 0.0508
++
++
++def test_SPEC_001_AC1_description_exact_unicode_and_extra_fields(srv):
++    desc = "  é" + "漢" * 497
++    assert len(desc) == 500
++    s, b, _ = call(srv, "POST", "/expenses", "u-a", w(description=desc, extra=1, id=99, status="approved"))
++    assert s == 201 and b["description"] == desc and b["status"] == "pending" and b["id"] != 99
++    _, g, _ = call(srv, "GET", "/expenses/%d" % b["id"], "u-a")
++    assert g == b
++
++
++def test_SPEC_001_AC1_non_json_content_type_and_ids_increase(srv):
++    ids = []
++    for _ in range(5):
++        s, b, _ = call(srv, "POST", "/expenses", "u-c", raw=json.dumps(OK).encode(), headers={"Content-Type": "text/plain"})
++        assert s == 201; ids.append(b["id"])
++    assert ids == sorted(set(ids))
++
++
++@pytest.mark.parametrize("amt", ["0.00", "-1.00", "1", "1.5", "1.505", "01.00", " 1.00", "1e2", "1000000000.00",
++                                 "1.00\n", "1.00 ", 12.5, None, True, [], {}, "+1.00", ".50", "1,00", "０.01", "١.00", "0.001", "00.00", "NaN", "", "1.0"])
++def test_SPEC_001_AC2_bad_amount(srv, amt):
++    before = call(srv, "GET", "/expenses", "u-a")[1]
++    s, b, _ = call(srv, "POST", "/expenses", "u-a", w(amount=amt))
++    assert s == 422 and b["error"]["code"] == "validation_error" and b["error"]["field"] == "amount"
++    assert isinstance(b["error"]["message"], str)
++    assert call(srv, "GET", "/expenses", "u-a")[1] == before
++
++
++def test_SPEC_001_AC2_missing_amount_and_boundaries(srv):
++    body = w(); del body["amount"]
++    assert call(srv, "POST", "/expenses", "u-a", body)[0] == 422
++    for a in ("0.01", "999999999.99", "0.10"):
++        assert call(srv, "POST", "/expenses", "u-a", w(amount=a))[0] == 201
++
++
++@pytest.mark.parametrize("kw,field", [
++    ({"currency": "usd"}, "currency"), ({"currency": "JPY"}, "currency"), ({"currency": ""}, "currency"),
++    ({"currency": None}, "currency"), ({"currency": 1}, "currency"), ({"currency": ["USD"]}, "currency"), ({"currency": "USD "}, "currency"),
++    ({"category": "Travel"}, "category"), ({"category": "food"}, "category"), ({"category": None}, "category"), ({"category": ["travel"]}, "category"), ({"category": "travel "}, "category"),
++    ({"description": ""}, "description"), ({"description": "   "}, "description"), ({"description": "\t\n"}, "description"),
++    ({"description": "  "}, "description"), ({"description": "a" * 501}, "description"), ({"description": "漢" * 501}, "description"),
++    ({"description": 5}, "description"), ({"description": None}, "description"), ({"description": ["a"]}, "description"),
++    ({"currency": "JPY", "category": "x", "description": ""}, "currency"),
++    ({"category": "x", "description": ""}, "category"),
++    ({"amount": "0.00", "currency": "JPY"}, "amount"),
++])
++def test_SPEC_001_AC3_field_errors(srv, kw, field):
++    before = call(srv, "GET", "/expenses", "u-a")[1]
++    raw = json.dumps(w(**kw)).encode()
++    s, b, _ = call(srv, "POST", "/expenses", "u-a", raw=raw)
++    assert s == 422 and b["error"]["code"] == "validation_error" and b["error"]["field"] == field
++    assert call(srv, "GET", "/expenses", "u-a")[1] == before
++
++
++def test_SPEC_001_AC3_lone_surrogate_description(srv):
++    # JSON escape of a lone surrogate; contract only bars empty/whitespace/length, so 201 or 422 both defensible; must not 500
++    raw = b'{"amount":"1.00","currency":"USD","category":"other","description":"\\ud800"}'
++    s, b, _ = call(srv, "POST", "/expenses", "u-a", raw=raw)
++    assert s in (201, 422), s
++
++
++@pytest.mark.parametrize("field", ["currency", "category", "description"])
++def test_SPEC_001_AC3_missing_field(srv, field):
++    body = w(); del body[field]
++    s, b, _ = call(srv, "POST", "/expenses", "u-a", body)
++    assert s == 422 and b["error"]["field"] == field
++
++
++@pytest.mark.parametrize("raw", [b"[]", b'"text"', b"not json", b"", b"null", b"5", b"true", b"{", b"\xff\xfe",
++                                 b"[" * 100000, b'{"amount":"1.00"} trailing'])
++def test_SPEC_001_AC3_non_object_body(srv, raw):
++    s, b, _ = call(srv, "POST", "/expenses", "u-a", raw=raw)
++    assert s == 422 and b["error"]["code"] == "validation_error" and b["error"]["field"] is None
++
++
++def test_SPEC_001_AC3_exactly_500_ok(srv):
++    assert call(srv, "POST", "/expenses", "u-a", w(description="a" * 500))[0] == 201
++    assert call(srv, "POST", "/expenses", "u-a", w(description=" " * 499 + "a"))[0] == 201
++
++
++@pytest.mark.parametrize("method,path", [("POST", "/expenses"), ("GET", "/expenses"), ("GET", "/expenses/1"),
++                                         ("GET", "/expenses/1/audit"), ("GET", "/expenses/999999/audit"), ("GET", "/expenses/abc")])
++@pytest.mark.parametrize("uid", [None, "", "U-A", "u-a ", "u-x", "U-a"])
++def test_SPEC_001_AC4_unauthenticated(srv, method, path, uid):
++    body = b"garbage" if method == "POST" else None
++    s, b, _ = call(srv, method, path, uid, raw=body)
++    assert s == 401 and b["error"]["code"] == "unauthenticated" and b["error"]["field"] is None
++
++
++def test_SPEC_001_AC4_health(srv):
++    s, b, r = call(srv, "GET", "/health")
++    assert s == 200 and b == {"status": "ok"} and r.getheader("Content-Type").startswith("application/json")
++    assert call(srv, "GET", "/health", "bogus")[:2] == (200, {"status": "ok"})
++
++
++def test_SPEC_001_AC4_query_string(srv):
++    assert call(srv, "GET", "/expenses?x=1", "u-a")[0] == 200
++    assert call(srv, "GET", "/expenses?x=1")[0] == 401
++
++
++def test_SPEC_001_AC5_isolation_and_order(srv):
++    ids = {"u-a": [], "u-b": []}
++    for i in range(6):
++        u = "u-a" if i % 2 else "u-b"
++        ids[u].append(call(srv, "POST", "/expenses", u, w(description="d%d" % i))[1]["id"])
++    for u in ids:
++        items = call(srv, "GET", "/expenses", u)[1]["items"]
++        got = [e["id"] for e in items]
++        assert got == sorted(got) and all(e["submitter_id"] == u for e in items)
++        assert set(ids[u]) <= set(got)
++    assert not (set(e["id"] for e in call(srv, "GET", "/expenses", "u-a")[1]["items"]) &
++                set(e["id"] for e in call(srv, "GET", "/expenses", "u-b")[1]["items"]))
++
++
++def test_SPEC_001_AC5_empty_list(tmp_path):
++    p, port = start(tmp_path, tmp_path / "e.db")
++    try:
++        s, b, _ = call(port, "GET", "/expenses", "u-c")
++        assert s == 200 and b == {"items": []}
++    finally:
++        p.terminate(); p.wait(10)
++
++
++@pytest.mark.parametrize("bad", ["abc", "0", "07", "1.0", "-1", "+1", "1e0", "", "%31", "99999999999999999999999",
++                                 "9223372036854775808", "9223372036854775807", "1/", "%D9%A3", "%201"])
++def test_SPEC_001_AC6_bad_ids(srv, bad):
++    s, b, _ = call(srv, "GET", "/expenses/" + bad, "u-a")
++    assert s == 404 and b["error"]["code"] == "not_found" and b["error"]["field"] is None
++
++
++def test_SPEC_001_AC6_visibility(srv):
++    _, e, _ = call(srv, "POST", "/expenses", "u-a", w())
++    i = e["id"]
++    assert call(srv, "GET", "/expenses/%d" % i, "u-a")[:2] == (200, e)
++    s, b, _ = call(srv, "GET", "/expenses/%d" % i, "u-b")
++    s2, b2, _ = call(srv, "GET", "/expenses/9999999", "u-b")
++    assert s == 404 and b["error"]["code"] == "not_found"
++    assert (s, b["error"]["code"], b["error"]["field"]) == (s2, b2["error"]["code"], b2["error"]["field"])
++
++
++def test_SPEC_001_AC7_audit(srv):
++    _, e, _ = call(srv, "POST", "/expenses", "u-a", w())
++    s, b, _ = call(srv, "GET", "/expenses/%d/audit" % e["id"], "u-a")
++    assert s == 200 and len(b["items"]) == 1
++    ev = b["items"][0]
++    assert {k: ev[k] for k in ev if k != "at"} == {"seq": 1, "event": "submitted", "actor_id": "u-a", "from_status": None, "to_status": "pending"}
++    assert set(ev) == {"seq", "event", "actor_id", "from_status", "to_status", "at"} and TS.match(ev["at"])
++    call(srv, "GET", "/expenses/%d" % e["id"], "u-a")
++    assert call(srv, "GET", "/expenses/%d/audit" % e["id"], "u-a")[1] == b
++    assert call(srv, "GET", "/expenses/%d/audit" % e["id"], "u-b")[0] == 404
++    assert call(srv, "GET", "/expenses/9999999/audit", "u-a")[0] == 404
++    assert call(srv, "GET", "/expenses/07/audit", "u-a")[0] == 404
++
++
++def test_SPEC_001_AC7_failed_submission_no_event(srv):
++    _, e, _ = call(srv, "POST", "/expenses", "u-a", w())
++    call(srv, "POST", "/expenses", "u-a", w(amount="0.00"))
++    _, e2, _ = call(srv, "POST", "/expenses", "u-a", w())
++    assert e2["id"] > e["id"]
++    assert len(call(srv, "GET", "/expenses/%d/audit" % e2["id"], "u-a")[1]["items"]) == 1
++
++
++def test_SPEC_001_AC1_persistence_across_restart(tmp_path):
++    p, port = start(tmp_path, tmp_path / "p.db")
++    try:
++        _, e, _ = call(port, "POST", "/expenses", "u-a", w())
++    finally:
++        p.terminate(); p.wait(10)
++    p, port = start(tmp_path, tmp_path / "p.db")
++    try:
++        assert call(port, "GET", "/expenses/%d" % e["id"], "u-a")[1] == e
++        assert len(call(port, "GET", "/expenses/%d/audit" % e["id"], "u-a")[1]["items"]) == 1
++        _, e2, _ = call(port, "POST", "/expenses", "u-a", w())
++        assert e2["id"] > e["id"]
++    finally:
++        p.terminate(); p.wait(10)
+diff --git a/tests/integration/test_http.py b/tests/integration/test_http.py
+new file mode 100644
+index 0000000..b53b89c
+--- /dev/null
++++ b/tests/integration/test_http.py
+@@ -0,0 +1,167 @@
++"""Integration tests: real service process over HTTP."""
++import json
++import os
++import re
++import socket
++import subprocess
++import sys
++import time
++
++import httpx
++import pytest
++
++ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")
++VALID = {"amount": "925.93", "currency": "EUR", "category": "travel", "description": "Train"}
++
++
++def free_port():
++    with socket.socket() as s:
++        s.bind(("127.0.0.1", 0))
++        return s.getsockname()[1]
++
++
++class Server:
++    def __init__(self, db):
++        self.db = str(db)
++        self.proc = None
++
++    def start(self):
++        self.port = free_port()
++        self.proc = subprocess.Popen(
++            [sys.executable, "-m", "app", "--port", str(self.port), "--db", self.db,
++             "--seed", "seed/org.json"], cwd=ROOT)
++        self.base = f"http://127.0.0.1:{self.port}"
++        deadline = time.time() + 10
++        while time.time() < deadline:
++            try:
++                if httpx.get(self.base + "/health", timeout=1).status_code == 200:
++                    return self
++            except httpx.HTTPError:
++                time.sleep(0.1)
++        raise RuntimeError("service did not start")
++
++    def stop(self):
++        if self.proc:
++            self.proc.terminate()
++            self.proc.wait(10)
++            self.proc = None
++
++    def req(self, method, path, user=None, **kw):
++        h = {"X-User-Id": user} if user is not None else {}
++        return httpx.request(method, self.base + path, headers=h, timeout=5, **kw)
++
++
++@pytest.fixture(scope="module")
++def srv(tmp_path_factory):
++    s = Server(tmp_path_factory.mktemp("db") / "t.db").start()
++    yield s
++    s.stop()
++
++
++def err_of(r, status, code, field):
++    assert r.status_code == status
++    assert r.headers["content-type"].startswith("application/json")
++    e = r.json()["error"]
++    assert e["code"] == code and e["field"] == field and isinstance(e["message"], str)
++
++
++def test_SPEC_001_AC1_submit_valid(srv):
++    prev = 0
++    for user, amount, cur, usd in [("u-emp-01", "925.93", "EUR", "1000.00"),
++                                   ("u-emp-02", "10.05", "INR", "0.12")]:
++        r = srv.req("POST", "/expenses", user,
++                    json=dict(VALID, amount=amount, currency=cur, extra="ignored"))
++        assert r.status_code == 201
++        e = r.json()
++        assert e["amount"] == amount and e["currency"] == cur and e["category"] == "travel"
++        assert e["description"] == "Train" and e["submitter_id"] == user
++        assert e["status"] == "pending" and e["amount_usd"] == usd
++        assert isinstance(e["id"], int) and e["id"] > prev
++        assert TS_RE.match(e["created_at"])
++        prev = e["id"]
++
++
++def test_SPEC_001_AC2_invalid_amount_http(srv):
++    before = srv.req("GET", "/expenses", "u-emp-03").json()
++    for amount in ["0.00", "-1.00", "1", "1.505", "01.00", "1e2", "1000000000.00", 12.5, None]:
++        err_of(srv.req("POST", "/expenses", "u-emp-03", json=dict(VALID, amount=amount)),
++               422, "validation_error", "amount")
++    assert srv.req("GET", "/expenses", "u-emp-03").json() == before
++
++
++def test_SPEC_001_AC3_other_fields_and_body_http(srv):
++    err_of(srv.req("POST", "/expenses", "u-emp-03", json=dict(VALID, currency="usd")),
++           422, "validation_error", "currency")
++    err_of(srv.req("POST", "/expenses", "u-emp-03", json=dict(VALID, category="Travel")),
++           422, "validation_error", "category")
++    err_of(srv.req("POST", "/expenses", "u-emp-03", json=dict(VALID, description="x" * 501)),
++           422, "validation_error", "description")
++    err_of(srv.req("POST", "/expenses", "u-emp-03",
++                   json=dict(VALID, currency="x", description="")),
++           422, "validation_error", "currency")
++    for content in [b"[]", b'"text"', b"nope"]:
++        err_of(srv.req("POST", "/expenses", "u-emp-03", content=content),
++               422, "validation_error", None)
++    ok = srv.req("POST", "/expenses", "u-emp-03", json=dict(VALID, description="é" * 500))
++    assert ok.status_code == 201 and ok.json()["description"] == "é" * 500
++    assert len(srv.req("GET", "/expenses", "u-emp-03").json()["items"]) == 1
++
++
++def test_SPEC_001_AC4_unauthenticated_http(srv):
++    for user in [None, "", "U-EMP-01", "nobody"]:
++        for method, path, kw in [("POST", "/expenses", {"content": b"junk"}),
++                                 ("GET", "/expenses", {}), ("GET", "/expenses/999", {}),
++                                 ("GET", "/expenses/1/audit", {})]:
++            err_of(srv.req(method, path, user, **kw), 401, "unauthenticated", None)
++    r = srv.req("GET", "/health")
++    assert r.status_code == 200 and r.json() == {"status": "ok"}
++
++
++def test_SPEC_001_AC5_list_http(srv):
++    a = srv.req("POST", "/expenses", "u-emp-04", json=VALID).json()
++    srv.req("POST", "/expenses", "u-emp-05", json=VALID)
++    b = srv.req("POST", "/expenses", "u-emp-04", json=VALID).json()
++    r = srv.req("GET", "/expenses", "u-emp-04")
++    assert r.status_code == 200 and r.json() == {"items": [a, b]}
++    assert all(e["submitter_id"] == "u-emp-05"
++               for e in srv.req("GET", "/expenses", "u-emp-05").json()["items"])
++    assert srv.req("GET", "/expenses", "u-emp-08").json() == {"items": []}
++
++
++def test_SPEC_001_AC6_read_http(srv):
++    e = srv.req("POST", "/expenses", "u-emp-06", json=VALID).json()
++    r = srv.req("GET", f"/expenses/{e['id']}", "u-emp-06")
++    assert r.status_code == 200 and r.json() == e
++    for user, path in [("u-emp-07", f"/expenses/{e['id']}"), ("u-emp-06", "/expenses/999999"),
++                       ("u-emp-06", "/expenses/abc"), ("u-emp-06", "/expenses/0"),
++                       ("u-emp-06", f"/expenses/0{e['id']}")]:
++        err_of(srv.req("GET", path, user), 404, "not_found", None)
++
++
++def test_SPEC_001_AC7_audit_http(srv):
++    e = srv.req("POST", "/expenses", "u-emp-07", json=VALID).json()
++    srv.req("POST", "/expenses", "u-emp-07", json=dict(VALID, amount="bad"))
++    r = srv.req("GET", f"/expenses/{e['id']}/audit", "u-emp-07")
++    assert r.status_code == 200
++    items = r.json()["items"]
++    assert len(items) == 1 and TS_RE.match(items[0]["at"])
++    assert {k: v for k, v in items[0].items() if k != "at"} == {
++        "seq": 1, "event": "submitted", "actor_id": "u-emp-07",
++        "from_status": None, "to_status": "pending"}
++    err_of(srv.req("GET", f"/expenses/{e['id']}/audit", "u-emp-08"), 404, "not_found", None)
++    err_of(srv.req("GET", "/expenses/999999/audit", "u-emp-07"), 404, "not_found", None)
++
++
++def test_SPEC_001_AC5_persists_across_restart(tmp_path):
++    s = Server(tmp_path / "p.db").start()
++    try:
++        e = s.req("POST", "/expenses", "u-emp-01", json=VALID).json()
++    finally:
++        s.stop()
++    s = Server(tmp_path / "p.db").start()
++    try:
++        assert s.req("GET", "/expenses", "u-emp-01").json() == {"items": [e]}
++        assert len(s.req("GET", f"/expenses/{e['id']}/audit", "u-emp-01").json()["items"]) == 1
++    finally:
++        s.stop()

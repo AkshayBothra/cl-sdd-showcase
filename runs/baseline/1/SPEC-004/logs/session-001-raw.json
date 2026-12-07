@@ -1,0 +1,109 @@
+{
+  "duration_api_ms": 78936,
+  "stop_reason": "end_turn",
+  "session_id": "b519890d-9cf6-458d-944f-459adc1e44f7",
+  "total_cost_usd": 0.3658452,
+  "usage": {
+    "input_tokens": 26,
+    "cache_creation_input_tokens": 46903,
+    "cache_read_input_tokens": 522612,
+    "output_tokens": 12592,
+    "output_tokens_details": {
+      "thinking_tokens": 1573
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 46903,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 615,
+        "cache_read_input_tokens": 63248,
+        "cache_creation_input_tokens": 3141,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 3141
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 26,
+      "outputTokens": 12592,
+      "cacheReadInputTokens": 522612,
+      "cacheCreationInputTokens": 46903,
+      "webSearchRequests": 0,
+      "costUSD": 0.3658452,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 1573,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 46903,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01MnyAxSuaxpNTUBSRTjyRK7",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-c06b8d90; wc -l app/*.py tests/*.py; ls tests/characterization; cat app/logic.py app/server.py; cat seed/*.json | head -80; cat specs/SPEC-004/Appendix-D* | cut -c1-600"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 20,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-004 is implemented, and `python -m pytest` passes: 324 tests, about 2m48s. The delta contract (`contracts/SPEC-004-delta.md`) is binding and I followed it. I haven't committed anything.\n\n- **Code (`app/server.py`):** Each expense now carries `approvals_required` and `approvals`. `approvals_required` is fixed at submission by comparing the exact USD amount, not the rounded one, to the seed's `two_level_threshold_usd`. Approve follows the \u00a7E4 table:\n  - **First approval:** a first approval by a within-limit approver keeps the expense `pending`, records the approver, and hands it to their manager. It writes a `first_approval` event.\n  - **Final approval:** the second approval sets `approved`.\n  - **Escalation:** an escalation is never counted as an approval.\n  - **No manager:** a within-limit first approver with no manager gets `403`, and nothing changes.\n  - **Migration:** the two new columns are added by migration with defaults.\n- **New tests:** `tests/test_spec004.py` covers AC1\u2013AC7.\n- **Updated characterization tests:** 12 existing tests had locked \"one approval finalises a large expense\" or the old Expense shape, so I changed them. They are listed with reasons in `tests/characterization/CHANGED-BY-SPEC-004.md`. I added a parametrized `test_two_approvals_finalise_large_amount` for the large-amount cases that moved out of the single-approval test.\n- **Behavior change to expect:** with the shipped seed, `u-ceo` has no manager. An expense over `u-vp-ops`'s `20000.00` limit therefore can't be approved, and the CEO can only reject it. The spec's edge cases note this as a known consequence. The old tests that expected the CEO to approve now expect `403`.",
+  "ttft_ms": 1833,
+  "type": "result",
+  "duration_ms": 541582,
+  "uuid": "3dd6e460-a552-4ff3-b504-3a0e3a1a1744",
+  "ttft_stream_ms": 1260,
+  "time_to_request_ms": 332,
+  "first_content_frame_ms": 1261,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

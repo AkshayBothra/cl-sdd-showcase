@@ -1,0 +1,2 @@
+cl-sdd verify: suite(s) failed or timed out: integration; verdict forced to Fail (agent said Fail)
+SPEC-003: verifier verdict Fail (white-box)

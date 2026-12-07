@@ -1,0 +1,11 @@
+{
+  "arm": "clsdd",
+  "spec": "SPEC-003",
+  "cycles": 2,
+  "cap": 2,
+  "passed": false,
+  "verify_flags": [],
+  "final_trace_exit": 0,
+  "final_verdict": "Fail",
+  "commit": "f76ae40525125cc4dddfc6e4afd90a69aa20fc3e"
+}

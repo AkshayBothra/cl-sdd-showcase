@@ -1,0 +1,12 @@
+# Manual acceptance script — SPEC-001
+
+Setup: from the service root run `python -m app --port 8080 --db /tmp/x.db --seed seed/org.json`. Wait until `curl localhost:8080/health` returns `{"status":"ok"}`. Below, `U1` and `U2` are two different seeded user ids, and `H1` stands for `-H "X-User-Id: U1"`.
+
+1. **AC1** — `curl -i -X POST localhost:8080/expenses H1 -d '{"amount":"925.93","currency":"EUR","category":"travel","description":"Train to Lyon"}'`. Expect 201, `status` "pending", `submitter_id` U1, `amount_usd` "1000.00", and the other fields equal to the request. Repeat with `"10.05"` INR and expect `"0.12"`. Repeat once more and expect a larger `id`.
+2. **AC2** — POST the same body with `amount` each of `"0.00"`, `"1"`, `"1.505"`, `"01.00"`, `" 1.00"`, `"1e2"`, `"1000000000.00"` and the number `12.5`. Expect 422 with `error.code` "validation_error" and `error.field` "amount" each time. `GET /expenses` as U1 must be unchanged.
+3. **AC3** — POST with `currency` "usd", then with `category` "Travel", then with `description` "" (or 501 characters). Expect 422 and `field` "currency", "category" and "description" respectively. Send `[]` and `not json` as the body and expect `field` null. Send two invalid fields at once and expect the first in the order amount, currency, category, description. Confirm nothing is stored.
+4. **AC4** — Call POST /expenses, GET /expenses, GET /expenses/1 and GET /expenses/1/audit with the header missing, empty, `U-EMP-01` (wrong case), or padded with spaces, including with an invalid body. Expect 401 "unauthenticated" with `field` null each time. `GET /health` with no header returns 200 `{"status":"ok"}`.
+5. **AC5** — Submit expenses as U1 and as U2. `GET /expenses` as each user shows only their own, in ascending id order. A seeded user with no expenses gets `{"items":[]}`.
+6. **AC6** — As U1, `GET /expenses/<id>` returns the same object as the 201 response. As U2 the same id returns 404 "not_found". `GET /expenses/abc`, `/0`, `/07` and a non-existent id each return 404.
+7. **AC7** — As U1, `GET /expenses/<id>/audit` returns 200 with exactly one item: seq 1, event "submitted", actor_id U1, from_status null, to_status "pending", and a timestamp ending in Z. As U2, or for an unknown id, expect 404. After a failed POST, confirm no new expense or event exists.
+8. **Persistence** — Stop and restart with the same `--db`. Expenses and audit events are still returned, and new ids continue to increase.

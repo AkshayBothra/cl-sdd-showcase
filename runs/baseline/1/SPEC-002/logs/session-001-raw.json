@@ -1,0 +1,123 @@
+{
+  "duration_api_ms": 72466,
+  "stop_reason": "end_turn",
+  "session_id": "d00a985b-b831-45a1-8658-4bd25d2d8b7d",
+  "total_cost_usd": 0.30631120000000006,
+  "usage": {
+    "input_tokens": 22,
+    "cache_creation_input_tokens": 35880,
+    "cache_read_input_tokens": 394972,
+    "output_tokens": 12325,
+    "output_tokens_details": {
+      "thinking_tokens": 574
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 35880,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 421,
+        "cache_read_input_tokens": 55244,
+        "cache_creation_input_tokens": 122,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 122
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 22,
+      "outputTokens": 12325,
+      "cacheReadInputTokens": 394972,
+      "cacheCreationInputTokens": 35880,
+      "webSearchRequests": 0,
+      "costUSD": 0.30631120000000006,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 574,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 35880,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01NhkUHqwWoakKaWdQMtaPbg",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-c06b8d90; wc -c contracts/* specs/SPEC-002/* app/*.py tests/*.py seed/*; git log --stat --oneline | head -30"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01XsKmF5Fc4fUZdCxyAzbqX4",
+      "tool_input": {
+        "command": "cat > tests/test_approvals.py <<'EOF'\nimport pytest\n\nfrom test_api import Svc, GOOD  # noqa: F401\n\n\n@pytest.fixture(scope=\"module\")\ndef svc(tmp_path_factory):\n    s = Svc(str(tmp_path_factory.mktemp(\"a\") / \"t.db\"))\n    yield s\n    s.stop()\n\n\ndef sub(svc, uid, amount=\"100.00\", cur=\"USD\"):\n    st, e = svc.req(\"POST\", \"/expenses\", uid, dict(GOOD, amount=amount, currency=cur))\n    assert st == 201\n    return e\n\n\ndef snap(svc, eid, uid=\"u-ceo\"):\n    return svc.req(\"GET\", \"/expenses/%d\" % eid, uid), svc.req(\"GET\", \"/expenses/%d/audit\" % eid, uid)\n\n\ndef test_submit_fields(svc):\n    e = sub(svc, \"u-emp-01\")\n    assert e[\"current_approver_id\"] == \"u-mgr-eng\" and e[\"rejection_reason\"] is None\n    ev = svc.req(\"GET\", \"/expenses/%d/audit\" % e[\"id\"], \"u-emp-01\")[1][\"items\"][0]\n    assert ev[\"assigned_to\"] == \"u-mgr-eng\" and ev[\"reason\"] is None\n    ids = [x[\"id\"] for x in svc.req(\"GET\", \"/approvals\", \"u-mgr-eng\")[1][\"items\"]]\n    assert e[\"id\"] in ids and ids == sorted(ids)\n    top = sub(svc, \"u-ceo\")\n    assert top[\"current_approver_id\"] is None\n    assert svc.req(\"GET\", \"/approvals\", \"u-emp-01\")[1] == {\"items\": []}\n    assert svc.req(\"GET\", \"/approvals\")[0] == 401\n\n\ndef test_approve_within_limit_and_equal(svc):\n    e = sub(svc, \"u-emp-01\", \"5000.00\")\n    st, r = svc.req(\"POST\", \"/expenses/%d/approve\" % e[\"id\"], \"u-mgr-eng\")\n    assert st == 200 and r[\"status\"] == \"approved\" and r[\"current_approver_id\"] is None\n    ev = svc.req(\"GET\", \"/expenses/%d/audit\" % e[\"id\"], \"u-emp-01\")[1][\"items\"][-1]\n    assert (ev[\"seq\"], ev[\"event\"], ev[\"actor_id\"], ev[\"from_status\"], ev[\"to_status\"], ev[\"assigned_to\"]) == \\\n        (2, \"approved\", \"u-mgr-eng\", \"pending\", \"approved\", None)\n    assert e[\"id\"] not in [x[\"id\"] for x in svc.req(\"GET\", \"/approvals\", \"u-mgr-eng\")[1][\"items\"]]\n\n\ndef test_escalation_chain(svc):\n    e = sub(svc, \"u-emp-01\", \"6000.00\")\n    i = e[\"id\"]\n    st, r = svc.req(\"POST\", \"/expenses/%d/approve\" % i, \"u-mgr-eng\")\n    assert st == 200 and r[\"status\"] == \"pending\" and r[\"current_approver_id\"] == \"u-vp-ops\"\n    # already escalated manager, and higher manager not reached\n    assert svc.req(\"POST\", \"/expenses/%d/approve\" % i, \"u-mgr-eng\")[0] == 403\n    assert svc.req(\"POST\", \"/expenses/%d/approve\" % i, \"u-ceo\")[0] == 403\n    assert svc.req(\"POST\", \"/expenses/%d/approve\" % i, \"u-vp-ops\")[1][\"status\"] == \"approved\"\n    evs = svc.req(\"GET\", \"/expenses/%d/audit\" % i, \"u-ceo\")[1][\"items\"]\n    assert [(x[\"event\"], x[\"assigned_to\"]) for x in evs] == \\\n        [(\"submitted\", \"u-mgr-eng\"), (\"escalated\", \"u-vp-ops\"), (\"approved\", None)]\n    ats = [x[\"at\"] for x in evs]\n    assert ats == sorted(ats)\n\n\ndef test_exact_amount_over_limit_escalates(svc):\n    # 4629.63 EUR = 5000.0004 USD > 5000.00 although displayed 5000.00\n    e = sub(svc, \"u-emp-01\", \"4629.63\", \"EUR\")\n    assert e[\"amount_usd\"] == \"5000.00\"\n    r = svc.req(\"POST\", \"/expenses/%d/approve\" % e[\"id\"], \"u-mgr-eng\")[1]\n    assert r[\"status\"] == \"pending\" and r[\"current_approver_id\"] == \"u-vp-ops\"\n\n\ndef test_zero_limit_and_top_without_manager(svc):\n    e = sub(svc, \"u-emp-06\", \"1.00\")\n    assert e[\"current_approver_id\"] == \"u-mgr-zero\"\n    r = svc.req(\"POST\", \"/expenses/%d/approve\" % e[\"id\"], \"u-mgr-zero\")[1]\n    assert r[\"current_approver_id\"] == \"u-mgr-eng\"\n    e = sub(svc, \"u-vp-ops\", \"200000.00\")\n    assert e[\"current_approver_id\"] == \"u-ceo\"\n    before = snap(svc, e[\"id\"])\n    st, b = svc.req(\"POST\", \"/expenses/%d/approve\" % e[\"id\"], \"u-ceo\")\n    assert st == 403 and b[\"error\"][\"code\"] == \"forbidden\" and b[\"error\"][\"field\"] is None\n    assert snap(svc, e[\"id\"]) == before\n    assert svc.req(\"POST\", \"/expenses/%d/reject\" % e[\"id\"], \"u-ceo\", {\"reason\": \"too much\"})[1][\"status\"] == \"rejected\"\n\n\ndef test_reject(svc):\n    e = sub(svc, \"u-emp-01\", \"9000.00\")\n    i = e[\"id\"]\n    before = snap(svc, i)\n    for body, field in (({}, \"reason\"), ({\"reason\": \"\"}, \"reason\"), ({\"reason\": \"  \"}, \"reason\"),\n                        ({\"reason\": 3}, \"reason\"), ({\"reason\": \"x\" * 501}, \"reason\")):\n        st, b = svc.req(\"POST\", \"/expenses/%d/reject\" % i, \"u-mgr-eng\", body)\n        assert st == 422 and b[\"error\"][\"field\"] == field\n    for raw in (b\"\", b\"nope\", b\"[]\"):\n        st, b = svc.req(\"POST\", \"/expenses/%d/reject\" % i, \"u-mgr-eng\", raw=raw)\n        assert st == 422 and b[\"error\"][\"field\"] is None\n    assert snap(svc, i) == before\n    st, r = svc.req(\"POST\", \"/expenses/%d/reject\" % i, \"u-mgr-eng\", {\"reason\": \" too big \"})\n    assert st == 200 and r[\"status\"] == \"rejected\" and r[\"current_approver_id\"] is None\n    assert r[\"rejection_reason\"] == \" too big \"\n    ev = svc.req(\"GET\", \"/expenses/%d/audit\" % i, \"u-emp-01\")[1][\"items\"][-1]\n    assert ev[\"event\"] == \"rejected\" and ev[\"reason\"] == \" too big \" and ev[\"assigned_to\"] is None\n    # final\n    for act in (\"approve\", \"reject\"):\n        st, b = svc.req(\"POST\", \"/expenses/%d/%s\" % (i, act), \"u-mgr-eng\", {\"reason\": \"again\"})\n        assert st == 409 and b[\"error\"][\"code\"] == \"invalid_state\"\n        assert svc.req(\"POST\", \"/expenses/%d/%s\" % (i, act), \"u-emp-01\", {\"reason\": \"x\"})[0] == 403\n\n\ndef test_check_order(svc):\n    e = sub(svc, \"u-emp-01\")\n    i = e[\"id\"]\n    # submitter beats validation; non-approver beats validation\n    assert svc.req(\"POST\", \"/expenses/%d/reject\" % i, \"u-emp-01\", raw=b\"x\")[0] == 403\n    assert svc.req(\"POST\", \"/expenses/%d/reject\" % i, \"u-vp-ops\", raw=b\"x\")[0] == 403\n    assert svc.req(\"POST\", \"/expenses/%d/approve\" % i, \"u-emp-01\")[0] == 403\n    # invisible\n    for uid in (\"u-emp-02\", \"u-mgr-fin\", \"u-emp-05\"):\n        st, b = svc.req(\"POST\", \"/expenses/%d/approve\" % i, uid)\n        assert st == 404 and b[\"error\"][\"code\"] == \"not_found\"\n        assert svc.req(\"GET\", \"/expenses/%d\" % i, uid)[0] == 404\n        assert svc.req(\"GET\", \"/expenses/%d/audit\" % i, uid)[0] == 404\n    for bad in (\"abc\", \"0\", \"07\", \"9999\"):\n        assert svc.req(\"POST\", \"/expenses/%s/approve\" % bad, \"u-ceo\")[0] == 404\n    assert svc.req(\"POST\", \"/expenses/%d/approve\" % i)[0] == 401\n    # chain visibility, but list only own\n    for uid in (\"u-mgr-eng\", \"u-vp-ops\", \"u-ceo\"):\n        assert svc.req(\"GET\", \"/expenses/%d\" % i, uid)[0] == 200\n        assert svc.req(\"GET\", \"/expenses/%d/audit\" % i, uid)[0] == 200\n    assert i not in [x[\"id\"] for x in svc.req(\"GET\", \"/expenses\", \"u-ceo\")[1][\"items\"]]\n\n\ndef test_no_manager_expense_unapprovable(svc):\n    e = sub(svc, \"u-ceo\")\n    for uid in (\"u-ceo\", \"u-vp-ops\"):\n        assert svc.req(\"POST\", \"/expenses/%d/approve\" % e[\"id\"], uid)[0] in (403, 404)\n    assert svc.req(\"POST\", \"/expenses/%d/approve\" % e[\"id\"], \"u-emp-01\")[0] == 404\n\n\ndef test_restart_keeps_approvals(tmp_path):\n    s = Svc(str(tmp_path / \"r.db\"))\n    try:\n        e = sub(s, \"u-emp-01\", \"6000.00\")\n        s.req(\"POST\", \"/expenses/%d/approve\" % e[\"id\"], \"u-mgr-eng\")\n        s.stop()\n        s.start()\n        assert s.req(\"GET\", \"/expenses/%d\" % e[\"id\"], \"u-emp-01\")[1][\"current_approver_id\"] == \"u-vp-ops\"\n        assert len(s.req(\"GET\", \"/approvals\", \"u-vp-ops\")[1][\"items\"]) == 1\n    finally:\n        s.stop()\nEOF\npython -m pytest -q 2>&1 | tail -15"
+      }
+    },
+    {
+      "tool_name": "PowerShell",
+      "tool_use_id": "toolu_012LWdyC9hJncyZt8K3UZKme",
+      "tool_input": {
+        "command": "python -m pytest -q 2>&1 | Select-Object -Last 20"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 13,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-002 (approvals) is implemented, and all 37 tests pass. That includes the existing SPEC-001 tests and the new ones in `tests/test_approvals.py`.\n\n- **Contract:** I followed `contracts/api.md` and `contracts/SPEC-002-delta.md`. The copy in `specs/SPEC-002/contract-delta.md` is identical.\n- **Endpoints:** I added `POST /expenses/{id}/approve`, `POST /expenses/{id}/reject` and `GET /approvals`.\n- **Behaviour:** Submission now sets `current_approver_id` to the submitter's manager. Visibility now covers the submitter and everyone in their management chain. Approving over a user's limit escalates to their manager, and the limit check uses the exact USD amount. The contract's check order for approve and reject is followed. Audit events now carry `assigned_to` and `reason`.\n- **Existing databases:** `init_db` adds the new columns to an existing `--db` file and fills them in for pending expenses. The fill-in is my own addition, since the contract doesn't cover migration.\n- **Code changes:** They are in `app/server.py`, plus a new `validate_reason` in `app/logic.py`.\n\nI haven't committed anything.",
+  "ttft_ms": 2184,
+  "type": "result",
+  "duration_ms": 82495,
+  "uuid": "ae7c4c91-a640-4bd9-af0a-4124530727ca",
+  "ttft_stream_ms": 1862,
+  "time_to_request_ms": 653,
+  "first_content_frame_ms": 1863,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

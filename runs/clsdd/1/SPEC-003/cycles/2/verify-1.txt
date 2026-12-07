@@ -1,0 +1,1 @@
+SPEC-003: verifier verdict Fail (white-box)

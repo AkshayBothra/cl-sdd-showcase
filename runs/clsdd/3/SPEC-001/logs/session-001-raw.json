@@ -1,0 +1,123 @@
+{
+  "duration_api_ms": 110529,
+  "stop_reason": "end_turn",
+  "session_id": "dd1846f9-3662-409a-8247-0cdf8e76bf7d",
+  "total_cost_usd": 0.41820740000000006,
+  "usage": {
+    "input_tokens": 24,
+    "cache_creation_input_tokens": 42592,
+    "cache_read_input_tokens": 542514,
+    "output_tokens": 19354,
+    "output_tokens_details": {
+      "thinking_tokens": 1465
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 42592,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 685,
+        "cache_read_input_tokens": 59093,
+        "cache_creation_input_tokens": 1087,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1087
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 24,
+      "outputTokens": 19354,
+      "cacheReadInputTokens": 542514,
+      "cacheCreationInputTokens": 42592,
+      "webSearchRequests": 0,
+      "costUSD": 0.41820740000000006,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 1465,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 42592,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01XdroLbKuM37xM8Eczhs2a1",
+      "tool_input": {
+        "command": "cat > app/money.py <<'EOF'\n\"\"\"Money parsing and USD conversion (contracts/api.md section 6). No floats.\"\"\"\nimport re\nfrom decimal import Decimal, ROUND_HALF_UP\n\nCURRENCIES = (\"USD\", \"EUR\", \"GBP\", \"INR\")\n_MONEY_RE = re.compile(r\"(0|[1-9][0-9]{0,8})\\.[0-9]{2}\")\n_CENT = Decimal(\"0.01\")\n\n\ndef parse_money(value):\n    \"\"\"Return Decimal for a valid money string, else None.\"\"\"\n    if not isinstance(value, str) or not _MONEY_RE.fullmatch(value):\n        return None\n    return Decimal(value)\n\n\ndef is_valid_amount(value):\n    d = parse_money(value)\n    return d is not None and d > 0\n\n\ndef format_money(d):\n    return format(d.quantize(_CENT, rounding=ROUND_HALF_UP), \"f\")\n\n\ndef amount_usd(amount, rate):\n    \"\"\"Display USD: exact product rounded ROUND_HALF_UP to two places.\"\"\"\n    return format_money(Decimal(amount) * Decimal(rate))\nEOF\ncat > app/store.py <<'EOF'\n\"\"\"SQLite persistence for expenses and their audit events.\"\"\"\nimport sqlite3\nimport threading\nfrom datetime import datetime, timezone\n\n_SCHEMA = \"\"\"\nCREATE TABLE IF NOT EXISTS expenses (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  submitter_id TEXT NOT NULL,\n  amount TEXT NOT NULL,\n  currency TEXT NOT NULL,\n  category TEXT NOT NULL,\n  description TEXT NOT NULL,\n  status TEXT NOT NULL,\n  created_at TEXT NOT NULL\n);\nCREATE TABLE IF NOT EXISTS events (\n  expense_id INTEGER NOT NULL REFERENCES expenses(id),\n  seq INTEGER NOT NULL,\n  event TEXT NOT NULL,\n  actor_id TEXT NOT NULL,\n  from_status TEXT,\n  to_status TEXT NOT NULL,\n  at TEXT NOT NULL,\n  PRIMARY KEY (expense_id, seq)\n);\n\"\"\"\n\nMAX_ID = 2**63 - 1\n\n\ndef now():\n    return datetime.now(timezone.utc).strftime(\"%Y-%m-%dT%H:%M:%S.%fZ\")\n\n\nclass Store:\n    def __init__(self, path):\n        self._lock = threading.Lock()\n        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)\n        self._db.row_factory = sqlite3.Row\n        self._db.executescript(_SCHEMA)\n\n    def create_expense(self, submitter, amount, currency, category, description):\n        ts = now()\n        with self._lock:\n            self._db.execute(\"BEGIN IMMEDIATE\")\n            try:\n                cur = self._db.execute(\n                    \"INSERT INTO expenses (submitter_id, amount, currency, category,\"\n                    \" description, status, created_at) VALUES (?,?,?,?,?,?,?)\",\n                    (submitter, amount, currency, category, description, \"pending\", ts),\n                )\n                eid = cur.lastrowid\n                self._db.execute(\n                    \"INSERT INTO events VALUES (?,?,?,?,?,?,?)\",\n                    (eid, 1, \"submitted\", submitter, None, \"pending\", ts),\n                )\n                self._db.execute(\"COMMIT\")\n            except Exception:\n                self._db.execute(\"ROLLBACK\")\n                raise\n            return self._row(self._db.execute(\"SELECT * FROM expenses WHERE id=?\", (eid,)))\n\n    @staticmethod\n    def _row(cur):\n        r = cur.fetchone()\n        return dict(r) if r else None\n\n    def get_expense(self, eid):\n        if eid > MAX_ID:\n            return None\n        with self._lock:\n            return self._row(self._db.execute(\"SELECT * FROM expenses WHERE id=?\", (eid,)))\n\n    def list_expenses(self, submitter):\n        with self._lock:\n            rows = self._db.execute(\n                \"SELECT * FROM expenses WHERE submitter_id=? ORDER BY id\", (submitter,)\n            ).fetchall()\n        return [dict(r) for r in rows]\n\n    def events(self, eid):\n        with self._lock:\n            rows = self._db.execute(\n                \"SELECT seq, event, actor_id, from_status, to_status, at FROM events\"\n                \" WHERE expense_id=? ORDER BY seq\", (eid,)\n            ).fetchall()\n        return [dict(r) for r in rows]\nEOF\ncat > app/server.py <<'EOF'\n\"\"\"HTTP layer implementing contracts/api.md (stdlib only).\"\"\"\nimport json\nimport re\nfrom http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n\nfrom . import money\nfrom .store import Store\n\nCATEGORIES = (\"travel\", \"meals\", \"lodging\", \"supplies\", \"software\", \"other\")\n_ID_RE = re.compile(r\"[1-9][0-9]*\")\n\n\nclass ApiError(Exception):\n    def __init__(self, status, code, message, field=None):\n        self.status, self.code, self.message, self.field = status, code, message, field\n\n\ndef validate_body(body):\n    \"\"\"Return a cleaned dict or raise ApiError(422).\"\"\"\n    def bad(field, msg):\n        return ApiError(422, \"validation_error\", msg, field)\n\n    if not isinstance(body, dict):\n        raise bad(None, \"body must be a JSON object\")\n    if not money.is_valid_amount(body.get(\"amount\")):\n        raise bad(\"amount\", \"amount must be a string > 0 with exactly two decimal places\")\n    if body.get(\"currency\") not in money.CURRENCIES or not isinstance(body.get(\"currency\"), str):\n        raise bad(\"currency\", \"currency must be one of USD, EUR, GBP, INR\")\n    if not isinstance(body.get(\"category\"), str) or body[\"category\"] not in CATEGORIES:\n        raise bad(\"category\", \"category is not allowed\")\n    d = body.get(\"description\")\n    if not isinstance(d, str) or not 1 <= len(d) <= 500 or d.isspace():\n        raise bad(\"description\", \"description must be 1-500 characters, not only whitespace\")\n    return {k: body[k] for k in (\"amount\", \"currency\", \"category\", \"description\")}\n\n\nclass Service:\n    def __init__(self, store, users, fx):\n        self.store, self.users, self.fx = store, users, fx\n\n    def expense_view(self, e):\n        return {\n            \"id\": e[\"id\"],\n            \"submitter_id\": e[\"submitter_id\"],\n            \"amount\": e[\"amount\"],\n            \"currency\": e[\"currency\"],\n            \"amount_usd\": money.amount_usd(e[\"amount\"], self.fx[e[\"currency\"]]),\n            \"category\": e[\"category\"],\n            \"description\": e[\"description\"],\n            \"status\": e[\"status\"],\n            \"created_at\": e[\"created_at\"],\n        }\n\n    def _visible(self, caller, raw_id):\n        if not _ID_RE.fullmatch(raw_id):\n            raise ApiError(404, \"not_found\", \"expense not found\")\n        e = self.store.get_expense(int(raw_id))\n        if e is None or e[\"submitter_id\"] != caller:\n            raise ApiError(404, \"not_found\", \"expense not found\")\n        return e\n\n    def handle(self, method, path, headers, raw_body):\n        \"\"\"Return (status, dict).\"\"\"\n        path = path.split(\"?\", 1)[0]\n        if method == \"GET\" and path == \"/health\":\n            return 200, {\"status\": \"ok\"}\n        caller = headers.get(\"X-User-Id\")\n        if not caller or caller not in self.users:\n            raise ApiError(401, \"unauthenticated\", \"missing or unknown X-User-Id\")\n        if path == \"/expenses\" and method == \"POST\":\n            try:\n                body = json.loads(raw_body.decode(\"utf-8\"))\n            except (ValueError, UnicodeDecodeError):\n                body = None\n            v = validate_body(body)\n            e = self.store.create_expense(caller, v[\"amount\"], v[\"currency\"],\n                                          v[\"category\"], v[\"description\"])\n            return 201, self.expense_view(e)\n        if path == \"/expenses\" and method == \"GET\":\n            return 200, {\"items\": [self.expense_view(e) for e in self.store.list_expenses(caller)]}\n        m = re.fullmatch(r\"/expenses/([^/]*)(/audit)?\", path)\n        if m and method == \"GET\":\n            e = self._visible(caller, m.group(1))\n            if m.group(2):\n                return 200, {\"items\": self.store.events(e[\"id\"])}\n            return 200, self.expense_view(e)\n        raise ApiError(404, \"not_found\", \"no such resource\")\n\n\ndef make_handler(service):\n    class Handler(BaseHTTPRequestHandler):\n        protocol_version = \"HTTP/1.1\"\n\n        def _respond(self, status, payload):\n            data = json.dumps(payload).encode(\"utf-8\")\n            self.send_response(status)\n            self.send_header(\"Content-Type\", \"application/json\")\n            self.send_header(\"Content-Length\", str(len(data)))\n            self.end_headers()\n            self.wfile.write(data)\n\n        def _run(self, method):\n            try:\n                n = int(self.headers.get(\"Content-Length\") or 0)\n            except ValueError:\n                n = 0\n            raw = self.rfile.read(n) if n > 0 else b\"\"\n            try:\n                status, payload = service.handle(method, self.path, self.headers, raw)\n            except ApiError as e:\n                status = e.status\n                payload = {\"error\": {\"code\": e.code, \"message\": e.message, \"field\": e.field}}\n            self._respond(status, payload)\n\n        def do_GET(self):\n            self._run(\"GET\")\n\n        def do_POST(self):\n            self._run(\"POST\")\n\n        def do_PUT(self):\n            self._run(\"PUT\")\n\n        def do_DELETE(self):\n            self._run(\"DELETE\")\n\n        def do_PATCH(self):\n            self._run(\"PATCH\")\n\n        def log_message(self, *args):\n            pass\n\n    return Handler\n\n\ndef create_server(port, db_path, seed_path):\n    with open(seed_path, encoding=\"utf-8\") as f:\n        seed = json.load(f)\n    users = {u[\"id\"] for u in seed[\"users\"]}\n    service = Service(Store(db_path), users, seed[\"fx_to_usd\"])\n    server = ThreadingHTTPServer((\"127.0.0.1\", port), make_handler(service))\n    server.daemon_threads = True\n    return server\nEOF\ncat > app/__main__.py <<'EOF'\nimport argparse\n\nfrom .server import create_server\n\n\ndef main():\n    p = argparse.ArgumentParser(prog=\"app\")\n    p.add_argument(\"--port\", type=int, required=True)\n    p.add_argument(\"--db\", required=True)\n    p.add_argument(\"--seed\", required=True)\n    a = p.parse_args()\n    server = create_server(a.port, a.db, a.seed)\n    try:\n        server.serve_forever()\n    except KeyboardInterrupt:\n        pass\n\n\nif __name__ == \"__main__\":\n    main()\nEOF\n"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01XaZxwMjzsBuUFKU1UCuTC6",
+      "tool_input": {
+        "command": "sed -i 's/1269999998.99/1269999999.99/' tests/fast/test_money_and_validation.py && python -m pytest tests/fast tests/integration -q --durations=4 2>&1 | tail -12"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_012MSx3KHidFeEMzajQqFyTG",
+      "tool_input": {
+        "command": "python - <<'EOF'\np=\"specs/SPEC-001/Appendix-H-Traceability-and-Signoff.md\"\ns=open(p,encoding=\"utf-8\").read()\nold=[l for l in s.splitlines() if l.startswith(\"| `SPEC-001 AC1`\")][0]\ncode={1:\"app/money.py, app/server.py\",2:\"app/server.py (validate_body), app/money.py\",3:\"app/server.py (validate_body)\",4:\"app/server.py (Service.handle)\",5:\"app/store.py, app/server.py\",6:\"app/server.py (Service._visible)\",7:\"app/store.py (events), app/server.py\"}\ntests={1:\"fast: test_SPEC_001_AC1_*; integration: test_SPEC_001_AC1_submit_valid\",2:\"fast: test_SPEC_001_AC2_*; integration: test_SPEC_001_AC2_invalid_amount_http\",3:\"fast: test_SPEC_001_AC3_*; integration: test_SPEC_001_AC3_other_fields_and_body_http\",4:\"fast: test_SPEC_001_AC4_*; integration: test_SPEC_001_AC4_unauthenticated_http\",5:\"fast: test_SPEC_001_AC5_list_scoped_and_ordered; integration: test_SPEC_001_AC5_list_http, test_SPEC_001_AC5_persists_across_restart\",6:\"fast: test_SPEC_001_AC6_read_and_404; integration: test_SPEC_001_AC6_read_http\",7:\"fast: test_SPEC_001_AC7_audit; integration: test_SPEC_001_AC7_audit_http\"}\nnew=\"\\n\".join(f\"| `SPEC-001 AC{i}` | `{tests[i]}` | `{code[i]} (uncommitted, awaiting Gate 2)` | `Pending (Gate 3)` | `ADR-0001` | `N/A` |\" for i in range(1,8))\nopen(p,\"w\",encoding=\"utf-8\").write(s.replace(old,new))\nEOF\ngit status --short"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 21,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-001 is implemented in `app/`. The fast and integration suites pass (56 tests: 48 fast, 8 integration). I stopped at Gate 2 for human review and did not mark anything Done.\n\nGate 1 was already signed in Appendix H.2.\n\n- **Service:** `app/` uses only the Python standard library, so `requirements.txt` is unchanged.\n- **Endpoints:** health, `X-User-Id` identity, the error body, `POST /expenses`, `GET /expenses`, `GET /expenses/{id}` and the `submitted` audit event are all implemented as in `contracts/api.md`. There was no `SPEC-001-delta.md`.\n- **Money and storage:** amounts use `Decimal` only, and data persists in SQLite via `--db`.\n- **Tests:** tests are named `test_SPEC_001_AC#_*`, with at least one per AC in both suites. They are in `tests/fast/test_money_and_validation.py` and `tests/integration/test_http.py`. The integration tests start the real server process. One of them covers restart persistence, and the spec's edge cases are covered in both suites.\n- **Traceability:** I filled in Appendix H.1 with test IDs and code references for AC1\u2013AC7. The verification results are left as `Pending (Gate 3)`.\n- **Not run:** I did not run e2e tests, `cl-sdd verify`, or `cl-sdd trace`.\n- **Nothing committed:** the changes are uncommitted in the working tree.\n- **Slow integration suite:** the integration suite takes about 30 seconds, because each request takes about 0.4 seconds on this machine. Setting `TCP_NODELAY` on the server did not help, and I didn't track down the cause.\n- **Header whitespace:** I couldn't make a leading-space `X-User-Id` (`\" u-emp-01\"`) reach the service as a distinct value, because Python's HTTP parser trims leading whitespace in header values. The fast tests cover it at the service level, but the HTTP-level test cannot.",
+  "ttft_ms": 2052,
+  "type": "result",
+  "duration_ms": 211600,
+  "uuid": "70b976e5-7da4-4071-8b19-b09fe59e9219",
+  "ttft_stream_ms": 1798,
+  "time_to_request_ms": 392,
+  "first_content_frame_ms": 1799,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

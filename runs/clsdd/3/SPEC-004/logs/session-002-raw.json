@@ -1,0 +1,106 @@
+{
+  "duration_api_ms": 27382,
+  "stop_reason": "end_turn",
+  "session_id": "50472d90-8070-40a7-94f9-60356a7eaf0f",
+  "total_cost_usd": 0.14608700000000002,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 1342,
+    "cache_read_input_tokens": 40230,
+    "output_tokens": 216,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 1342,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 216,
+        "cache_read_input_tokens": 40230,
+        "cache_creation_input_tokens": 1342,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1342
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 18,
+      "outputTokens": 2763,
+      "cacheReadInputTokens": 300850,
+      "cacheCreationInputTokens": 22084,
+      "webSearchRequests": 0,
+      "costUSD": 0.14608700000000002,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 603,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 22084,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "origin": {
+    "kind": "task-notification",
+    "producer": "session-task",
+    "runId": "0mxddrg8p-e4ce74de"
+  },
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "The background command finished. That is only a task notification, not approval from you, so the amendment is still unapproved and I've changed nothing.\n\nThe command was my earlier `-x` run of the two SPEC-002 tests, plus the adversarial directory. The `-x` run stopped after the first failure, and the other test wasn't reached. I haven't looked at the adversarial part of the output, so I'm not drawing conclusions from it.\n\nI'm still waiting on you for the Appendix K amendment. Approve it, or tell me to lower the two tests' amounts below 1000.00 USD. Then I'll update the tests, rerun fast and integration, and stop for Gate 2.",
+  "ttft_ms": 2743,
+  "type": "result",
+  "duration_ms": 2758,
+  "uuid": "c8d38f5b-facd-4520-b639-c7e6ece07e77",
+  "ttft_stream_ms": 1066,
+  "time_to_request_ms": 40,
+  "first_content_frame_ms": 1067,
+  "queued_turn_count": 0,
+  "result_index": 1
+}

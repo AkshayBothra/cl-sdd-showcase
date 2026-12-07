@@ -1,0 +1,106 @@
+{
+  "duration_api_ms": 39793,
+  "stop_reason": "end_turn",
+  "session_id": "2599477b-56c4-4ed1-b4a4-62636ca4bf9c",
+  "total_cost_usd": 0.1858429,
+  "usage": {
+    "input_tokens": 8,
+    "cache_creation_input_tokens": 2691,
+    "cache_read_input_tokens": 164797,
+    "output_tokens": 1169,
+    "output_tokens_details": {
+      "thinking_tokens": 219
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 2691,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 547,
+        "cache_read_input_tokens": 42287,
+        "cache_creation_input_tokens": 232,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 232
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 28,
+      "outputTokens": 4348,
+      "cacheReadInputTokens": 501669,
+      "cacheCreationInputTokens": 23035,
+      "webSearchRequests": 0,
+      "costUSD": 0.1858429,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 741,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 23035,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "origin": {
+    "kind": "task-notification",
+    "producer": "session-task",
+    "runId": "0mxd46mdp-6a724d12"
+  },
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 4,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "The two fixes work in the suites I'm responsible for, but I couldn't get a clean run of the adversarial suite.\n\n- **Passing:** `tests/fast` plus `tests/integration/test_api.py` give 42 passed in 2.37s. That includes my two new tests, one for ids above the 64-bit range (D2) and one for the lone-surrogate description (D1).\n- **Not passing:** `tests/integration/adversarial/SPEC-001/test_adversarial.py`, the verifier's file, got swept into my first `tests/integration` run. That run gave 1 failed and 101 errors in 428s. I re-ran just that directory and it produced no output before my 100s limit.\n  - **Not diagnosed:** I haven't seen why it fails or hangs. The report says the verifier's tests start the service with their own seed, so the cause may be a missing `seed/org.json` or a startup problem in that fixture. That's a guess.\n  - **Not touched:** I haven't edited the verifier's tests. Whether `tests/integration/adversarial/` belongs in the Builder's `tests/integration` run is your call.\n\nD2 and D1 are therefore fixed by my own tests but not yet confirmed against the verifier's tests. The D1 decision from my last message still needs your approval (422 on `description`). Nothing is marked done, and I haven't updated Appendix H.1. This goes back to Gate 2 and re-verification.",
+  "ttft_ms": 1771,
+  "type": "result",
+  "duration_ms": 116127,
+  "uuid": "77ee576d-aafb-431f-afe7-a18d42dd59d5",
+  "ttft_stream_ms": 1184,
+  "time_to_request_ms": 77,
+  "first_content_frame_ms": 1185,
+  "queued_turn_count": 0,
+  "result_index": 1
+}

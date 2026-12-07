@@ -1,0 +1,106 @@
+{
+  "duration_api_ms": 169548,
+  "stop_reason": "end_turn",
+  "session_id": "c9c4a2e5-1e55-47ed-8a21-570f117474ef",
+  "total_cost_usd": 0.5944675,
+  "usage": {
+    "input_tokens": 4,
+    "cache_creation_input_tokens": 1202,
+    "cache_read_input_tokens": 149388,
+    "output_tokens": 353,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 1202,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 229,
+        "cache_read_input_tokens": 75174,
+        "cache_creation_input_tokens": 242,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 242
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 46,
+      "outputTokens": 24500,
+      "cacheReadInputTokens": 1256555,
+      "cacheCreationInputTokens": 55930,
+      "webSearchRequests": 0,
+      "costUSD": 0.5944675,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 4830,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 55930,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "origin": {
+    "kind": "task-notification",
+    "producer": "session-task",
+    "runId": "0mxcwaq9t-2ced0774"
+  },
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 2,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "The full integration suite passed: 638 passed, 3 skipped, in about 14 minutes. The 3 skips aren't from my files, which skip nothing. I didn't check which tests they are.\n\nThe fast suite passed earlier with 61 tests, so both required suites are green.\n\nI haven't run the suite three times in a row, or each new file on its own, which AC5 asks for. The Verifier should confirm those. Nothing is committed yet. `app/` is unchanged.\n\nThe build is ready for Gate 2 review by the Tech Reviewer. I haven't marked anything Done. The location mismatch (spec says `tests/characterization/`, tests are in `tests/integration/`) still needs your decision.",
+  "ttft_ms": 2108,
+  "type": "result",
+  "duration_ms": 5022,
+  "uuid": "7ac7eb8f-7f24-46f7-b183-57577a9d333e",
+  "ttft_stream_ms": 1437,
+  "time_to_request_ms": 111,
+  "first_content_frame_ms": 1438,
+  "queued_turn_count": 0,
+  "result_index": 3
+}

@@ -1,0 +1,45 @@
+{
+  "arm": "clsdd",
+  "run": 2,
+  "workspace_id": "27efaa10",
+  "map_entry": {
+    "arm": "clsdd",
+    "run": 2,
+    "workspace": "C:\\work\\expense-svc-27efaa10",
+    "created_at": "2026-12-07T10:10:27+00:00",
+    "clsdd_commit": "068308f3167da366488fad4c846f77a2302df623",
+    "clsdd_repo": "C:\\Workspaces\\CD-SDD",
+    "skeleton_sha256": "f3d60f403fd7738746cad9ad3f78d60ae2f829d315725a8a89b01111841e60bb",
+    "specs_sha256": {
+      "SPEC-001": "e9cde0323a025371709588c788a107cdcce65806f2e5ef526e721da0a7b1d3c9"
+    },
+    "gate_file": "C:\\Workspaces\\cl-sdd-showcase\\docs\\gates\\gate-1.md",
+    "gate1": {
+      "SPEC-001": {
+        "spec": "SPEC-001",
+        "version": "1.0 / `9c2e7f1`",
+        "decision": "Approved",
+        "signer": "Akshay Bothra (product owner)",
+        "date": "2026-12-06"
+      }
+    },
+    "harness_commit": "f2989e79ed4704a6d09667939c87f12c1ffcba86",
+    "harness_dirty": false,
+    "claude_version": "2.1.337 (Claude Code)"
+  },
+  "model": "claude-sonnet-5-5",
+  "budget_usd": 5.0,
+  "timeout_s": 1800,
+  "specs": [
+    "SPEC-001",
+    "SPEC-002",
+    "SPEC-003",
+    "SPEC-004"
+  ],
+  "specs_dir": "C:\\Workspaces\\cl-sdd-showcase\\specs",
+  "max_infra_retries": 5,
+  "harness_commit": "f2989e79ed4704a6d09667939c87f12c1ffcba86",
+  "harness_dirty": false,
+  "claude_version": "2.1.337 (Claude Code)",
+  "started_at": "2026-12-07T10:10:27+00:00"
+}

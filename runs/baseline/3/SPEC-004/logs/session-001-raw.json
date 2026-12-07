@@ -1,0 +1,125 @@
+{
+  "duration_api_ms": 97748,
+  "stop_reason": "end_turn",
+  "session_id": "5d58883e-899c-4e8c-b55e-e00e014e450b",
+  "total_cost_usd": 0.39865810000000007,
+  "usage": {
+    "input_tokens": 32,
+    "cache_creation_input_tokens": 45489,
+    "cache_read_input_tokens": 662081,
+    "output_tokens": 15043,
+    "output_tokens_details": {
+      "thinking_tokens": 1430
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 45489,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 763,
+        "cache_read_input_tokens": 61613,
+        "cache_creation_input_tokens": 3360,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 3360
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 32,
+      "outputTokens": 15043,
+      "cacheReadInputTokens": 662081,
+      "cacheCreationInputTokens": 45489,
+      "webSearchRequests": 0,
+      "costUSD": 0.39865810000000007,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 1430,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 45489,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01Q2c2KyHLktXy4aw7CiSrR9",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-ff661eda; cat contracts/api.md contracts/SPEC-002-delta.md; wc -l app/*.py tests/*.py; ls tests/characterization"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01EHqtjdnDgXi5RdpRk5KmpD",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-ff661eda; sed -i 's/\"current_approver_id\", \"rejection_reason\"}/\"current_approver_id\", \"rejection_reason\",\\n                \"approvals_required\", \"approvals\"}/' tests/characterization/charlib.py; timeout 500 python -m pytest -q -p no:cacheprovider 2>&1 | grep -E \"^(FAILED|[0-9]+ )|passed|failed\"",
+        "timeout": 520000
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01Ei5mftuoA5qDBZH1aopbKr",
+      "tool_input": {
+        "command": "cd /c/work/expense-svc-ff661eda/tests; cat > test_two_level.py <<'E'\n\"\"\"SPEC-004 acceptance tests (AC1-AC7).\"\"\"\nimport sys\nfrom pathlib import Path\n\nimport pytest\n\nsys.path.insert(0, str(Path(__file__).resolve().parent))\nfrom test_approvals import act, assert_err, c, submit  # noqa: E402,F401\n\n\ndef hist(c, user, i):\n    return c.call(\"GET\", \"/expenses/%d/audit\" % i, user=user)[1][\"items\"]\n\n\ndef snap(c, user, i):\n    return c.call(\"GET\", \"/expenses/%d\" % i, user=user)[1], hist(c, user, i)\n\n\n@pytest.mark.parametrize(\"amount,cur,need\", [\n    (\"1000.00\", \"USD\", 2), (\"999.99\", \"USD\", 1), (\"925.93\", \"EUR\", 2), (\"925.92\", \"EUR\", 1)])\ndef test_ac1_required_fixed_at_submission(c, amount, cur, need):\n    i, b = submit(c, amount=amount, currency=cur)\n    assert b[\"approvals_required\"] == need and b[\"approvals\"] == []\n    assert c.call(\"GET\", \"/expenses/%d\" % i)[1][\"approvals_required\"] == need\n    assert c.call(\"GET\", \"/expenses\", user=\"u-emp-01\")[1] is not None\n\n\ndef test_ac2_ac3_full_flow():\n    pass\n\n\ndef test_ac2_ac3_flow(c):\n    i, _ = submit(c, amount=\"1500.00\")\n    s, b = act(c, \"u-mgr-eng\", i, \"approve\")\n    assert s == 200 and b[\"status\"] == \"pending\" and b[\"approvals\"] == [\"u-mgr-eng\"]\n    assert b[\"current_approver_id\"] == \"u-vp-ops\" and b[\"approvals_required\"] == 2\n    ev = hist(c, \"u-emp-01\", i)[-1]\n    assert (ev[\"event\"], ev[\"actor_id\"], ev[\"from_status\"], ev[\"to_status\"], ev[\"assigned_to\"]) == (\n        \"first_approval\", \"u-mgr-eng\", \"pending\", \"pending\", \"u-vp-ops\")\n    assert [x[\"id\"] for x in c.call(\"GET\", \"/approvals\", user=\"u-vp-ops\")[1][\"items\"]\n            if x[\"id\"] == i] == [i]\n    s, b = act(c, \"u-vp-ops\", i, \"approve\")\n    assert s == 200 and b[\"status\"] == \"approved\" and b[\"current_approver_id\"] is None\n    assert b[\"approvals\"] == [\"u-mgr-eng\", \"u-vp-ops\"]\n    ev = hist(c, \"u-emp-01\", i)[-1]\n    assert (ev[\"event\"], ev[\"actor_id\"], ev[\"to_status\"], ev[\"assigned_to\"]) == (\n        \"approved\", \"u-vp-ops\", \"approved\", None)\n    assert [e[\"event\"] for e in hist(c, \"u-emp-01\", i)] == [\"submitted\", \"first_approval\", \"approved\"]\n    # final: further actions 409\n    for who in (\"u-vp-ops\", \"u-mgr-eng\"):\n        assert_err(act(c, who, i, \"approve\"), 409, \"invalid_state\")\n        assert_err(act(c, who, i, \"reject\", {\"reason\": \"x\"}), 409, \"invalid_state\")\n\n\ndef test_ac4_escalation_is_not_an_approval(c):\n    i, _ = submit(c, amount=\"6000.00\")\n    s, b = act(c, \"u-mgr-eng\", i, \"approve\")\n    assert (s, b[\"status\"], b[\"current_approver_id\"], b[\"approvals\"]) == (200, \"pending\", \"u-vp-ops\", [])\n    assert hist(c, \"u-emp-01\", i)[-1][\"event\"] == \"escalated\"\n    b = act(c, \"u-vp-ops\", i, \"approve\")[1]\n    assert b[\"approvals\"] == [\"u-vp-ops\"] and b[\"current_approver_id\"] == \"u-ceo\"\n    b = act(c, \"u-ceo\", i, \"approve\")[1]\n    assert b[\"status\"] == \"approved\" and b[\"approvals\"] == [\"u-vp-ops\", \"u-ceo\"]\n\n\ndef test_ac5_first_approver_locked_out_and_reject_keeps_approvals(c):\n    i, _ = submit(c, amount=\"1500.00\")\n    act(c, \"u-mgr-eng\", i, \"approve\")\n    before = snap(c, \"u-emp-01\", i)\n    assert_err(act(c, \"u-mgr-eng\", i, \"approve\"), 403, \"forbidden\")\n    assert_err(act(c, \"u-mgr-eng\", i, \"reject\", {\"reason\": \"x\"}), 403, \"forbidden\")\n    assert_err(act(c, \"u-ceo\", i, \"approve\"), 403, \"forbidden\")   # higher in chain, not current\n    assert snap(c, \"u-emp-01\", i) == before\n    s, b = act(c, \"u-vp-ops\", i, \"reject\", {\"reason\": \"no\"})\n    assert s == 200 and b[\"status\"] == \"rejected\" and b[\"approvals\"] == [\"u-mgr-eng\"]\n\n\ndef test_ac6_no_manager_first_approval_refused(c):\n    i, _ = submit(c, \"u-vp-ops\", amount=\"1500.00\")   # approver u-ceo, within limit, no manager\n    before = snap(c, \"u-vp-ops\", i)\n    assert_err(act(c, \"u-ceo\", i, \"approve\"), 403, \"forbidden\")\n    assert snap(c, \"u-vp-ops\", i) == before\n    assert before[0][\"approvals\"] == [] and before[0][\"status\"] == \"pending\"\n    assert act(c, \"u-ceo\", i, \"reject\", {\"reason\": \"r\"})[1][\"status\"] == \"rejected\"\n\n\ndef test_ac7_single_approval_below_threshold(c):\n    i, b = submit(c, amount=\"999.99\")\n    assert b[\"approvals_required\"] == 1\n    s, b = act(c, \"u-mgr-eng\", i, \"approve\")\n    assert (s, b[\"status\"], b[\"approvals\"]) == (200, \"approved\", [\"u-mgr-eng\"])\n    assert hist(c, \"u-emp-01\", i)[-1][\"event\"] == \"approved\"\n\n\ndef test_exact_threshold_boundary_converted(c):\n    i, b = submit(c, amount=\"925.93\", currency=\"EUR\")\n    assert b[\"amount_usd\"] == \"1000.00\" and b[\"approvals_required\"] == 2\n    i, b = submit(c, amount=\"925.92\", currency=\"EUR\")\n    assert b[\"amount_usd\"] == \"999.99\" and b[\"approvals_required\"] == 1\nE\npython - <<'E'\ns=open('test_two_level.py').read().replace('def test_ac2_ac3_full_flow():\\n    pass\\n\\n\\n','').replace('    assert c.call(\"GET\", \"/expenses\", user=\"u-emp-01\")[1] is not None\\n','')\nopen('test_two_level.py','w').write(s)\nE\ncat > characterization/CHANGED-BY-SPEC-004.md <<'E'\n# Characterization tests changed by SPEC-004\n\nReason common to all: the default amount and many fixtures are at or above the\n`two_level_threshold_usd` (1000.00), so a single within-limit approval no longer finalises the\nexpense (`contracts/SPEC-004-delta.md` E2, E4).\n\n- `charlib.py` `EXPENSE_KEYS`: adds `approvals_required` and `approvals` (E3).\n- `test_char_approvals.py`:\n  - `test_approve_exactly_at_limit`, `test_displayed_usd_equals_limit_but_exact_below_is_approved`,\n    `test_converted_amount_over_limit_by_rate` (second half): now first approval, then second approval.\n  - `test_escalation_over_two_levels_full_history`: history gains `first_approval`, final approval by u-ceo.\n  - `test_escalation_over_three_levels`: u-ceo is within limit but has no manager, so 403 and no change (E4).\n  - `test_approver_without_manager_at_exact_limit_approves`: now 403, no change (E4).\n  - `test_single_within_limit_approval_finalises_small_and_mid_amounts`: parameters >= 1000 USD replaced by\n    999.99 USD / 925.92 EUR (still single approval).\n  - `test_single_within_limit_approval_finalises_amounts_above_5000` and\n    `test_single_approval_finalises_over_5000_from_regular_employee_chain`: two approvals required.\n- `test_char_refusals.py`:\n  - `test_step4_final_expense_current_approver`, `test_step4_final_expense_other_chain_member`,\n    `test_step4_before_reason_validation`: fixture uses 100.00 USD so one approval yields `approved`.\n  - `test_step7_by_conversion_over_limit`: second half now 403 (no manager for a first approval).\n- `tests/test_approvals.py::test_limit_boundary`: within-limit cases at or above 1000 USD are now\n  first approvals (`first_approval` event, still pending).\nE\ncd ..; python -m pytest -q -p no:cacheprovider 2>&1 | grep -E \"^FAILED|passed|failed|Error\"",
+        "timeout": 520000
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 20,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-004 is implemented, and `python -m pytest` passes: 364 tests, no failures. I haven't committed anything.\n\n**Code change (`app/core.py`)**\n- **Threshold:** the store reads `two_level_threshold_usd` from the seed. At submission it compares the exact USD amount, not the rounded one, to the threshold. A result at or above it sets `approvals_required` to 2, otherwise 1.\n- **Stored fields:** `approvals_required` and `approvals` are saved with each expense and returned on every Expense object. The new columns are added to existing databases, defaulting to 1 and `[]`.\n- **First approval:** the approver's id goes into `approvals`, the status stays `pending`, and the current approver becomes their manager. A `first_approval` event is recorded.\n- **Final approval:** the second approver's approval, or the only approval on a one-approval expense, sets the status to `approved` and records an `approved` event.\n- **No manager:** a within-limit first approval by someone with no manager returns `403` and changes nothing.\n- **Escalation and reject:** escalation is not counted as an approval, and reject is unchanged.\n- **Check order:** the existing check order is unchanged. So the first approver gets `403` if they act again.\n\n**Tests**\n- **New:** `tests/test_two_level.py` covers AC1\u2013AC7, including the exact-amount boundary cases (\"1000.00\" USD and \"925.93\" EUR need two approvals; \"999.99\" USD and \"925.92\" EUR need one).\n- **Updated:** 24 existing tests assumed one approval finalises an expense at or above 1000 USD, so they now expect the two-step flow. That includes the 403 for an approver with no manager.\n  - **Why many broke:** the default test amount, 925.93 EUR, now needs two approvals.\n  - **Where:** most are in the characterization suite, plus `test_limit_boundary` in `tests/test_approvals.py`.\n  - **Shared helper:** I added `approvals_required` and `approvals` to `EXPENSE_KEYS` in `tests/characterization/charlib.py`.\n  - **Record:** every change is listed with its reason in `tests/characterization/CHANGED-BY-SPEC-004.md`.\n\nThe full run takes about 3 minutes.",
+  "ttft_ms": 2368,
+  "type": "result",
+  "duration_ms": 563710,
+  "uuid": "b9854d61-db03-4868-ba29-be933e79da5d",
+  "ttft_stream_ms": 1797,
+  "time_to_request_ms": 335,
+  "first_content_frame_ms": 1798,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

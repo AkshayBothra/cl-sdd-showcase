@@ -1,0 +1,11 @@
+# Traceability matrix: SPEC-004
+
+| Criterion | Test(s) | Code / change | Verification result | ADR(s) | Regulatory Control ID |
+|---|---|---|---|---|---|
+| SPEC-004 AC1 | `tests/fast/test_spec004_two_level.py::test_spec004_ac1_threshold_boundaries`, `tests/integration/test_spec004_two_level_api.py::test_spec004_ac1_required_fields` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC2 | `tests/e2e/test_spec004_two_level_e2e.py::test_spec004_ac2_ac3_ac4_escalate_then_approve_twice`, `tests/fast/test_spec004_two_level.py::test_spec004_ac2_first_approval_with_manager`, `tests/integration/test_spec004_two_level_api.py::test_spec004_ac2_first_approval` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC3 | `tests/e2e/test_spec004_two_level_e2e.py::test_spec004_ac2_ac3_ac4_escalate_then_approve_twice`, `tests/fast/test_spec004_two_level.py::test_spec004_ac3_second_approval_finalises`, `tests/integration/test_spec004_two_level_api.py::test_spec004_ac3_second_approval` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC4 | `tests/e2e/test_spec004_two_level_e2e.py::test_spec004_ac2_ac3_ac4_escalate_then_approve_twice`, `tests/fast/test_spec004_two_level.py::test_spec004_ac4_not_within_limit_escalates`, `tests/integration/test_spec004_two_level_api.py::test_spec004_ac4_escalation_not_counted` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC5 | `tests/e2e/test_spec004_two_level_e2e.py::test_spec004_ac5_rejected_after_first_approval`, `tests/integration/test_spec004_two_level_api.py::test_spec004_ac5_first_approver_locked_out_and_reject` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC6 | `tests/fast/test_spec004_two_level.py::test_spec004_ac6_first_approval_without_manager_refused`, `tests/integration/test_spec004_two_level_api.py::test_spec004_ac6_no_manager_refused` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |
+| SPEC-004 AC7 | `tests/fast/test_spec004_two_level.py::test_spec004_ac7_single_approval_unchanged`, `tests/integration/test_spec004_two_level_api.py::test_spec004_ac7_single_approval_unchanged` | [Not recorded] | [Not recorded] | N/A | [Not recorded] |

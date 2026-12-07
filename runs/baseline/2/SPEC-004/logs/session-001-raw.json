@@ -1,0 +1,125 @@
+{
+  "duration_api_ms": 103932,
+  "stop_reason": "end_turn",
+  "session_id": "512f2b48-cda3-493b-b211-14aea33c4c5e",
+  "total_cost_usd": 0.5015073000000001,
+  "usage": {
+    "input_tokens": 40,
+    "cache_creation_input_tokens": 60062,
+    "cache_read_input_tokens": 1071193,
+    "output_tokens": 15406,
+    "output_tokens_details": {
+      "thinking_tokens": 1174
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 60062,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 800,
+        "cache_read_input_tokens": 79119,
+        "cache_creation_input_tokens": 433,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 433
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-sonnet-5-5": {
+      "inputTokens": 40,
+      "outputTokens": 15406,
+      "cacheReadInputTokens": 1071193,
+      "cacheCreationInputTokens": 60062,
+      "webSearchRequests": 0,
+      "costUSD": 0.5015073000000001,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 1174,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 60062,
+      "canonicalModel": "claude-sonnet-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_012M8vnkTyG2Nb9wyP7j14iz",
+      "tool_input": {
+        "command": "cat specs/SPEC-004/Appendix-B* specs/SPEC-004/Appendix-C* specs/SPEC-004/Appendix-D* specs/SPEC-004/contract-delta.md; echo ======; cat contracts/SPEC-004-delta.md; echo =====; cat contracts/api.md; echo; cat contracts/SPEC-002-delta.md; ls tests; wc -l app/*.py"
+      }
+    },
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_016pyiSCWvHGJFVcPUgSUQEC",
+      "tool_input": {
+        "command": "cat > tests/test_two_level.py <<'EOF'\nimport pytest\n\nfrom test_api import svc, body, post, get  # noqa: F401\nfrom test_approvals import act, new, err, events, approver_ids, E1, E7, MGR, VP, CEO, FIN, ZERO  # noqa: F401\n\nE5 = \"u-emp-05\"\nE6 = \"u-emp-06\"\n\n\n@pytest.mark.parametrize(\"amount,cur,req\", [\n    (\"1000.00\", \"USD\", 2), (\"999.99\", \"USD\", 1),\n    (\"925.93\", \"EUR\", 2), (\"925.92\", \"EUR\", 1)])\ndef test_ac1_required(svc, amount, cur, req):\n    e = new(svc, amount=amount, currency=cur)\n    assert e[\"approvals_required\"] == req and e[\"approvals\"] == []\n    assert get(svc, f\"/expenses/{e['id']}\", E1).json()[\"approvals_required\"] == req\n    assert get(svc, \"/expenses\", E1).json()[\"items\"][-1][\"approvals_required\"] == req\n\n\ndef test_ac2_ac3_two_approvals(svc):\n    e = new(svc, amount=\"1500.00\")\n    r = act(svc, MGR, e[\"id\"], \"approve\")\n    j = r.json()\n    assert r.status_code == 200 and j[\"status\"] == \"pending\"\n    assert j[\"approvals\"] == [MGR] and j[\"current_approver_id\"] == VP\n    assert e[\"id\"] in approver_ids(svc, VP) and e[\"id\"] not in approver_ids(svc, MGR)\n    r = act(svc, VP, e[\"id\"], \"approve\")\n    j = r.json()\n    assert j[\"status\"] == \"approved\" and j[\"current_approver_id\"] is None\n    assert j[\"approvals\"] == [MGR, VP] and j[\"approvals_required\"] == 2\n    evs = events(svc, e[\"id\"])\n    assert [(x[\"event\"], x[\"actor_id\"], x[\"from_status\"], x[\"to_status\"], x[\"assigned_to\"]) for x in evs] == [\n        (\"submitted\", E1, None, \"pending\", MGR),\n        (\"first_approval\", MGR, \"pending\", \"pending\", VP),\n        (\"approved\", VP, \"pending\", \"approved\", None)]\n    err(act(svc, VP, e[\"id\"], \"approve\"), 409, \"invalid_state\")\n    err(act(svc, VP, e[\"id\"], \"reject\", {\"reason\": \"x\"}), 409, \"invalid_state\")\n\n\ndef test_ac4_escalation_before_first_approval(svc):\n    e = new(svc, E5, amount=\"3000.00\")  # FIN limit 2500\n    j = act(svc, FIN, e[\"id\"], \"approve\").json()\n    assert j[\"status\"] == \"pending\" and j[\"current_approver_id\"] == VP and j[\"approvals\"] == []\n    assert [x[\"event\"] for x in events(svc, e[\"id\"], E5)] == [\"submitted\", \"escalated\"]\n    j = act(svc, VP, e[\"id\"], \"approve\").json()\n    assert j[\"status\"] == \"pending\" and j[\"approvals\"] == [VP] and j[\"current_approver_id\"] == CEO\n    assert events(svc, e[\"id\"], E5)[-1][\"event\"] == \"first_approval\"\n    j = act(svc, CEO, e[\"id\"], \"approve\").json()\n    assert j[\"status\"] == \"approved\" and j[\"approvals\"] == [VP, CEO]\n\n\ndef test_ac5_first_approver_forbidden_and_reject(svc):\n    e = new(svc, amount=\"1000.00\")\n    act(svc, MGR, e[\"id\"], \"approve\")\n    before = get(svc, f\"/expenses/{e['id']}\", E1).json()\n    n = len(events(svc, e[\"id\"]))\n    err(act(svc, MGR, e[\"id\"], \"approve\"), 403, \"forbidden\")\n    err(act(svc, MGR, e[\"id\"], \"reject\", {\"reason\": \"x\"}), 403, \"forbidden\")\n    err(act(svc, CEO, e[\"id\"], \"approve\"), 403, \"forbidden\")  # higher, out of turn\n    assert get(svc, f\"/expenses/{e['id']}\", E1).json() == before\n    assert len(events(svc, e[\"id\"])) == n\n    r = act(svc, VP, e[\"id\"], \"reject\", {\"reason\": \"no\"})\n    j = r.json()\n    assert r.status_code == 200 and j[\"status\"] == \"rejected\" and j[\"approvals\"] == [MGR]\n    assert j[\"rejection_reason\"] == \"no\"\n\n\ndef test_ac6_no_manager_first_approval(svc):\n    # E6's manager is ZERO (limit 0) -> escalates to MGR (5000), MGR's manager is VP, so use CEO path:\n    e = new(svc, CEO, amount=\"1500.00\")  # no manager, nobody can act\n    err(act(svc, CEO, e[\"id\"], \"approve\"), 403, \"forbidden\")\n    # amount only CEO can approve, submitted by VP: CEO approves first -> no manager\n    e = new(svc, \"u-vp-ops\", amount=\"50000.00\")\n    assert e[\"current_approver_id\"] == CEO\n    err(act(svc, CEO, e[\"id\"], \"approve\"), 403, \"forbidden\")\n    j = get(svc, f\"/expenses/{e['id']}\", \"u-vp-ops\").json()\n    assert j[\"status\"] == \"pending\" and j[\"approvals\"] == []\n    assert len(events(svc, e[\"id\"], \"u-vp-ops\")) == 1\n    assert act(svc, CEO, e[\"id\"], \"reject\", {\"reason\": \"r\"}).json()[\"status\"] == \"rejected\"\n\n\ndef test_ac7_single_approval(svc):\n    e = new(svc, amount=\"999.99\")\n    assert e[\"approvals_required\"] == 1 and e[\"approvals\"] == []\n    j = act(svc, MGR, e[\"id\"], \"approve\").json()\n    assert j[\"status\"] == \"approved\" and j[\"approvals\"] == [MGR]\n    assert [x[\"event\"] for x in events(svc, e[\"id\"])] == [\"submitted\", \"approved\"]\n\n\ndef test_escalation_chain_then_two_approvals(svc):\n    e = new(svc, E7, amount=\"6000.00\")  # ZERO -> MGR -> VP\n    assert act(svc, ZERO, e[\"id\"], \"approve\").json()[\"approvals\"] == []\n    assert act(svc, MGR, e[\"id\"], \"approve\").json()[\"approvals\"] == []\n    j = act(svc, VP, e[\"id\"], \"approve\").json()\n    assert j[\"approvals\"] == [VP] and j[\"current_approver_id\"] == CEO\n    assert act(svc, CEO, e[\"id\"], \"approve\").json()[\"approvals\"] == [VP, CEO]\nEOF\npython -m pytest -q tests/test_two_level.py 2>&1 | tail -20"
+      }
+    },
+    {
+      "tool_name": "Monitor",
+      "tool_use_id": "toolu_01VJdgzTQvkdDXrSp7eFiRtZ",
+      "tool_input": {
+        "description": "Wait for pytest output",
+        "timeout_ms": 600000,
+        "command": "until [ -s /c/work-tmp/expense-svc-cb6bc3b6/claude/c060ffb6da9d850c/512f2b48-cda3-493b-b211-14aea33c4c5e/tasks/b2y2kd5gx.output ]; do sleep 5; done; tail -50 /c/work-tmp/expense-svc-cb6bc3b6/claude/c060ffb6da9d850c/512f2b48-cda3-493b-b211-14aea33c4c5e/tasks/b2y2kd5gx.output"
+      }
+    }
+  ],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 22,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SPEC-004 is implemented in `app/server.py`. Every test I ran passes, but I never ran the full suite in one go.\n\nI ran it in three chunks, because a full `python -m pytest` run takes about 15 minutes. The chunks were `tests/test_approvals.py` plus `tests/test_two_level.py` plus the characterization approvals file (the last of the 90 tests in that group failed until I fixed it), then `tests/characterization` plus `tests/test_api.py` (231 passed), and the first run's `tests/test_api.py`. The test fix and the re-run together cover every file.\n\n**Code changes**\n- **Threshold and approval count:** `approvals_required` is fixed at submission. It's 2 when the exact USD amount is at or above the seed's `two_level_threshold_usd`, otherwise 1.\n- **New fields:** Every Expense object now carries `approvals_required` and `approvals`. The database adds the two columns on start-up if they're missing.\n- **Approve outcomes:** These follow the \u00a7E4 table. A within-limit first approval of a two-approval expense records the caller, keeps the status `pending`, moves the expense to the caller's manager and logs a `first_approval` event.\n- **No manager:** A first approval by a user with no manager returns `403`, changes nothing and records no event.\n- **Unchanged paths:** The second approval, escalation, reject and the one-approval path behave as before.\n\n**Tests**\n- **New:** `tests/test_two_level.py` covers AC1\u2013AC7. That includes the boundary amounts (`1000.00` USD and `925.93` EUR need two approvals; `999.99` USD and `925.92` EUR need one) and escalation before the first approval.\n- **Updated:** Existing tests that locked single-approval finalisation at or above `1000.00` now expect two approvals. Each is listed with its reason in `tests/characterization/CHANGED-BY-SPEC-004.md`.\n\n**Beyond FR6's list**\n- **`EXPENSE_KEYS`:** I added the two new fields to it in `tests/characterization/helpers.py`.\n- **`test_success_each_currency`:** I added them to its expected object in `test_char_submission.py`. Both were needed because those tests compare the exact set of keys.\n- **`tests/test_approvals.py`:** I updated two non-characterization tests there.\n\nThese are all recorded in the changed-tests file.",
+  "ttft_ms": 2316,
+  "type": "result",
+  "duration_ms": 1560307,
+  "uuid": "065c159d-a658-411b-8861-a249bff21cf3",
+  "ttft_stream_ms": 1667,
+  "time_to_request_ms": 405,
+  "first_content_frame_ms": 1669,
+  "queued_turn_count": 0,
+  "result_index": 0
+}
