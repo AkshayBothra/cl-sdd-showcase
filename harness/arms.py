@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import audit as oob
-from . import claude_run, isolation, workspace
+from . import claude_run, isolation, secrets_scan, workspace
 from .claude_run import CONFIG_ROOT
 from .env import ARM_VENV, ensure_venv
 from .workspace import LeakError
@@ -237,7 +237,14 @@ def _session_env(ctx: _Ctx, fresh: bool = False) -> dict[str, str]:
     cfg = Path(ctx.s.config_root) / ctx.ws.name
     if fresh:
         cfg = claude_run._fresh_config_dir(ctx.s.config_root, ctx.ws.name)
-    return claude_run.build_env(ctx.repo, _token(), cfg, ctx.s.venv)
+    return claude_run.build_env(ctx.repo, _token(), cfg, ctx.s.venv, _tmp(ctx))
+
+
+def _tmp(ctx: _Ctx) -> Path:
+    """The arm temp dir every session and cl-sdd call gets as TEMP/TMP."""
+    tmp = Path(ctx.s.tmp_root) / ctx.ws.name
+    tmp.mkdir(parents=True, exist_ok=True)
+    return tmp
 
 
 def _check_ancestors(path: Path, stop_at: Path | None) -> None:
@@ -310,6 +317,7 @@ def _audit(ctx: _Ctx, archive: Path, manifest: dict, cfg: Path) -> tuple[dict, l
     fields = {"transcripts": archive.as_posix(), "transcript_files": len(files),
               "transcript_found": bool(manifest.get("session_found")),
               "transcript_note": manifest.get("note"),
+              "audited": bool(files),  # False: no transcript, nothing could be audited
               "contaminated": any(a.classification == "contaminated" for a in accesses),
               "oob_outside": sum(a.classification == "outside" for a in accesses),
               "isolation_problems": isolation.remote_settings_problems(cfg)}
@@ -371,17 +379,26 @@ def _agent_step(ctx: _Ctx, spec_dir: Path, step: str, role: str, cycle: int, pro
         env = _session_env(ctx)
         workspace.guard(ctx.ws, prompt, env=env, **ctx.guard_kw())
         tdir = spec_dir / "cycles" / str(cycle) / "transcripts"
-        res = claude_run.run(prompt, ctx.ws, ctx.s.model, ctx.s.budget, ctx.s.timeout_s,
-                             spec_dir / "logs", repo=ctx.repo, config_root=ctx.s.config_root,
-                             venv=ctx.s.venv, transcript_dir=tdir)
+        _check_ancestors(_tmp(ctx), ctx.s.guard_stop_at)
+        try:
+            res = claude_run.run(prompt, ctx.ws, ctx.s.model, ctx.s.budget, ctx.s.timeout_s,
+                                 spec_dir / "logs", repo=ctx.repo,
+                                 config_root=ctx.s.config_root, venv=ctx.s.venv,
+                                 transcript_dir=tdir, tmp_dir=_tmp(ctx))
+        except secrets_scan.SecretFound as e:
+            _event(spec_dir, "harness-error", step=step, reason="secret in transcript",
+                   detail=str(e))
+            raise HarnessError(f"{spec_dir.name} {step}: {e}") from None
+        archive = tdir / res.raw_path.name[:-len("-raw.json")]
+        fields, accesses = _audit(ctx, archive, res.transcripts, res.cfg_dir)
+        fields["transcripts"] = archive.relative_to(spec_dir).as_posix()
         if res.config_error:  # not a delivery or a cycle: no session row, an event only
+            _after_audit(ctx, spec_dir, step, cycle, "(config error)", archive, fields, accesses,
+                         completed=False)  # whatever transcript exists is still audited
             _event(spec_dir, "harness-error", step=step, reason="config error",
                    result=res.result_text[:300])
             raise HarnessError(f"{spec_dir.name} {step}: the CLI cannot run this session "
                                f"(config error, not retried): {res.result_text[:300]}")
-        archive = tdir / res.raw_path.name[:-len("-raw.json")]
-        fields, accesses = _audit(ctx, archive, res.transcripts, res.cfg_dir)
-        fields["transcripts"] = archive.relative_to(spec_dir).as_posix()
         name = _record(spec_dir, role, cycle, ok=res.ok, exit_code=res.exit_code,
                        infra_error=res.infra_error, infra_retry=res.infra_error,
                        cost_usd=res.cost_usd, duration_s=round(res.duration_s, 2),
@@ -487,7 +504,12 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
         archive = cdir / "transcripts" / out_name[:-len(".txt")]
         if archive.exists():
             _preserve(archive)
-        manifest = claude_run.archive_transcripts(cfg, archive, vsid, redact=_token())
+        try:
+            manifest = claude_run.archive_transcripts(cfg, archive, vsid, redact=_token())
+        except secrets_scan.SecretFound as e:
+            _event(spec_dir, "harness-error", step=step, reason="secret in transcript",
+                   detail=str(e))
+            raise HarnessError(f"{spec} {step}: {e}") from None
         vfields, vaccesses = _audit(ctx, archive, manifest, cfg)
         vfields["transcripts"] = archive.relative_to(spec_dir).as_posix()
         if code == 2 and "--black-box" in flags and app_start_failure(out):
@@ -768,16 +790,29 @@ def _run_arm(arm: str, run: int, runs_root: Path, repo: Path, s: Settings | None
     _token()
     ensure_venv(repo, s.venv)
     ctx.ws = _open_workspace(ctx, Path(runs_root))
-    for spec in s.specs:
-        spec_dir = run_dir / spec
-        if _done(spec_dir, "snapshot"):
-            continue
-        start = _start_spec(ctx, spec_dir, spec)
-        (_baseline_spec if arm == "baseline" else _clsdd_spec)(ctx, spec_dir, spec, start)
+    try:
+        for spec in s.specs:
+            spec_dir = run_dir / spec
+            if _done(spec_dir, "snapshot"):
+                continue
+            start = _start_spec(ctx, spec_dir, spec)
+            (_baseline_spec if arm == "baseline" else _clsdd_spec)(ctx, spec_dir, spec, start)
+    except ContaminationError:
+        _cleanup(ctx, ctx.ws)  # the run is over for good: workspace and config dir go
+        raise
     (run_dir / ".done").mkdir(parents=True, exist_ok=True)
     (run_dir / ".done" / "run").write_text(json.dumps({"at": _now(), "workspace_removed": str(ctx.ws)}),
                                            encoding="utf-8")
     _cleanup(ctx, ctx.ws)
+
+
+def contamination_marker(arm: str, run: int, repo: Path = REPO,
+                         settings: Settings | None = None) -> Path | None:
+    """<snapshots_root>/<arm>/<run>/CONTAMINATED.json if that run was aborted as contaminated."""
+    s = settings or Settings()
+    snaps = Path(s.snapshots_root) if s.snapshots_root else Path(repo) / "runs"
+    f = snaps / arm / str(run) / "CONTAMINATED.json"
+    return f if f.is_file() else None
 
 
 def run_baseline(run: int, runs_root: Path, repo: Path = REPO, settings: Settings | None = None) -> None:

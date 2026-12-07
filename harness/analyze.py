@@ -37,11 +37,13 @@ _load_spec = arms._load_spec
 COLUMNS = {
     "sessions.csv": ["arm", "run", "spec", "role", "cycle", "ok", "infra_retry", "cost_usd",
                      "duration_s", "num_turns", "session_id",
-                     "counted", "superseded", "verifier_retry", "interrupted"],
+                     "counted", "superseded", "verifier_retry", "interrupted",
+                     "contaminated", "audited"],
     "verify.csv": ["arm", "run", "spec", "cycle", "mode", "verdict", "agent_verdict", "failed_acs",
-                   "deliverable_hash", "failed_acs_count", "unverified_acs", "notes"],
+                   "deliverable_hash", "failed_acs_count", "unverified_acs", "notes",
+                   "contaminated"],
     "referee.csv": ["arm", "run", "stage", "test_id", "spec", "ac", "outcome", "stage_kind",
-                    "notes"],
+                    "notes", "contaminated"],
     "size.csv": ["arm", "run", "spec", "app_loc", "test_loc", "test_count",
                  "adversarial_test_count", "adversarial_test_loc", "notes"],
     "mutation.csv": ["arm", "run", "total", "killed", "timeouts", "catch_rate", "notes"],
@@ -132,7 +134,10 @@ def sessions_rows(runs_root: Path) -> list[dict]:
                     "superseded": name in superseded,
                     # agent rows never carry these flags: they are verifier-only (arms.py)
                     "verifier_retry": bool(r.get("verifier_retry")),
-                    "interrupted": bool(r.get("interrupted"))})
+                    "interrupted": bool(r.get("interrupted")),
+                    "contaminated": bool(r.get("contaminated")),
+                    # absent in records made before the audit existed: an empty cell
+                    "audited": r.get("audited")})
     return rows
 
 
@@ -314,6 +319,27 @@ def verify_rows(runs_root: Path, repo: Path, clsdd_repo: Path) -> list[dict]:
 
 
 # ------------------------------------------------------------------ referee.csv
+
+def contaminated_runs(runs_root: Path) -> dict[tuple[str, int], dict]:
+    """{(arm, run): CONTAMINATED.json} for every arm run the audit aborted."""
+    out = {}
+    for arm, run, rd in _runs(runs_root):
+        f = rd / "CONTAMINATED.json"
+        if f.is_file():
+            try:
+                out[(arm, run)] = _json(f)
+            except ValueError:
+                out[(arm, run)] = {"note": "CONTAMINATED.json unreadable"}
+    return out
+
+
+def mark_contaminated(rows: list[dict], bad: dict) -> list[dict]:
+    """Rows of a contaminated arm run stay, marked contaminated=true (ruling: the report
+    excludes them with a note; nothing is dropped)."""
+    for r in rows:
+        r["contaminated"] = bool(r.get("contaminated")) or (r.get("arm"), r.get("run")) in bad
+    return rows
+
 
 def oob_rows(runs_root: Path) -> list[dict]:
     """data/oob-access.csv: every out-of-bounds access the per-session audits recorded
@@ -668,9 +694,11 @@ def extract(repo: Path, runs: Path | None = None, out: Path | None = None, *,
             return run_mutation(code_dir, repo=repo, clsdd_repo=clsdd_repo, python=python,
                                 tmp_root=tmp_root, log=out / "mutation" / f"{arm}-{run}.txt")
 
-    _write_csv(out / "sessions.csv", "sessions.csv", sessions_rows(runs))
-    _write_csv(out / "verify.csv", "verify.csv", verify_rows(runs, repo, Path(clsdd_repo)))
-    ref = referee_rows(runs, out)
+    bad = contaminated_runs(runs)
+    _write_csv(out / "sessions.csv", "sessions.csv", mark_contaminated(sessions_rows(runs), bad))
+    _write_csv(out / "verify.csv", "verify.csv",
+               mark_contaminated(verify_rows(runs, repo, Path(clsdd_repo)), bad))
+    ref = mark_contaminated(referee_rows(runs, out), bad)
     _write_csv(out / "referee.csv", "referee.csv", ref)
     _write_csv(out / "size.csv", "size.csv", size_rows(runs, repo, python, Path(tmp_root)))
     _write_csv(out / "mutation.csv", "mutation.csv", mutation_rows(runs, mutation_runner))
@@ -694,6 +722,15 @@ def extract(repo: Path, runs: Path | None = None, out: Path | None = None, *,
     for stale in ev.glob("*.md"):  # derived files: one left from an earlier analysis misleads
         if stale.name not in names:
             stale.unlink()
+    if bad:
+        bar = "!" * 78
+        print(f"{bar}\nCONTAMINATED ARM RUNS ({len(bad)}): their rows stay in sessions.csv, "
+              "verify.csv and referee.csv\nwith contaminated=true; the report must exclude "
+              "them with a note.")
+        for (arm, run), m in sorted(bad.items()):
+            print(f"  {arm} run {run}: {m.get('spec')} {m.get('step')} session "
+                  f"{m.get('session')} -> {', '.join(map(str, (m.get('paths') or [])[:3]))}")
+        print(bar)
 
 
 __all__ = ["extract", "run_referee_all", "run_mutation", "parse_failed_acs", "ac_text",

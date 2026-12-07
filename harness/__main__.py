@@ -92,7 +92,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="where preconditions.json, env-freeze.txt and the smoke go (default %(default)s)")
     q.add_argument("--no-smoke", action="store_true",
                    help="skip the smoke session (recorded as a failed check)")
+    sc = sub.add_parser("scan-secrets", help="scan a dir for secrets before a commit (exit 1 on a hit)")
+    sc.add_argument("dir")
     args = p.parse_args(argv)
+    if args.cmd == "scan-secrets":
+        from . import secrets_scan
+        return secrets_scan.main([args.dir])
     if args.cmd == "analyze":
         return _analyze(args)
     if args.cmd == "preconditions":
@@ -114,13 +119,34 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if args.n < 1:
                 p.error("--n must be >= 1")
-            for i in range(1, args.n + 1):
-                arms.run_baseline(i, runs_root, arms.REPO, settings)
-                arms.run_clsdd(i, runs_root, arms.REPO, settings)
+            return _run_all(args.n, runs_root, settings)
     except LeakError as e:
         sys.exit(f"LEAK: {e}\nrun aborted before the agent call; not retried")
     except arms.HarnessError as e:
         sys.exit(f"harness error: {e}")
+    return 0
+
+
+def _run_all(n: int, runs_root: Path, settings: arms.Settings) -> int:
+    """B1, C1, B2, C2, ...: a contaminated arm run is recorded and skipped, the others go on;
+    exit 1 at the end if any run is (or already was) contaminated."""
+    contaminated: list[str] = []
+    for i in range(1, n + 1):
+        for arm, fn in (("baseline", arms.run_baseline), ("clsdd", arms.run_clsdd)):
+            marker = arms.contamination_marker(arm, i, arms.REPO, settings)
+            if marker:
+                print(f"skip {arm} run {i}: marked contaminated ({marker}); never resumed")
+                contaminated.append(f"{arm} run {i} (earlier)")
+                continue
+            try:
+                fn(i, runs_root, arms.REPO, settings)
+            except arms.ContaminationError as e:
+                print(f"CONTAMINATED: {e}\ncontinuing with the remaining runs", file=sys.stderr)
+                contaminated.append(f"{arm} run {i}")
+    if contaminated:
+        print("run-all finished; CONTAMINATED runs (excluded from the report): "
+              + ", ".join(contaminated), file=sys.stderr)
+        return 1
     return 0
 
 

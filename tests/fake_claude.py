@@ -127,6 +127,8 @@ def _script(prompt: str) -> dict:
         out.update(is_error=True, result="Claude AI usage limit reached|1700000000", num_turns=1)
     if act.get("result") == "unsupported_model":
         out.update(is_error=True, num_turns=1, result=UNSUPPORTED)
+    if act.get("result") == "budget":
+        out.update(is_error=True, subtype="error_max_budget_usd", result="", num_turns=9)
     out["_tools"] = act.get("tools")
     out["_no_transcript"] = bool(act.get("no_transcript"))
     if act.get("remote_settings") is not None and os.environ.get("CLAUDE_CONFIG_DIR"):

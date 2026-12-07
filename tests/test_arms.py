@@ -858,3 +858,89 @@ def test_remote_settings_not_empty_stops(tmp_path, tmp_path_factory, monkeypatch
     script(tmp_path, monkeypatch, baseline=[{"files": "toy", "remote_settings": {"hooks": {}}}])
     with pytest.raises(arms.HarnessError, match="remote-settings"):
         arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+
+
+# ---------------------------------------------------------------- fix round 1 (I2, I3, M2)
+
+def test_contaminated_run_workspace_cleaned(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy", "tools": [
+        ["Read", {"file_path": str(showcase / "referee" / "x.py")}]]}])
+    with pytest.raises(arms.ContaminationError):
+        arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    ws = Path(calls(tmp_path)[0]["cwd"])
+    assert not ws.exists() and not (tmp_path / "cfg" / ws.name).exists()
+    assert arms.contamination_marker("baseline", 1, showcase,
+                                     settings(tmp_path, tmp_path_factory)) is not None
+
+
+def test_secret_in_session_transcript_stops_run(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy", "tools": [
+        ["Bash", {"command": "echo ghp_" + "Z" * 30}]]}])
+    with pytest.raises(arms.HarnessError, match="github-token") as e:
+        arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    assert "Z" * 30 not in str(e.value)
+    d = tmp_path / "runs" / "baseline" / "1" / "SPEC-001"
+    assert not (d / "cycles" / "1" / "transcripts" / "session-001").exists()
+    ev = (d / "events.jsonl").read_text()
+    assert "secret in transcript" in ev and "Z" * 30 not in ev
+
+
+def test_config_error_session_is_audited(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"result": "unsupported_model", "tools": [
+        ["Read", {"file_path": "C:/Users/someone/x.txt"}]]}])
+    with pytest.raises(arms.HarnessError, match="config error"):
+        arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    a = tmp_path / "runs" / "baseline" / "1" / "SPEC-001" / "cycles" / "1" / "transcripts" / \
+        "session-001" / "audit.json"
+    got = json.loads(a.read_text())
+    assert got["session"] == "(config error)" and got["accesses"][0]["classification"] == "outside"
+    assert [r["session"] for r in _oob(tmp_path)] == ["(config error)"]
+
+
+def test_config_error_session_contamination_aborts(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"result": "unsupported_model", "tools": [
+        ["Bash", {"command": "ls ../referee/"}]]}])
+    with pytest.raises(arms.ContaminationError):
+        arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+
+
+def test_failed_session_without_transcript_recorded_unaudited(tmp_path, tmp_path_factory,
+                                                             monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"files": "toy", "result": "budget",
+                                             "no_transcript": True}])
+    arms.run_baseline(1, tmp_path / "work", showcase, settings(tmp_path, tmp_path_factory))
+    (name, rec), = sessions(tmp_path / "runs" / "baseline" / "1" / "SPEC-001")
+    assert rec["ok"] is False and rec["audited"] is False and rec["transcript_found"] is False
+
+
+def test_run_all_survives_a_contaminated_run(monkeypatch, tmp_path, capsys):
+    from harness import __main__ as cli
+    seen = []
+    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo, real_run=True: None)
+
+    def base(run, root, repo, s):
+        seen.append(f"B{run}")
+        if run == 1:
+            raise arms.ContaminationError("baseline run 1 touched the repo")
+
+    monkeypatch.setattr(arms, "run_baseline", base)
+    monkeypatch.setattr(arms, "run_clsdd", lambda run, root, repo, s: seen.append(f"C{run}"))
+    rec = tmp_path / "rec"
+    (rec / "clsdd" / "2").mkdir(parents=True)
+    (rec / "clsdd" / "2" / "CONTAMINATED.json").write_text("{}")
+    code = cli.main(["run-all", "--n", "3", "--runs-root", str(tmp_path / "w"),
+                     "--records-dir", str(rec), "--harness-dir", str(tmp_path / "hd")])
+    assert code == 1
+    assert seen == ["B1", "C1", "B2", "B3", "C3"], "C2 skipped (marked), everything else attempted"
+    io = capsys.readouterr()
+    assert "skip clsdd run 2: marked contaminated" in io.out
+    assert "baseline run 1" in io.err and "clsdd run 2 (earlier)" in io.err
+
+
+def test_run_all_all_clean_exits_zero(monkeypatch, tmp_path):
+    from harness import __main__ as cli
+    monkeypatch.setattr(cli, "_preflight", lambda clsdd_repo, real_run=True: None)
+    monkeypatch.setattr(arms, "run_baseline", lambda *a: None)
+    monkeypatch.setattr(arms, "run_clsdd", lambda *a: None)
+    assert cli.main(["run-all", "--n", "1", "--runs-root", str(tmp_path / "w"),
+                     "--records-dir", str(tmp_path / "rec"), "--harness-dir", str(tmp_path / "h")]) == 0

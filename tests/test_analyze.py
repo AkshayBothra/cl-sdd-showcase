@@ -20,10 +20,10 @@ PY = Path(sys.executable)
 
 HEADERS = {
     "sessions.csv": "arm,run,spec,role,cycle,ok,infra_retry,cost_usd,duration_s,num_turns,"
-                    "session_id,counted,superseded,verifier_retry,interrupted",
+                    "session_id,counted,superseded,verifier_retry,interrupted,contaminated,audited",
     "verify.csv": "arm,run,spec,cycle,mode,verdict,agent_verdict,failed_acs,deliverable_hash,"
-                  "failed_acs_count,unverified_acs,notes",
-    "referee.csv": "arm,run,stage,test_id,spec,ac,outcome,stage_kind,notes",
+                  "failed_acs_count,unverified_acs,notes,contaminated",
+    "referee.csv": "arm,run,stage,test_id,spec,ac,outcome,stage_kind,notes,contaminated",
     "size.csv": "arm,run,spec,app_loc,test_loc,test_count,adversarial_test_count,"
                 "adversarial_test_loc,notes",
     "mutation.csv": "arm,run,total,killed,timeouts,catch_rate,notes",
@@ -534,3 +534,21 @@ def test_restart_row_evidence_names_the_harness_check(tree):
     assert [(r["spec"], r["ac"], r["outcome"]) for r in ref] == [("SPEC-001", "", "fail")]
     ev = [p for p in (tree["out"] / "evidence").glob("*restart_persistence*.md")]
     assert len(ev) == 1 and "harness/restart.py" in ev[0].read_text(encoding="utf-8")
+
+
+def test_contaminated_run_rows_kept_and_marked(tree, capsys):
+    wjson(tree["runs"] / "clsdd" / "1" / "CONTAMINATED.json", {
+        "spec": "SPEC-001", "step": "c2-fix", "session": "4-fix.json",
+        "paths": ["/c/Workspaces/cl-sdd-showcase/referee"]})
+    wjson(tree["runs"] / "baseline" / "1" / "SPEC-001" / "sessions" / "3-baseline.json",
+          {**session("baseline", 1, "s3", cost_usd=None), "contaminated": False, "audited": True})
+    extract(tree)
+    for name in ("sessions.csv", "verify.csv", "referee.csv"):
+        rows = read(tree["out"], name)
+        assert {r["arm"]: r["contaminated"] for r in rows if r["arm"] == "clsdd"} ==             {"clsdd": "true"}, name
+        assert all(r["contaminated"] == "false" for r in rows if r["arm"] == "baseline"), name
+        assert any(r["arm"] == "clsdd" for r in rows), "rows are kept, not dropped"
+    s3 = [r for r in read(tree["out"], "sessions.csv") if r["session_id"] == "s3"][0]
+    assert s3["audited"] == "true"
+    out = capsys.readouterr().out
+    assert "CONTAMINATED ARM RUNS (1)" in out and "clsdd run 1" in out and "4-fix.json" in out
