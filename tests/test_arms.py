@@ -137,6 +137,18 @@ def test_baseline_one_session_per_spec(tmp_path, tmp_path_factory, monkeypatch, 
     assert meta["budget_usd"] == 5.0 and meta["timeout_s"] == 1800
 
 
+def test_config_error_stops_run_without_retry_or_session_row(tmp_path, tmp_path_factory, monkeypatch, showcase):
+    script(tmp_path, monkeypatch, baseline=[{"result": "unsupported_model"}, {"files": "toy"}])
+    s = settings(tmp_path, tmp_path_factory)
+    with pytest.raises(arms.HarnessError, match="config error"):
+        arms.run_baseline(1, tmp_path / "work", showcase, s)
+    d = tmp_path / "runs" / "baseline" / "1" / "SPEC-001"
+    assert len(calls(tmp_path)) == 1, "not retried"
+    assert sessions(d) == [], "not recorded as a delivery"
+    ev = [json.loads(ln) for ln in (d / "events.jsonl").read_text().splitlines()]
+    assert any(e["event"] == "harness-error" and e["reason"] == "config error" for e in ev)
+
+
 def test_infra_retry_rolls_back(tmp_path, tmp_path_factory, monkeypatch, showcase):
     script(tmp_path, monkeypatch, baseline=[{"files": "half", "result": "usage_limit"}, {"files": "toy"}])
     s = settings(tmp_path, tmp_path_factory)

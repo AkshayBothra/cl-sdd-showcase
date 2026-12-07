@@ -30,6 +30,11 @@ _INFRA_RE = re.compile(
     r"usage[ _-]?limit|rate[ _-]?limit|overloaded|limit reached|hit your limit"
     r"|API Error: (?:429|5\d\d)|overloaded_error|connection error|ECONNRESET|fetch failed"
     r"|\b401\b|oauth|authentication", re.I)
+# The CLI cannot run this session at all (model unknown to this CLI version, CLI too old): a
+# harness/config problem that retrying cannot fix, so it is never classed as infra.
+CONFIG_RE = re.compile(
+    r"does not support this model|or newer is required|unknown model|model .* not found"
+    r"|invalid model", re.I)
 _STDERR_TAIL = 500
 
 
@@ -44,6 +49,7 @@ class SessionResult:
     result_text: str
     infra_error: bool
     raw_path: Path
+    config_error: bool = False
 
 
 def load_prompt(name: str, spec_id: str) -> str:
@@ -66,6 +72,22 @@ def resolve_claude_cmd() -> list[str]:
             if real.is_file():
                 return [str(real)]
     return [exe]
+
+
+_VERSION: str | None = None
+
+
+def cli_version() -> str | None:
+    """`claude --version` of the binary this module runs (cached); None if it cannot be read."""
+    global _VERSION
+    if _VERSION is None:
+        try:
+            r = subprocess.run([*resolve_claude_cmd(), "--version"], capture_output=True,
+                               text=True, timeout=60)
+            _VERSION = r.stdout.strip() or None if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return _VERSION
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -175,17 +197,20 @@ def run(prompt: str, cwd: Path, model: str, budget: float, timeout_s: int, log_d
     channels = [stderr[-_STDERR_TAIL:]]
     if raw is not None and (raw.get("is_error") or code != 0):
         channels += [text, subtype]
-    infra = not ok and not timed_out and bool(_INFRA_RE.search(" ".join(channels)))
+    joined = " ".join(channels)
+    config = not ok and not timed_out and bool(CONFIG_RE.search(joined))
+    infra = not ok and not timed_out and not config and bool(_INFRA_RE.search(joined))
     turns = (raw or {}).get("num_turns")
     result = SessionResult(
         ok=ok, exit_code=code, cost_usd=_num((raw or {}).get("total_cost_usd")),
         duration_s=duration, num_turns=int(turns) if isinstance(turns, int) else None,
         session_id=(raw or {}).get("session_id") if isinstance((raw or {}).get("session_id"), str) else None,
-        result_text=text, infra_error=infra, raw_path=raw_path)
+        result_text=text, infra_error=infra, raw_path=raw_path, config_error=config)
     (log_dir / f"{stem}-session.json").write_text(json.dumps({
         "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "model": model, "budget_usd": budget, "timeout_s": timeout_s, "cwd": str(cwd),
-        "argv": argv, "exit_code": code, "ok": ok, "infra_error": infra, "subtype": subtype,
+        "argv": argv, "exit_code": code, "ok": ok, "infra_error": infra, "config_error": config,
+        "claude_version": cli_version(), "subtype": subtype,
         "cost_usd": result.cost_usd, "duration_s": round(duration, 2),
         "num_turns": result.num_turns, "session_id": result.session_id,
     }, indent=2), encoding="utf-8")

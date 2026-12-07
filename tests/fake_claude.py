@@ -12,6 +12,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+UNSUPPORTED = ("API Error: 400 Claude Code 2.1.263 does not support this model; version "
+               "2.1.280 or newer is required. Run 'claude update'")
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
@@ -102,8 +104,14 @@ def _script(prompt: str) -> dict:
            "total_cost_usd": act.get("cost", 0.25)}
     if act.get("result") == "usage_limit":
         out.update(is_error=True, result="Claude AI usage limit reached|1700000000", num_turns=1)
+    if act.get("result") == "unsupported_model":
+        out.update(is_error=True, num_turns=1, result=UNSUPPORTED)
     return out
 
+
+if "--version" in sys.argv[1:]:
+    print("9.9.9 (Claude Code)")
+    sys.exit(0)
 
 mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
 prompt = sys.stdin.read()
@@ -124,6 +132,8 @@ base = {
 if mode == "usage_limit":
     base.update(is_error=True, subtype="success",
                 result="Claude AI usage limit reached|1700000000", num_turns=1)
+elif mode == "unsupported_model":
+    base.update(is_error=True, subtype="success", num_turns=1, result=UNSUPPORTED)
 elif mode == "api_5xx":
     base.update(is_error=True, subtype="success", num_turns=1,
                 result="API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}")

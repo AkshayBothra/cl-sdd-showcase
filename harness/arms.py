@@ -290,6 +290,11 @@ def _agent_step(ctx: _Ctx, spec_dir: Path, step: str, role: str, cycle: int, pro
         res = claude_run.run(prompt, ctx.ws, ctx.s.model, ctx.s.budget, ctx.s.timeout_s,
                              spec_dir / "logs", repo=ctx.repo, config_root=ctx.s.config_root,
                              venv=ctx.s.venv)
+        if res.config_error:  # not a delivery or a cycle: no session row, an event only
+            _event(spec_dir, "harness-error", step=step, reason="config error",
+                   result=res.result_text[:300])
+            raise HarnessError(f"{spec_dir.name} {step}: the CLI cannot run this session "
+                               f"(config error, not retried): {res.result_text[:300]}")
         name = _record(spec_dir, role, cycle, ok=res.ok, exit_code=res.exit_code,
                        infra_error=res.infra_error, infra_retry=res.infra_error,
                        cost_usd=res.cost_usd, duration_s=round(res.duration_s, 2),
@@ -418,6 +423,11 @@ def _verify_step(ctx: _Ctx, spec_dir: Path, spec: str, c: int, flags: list[str])
             raise HarnessError(f"cl-sdd verify {spec} exit 0 but wrote no fresh manifest.json")
         # exit 1 and no fresh manifest: the verifier session itself failed
         failed = [ln for ln in out.splitlines() if "verifier agent failed" in ln]
+        if any(claude_run.CONFIG_RE.search(ln) for ln in failed):
+            _event(spec_dir, "harness-error", step=step, reason="config error",
+                   result="\n".join(failed)[:300])
+            raise HarnessError(f"{spec} {step}: the verifier session cannot run (config error, "
+                               f"not retried): {' '.join(failed)[:300]}")
         infra = any(claude_run._INFRA_RE.search(ln) for ln in failed)
         name = _record(spec_dir, "verifier", c, ok=False, exit_code=code, infra_error=infra,
                        infra_retry=infra, verifier_retry=not infra, cost_usd=None,
@@ -587,7 +597,8 @@ def _open_workspace(ctx: _Ctx, runs_root: Path) -> Path:
     commit, dirty = harness_state(ctx.repo)
     data = workspace._load_map(ctx.harness_dir)
     entry = data[workspace._ws_id(ws)]
-    entry.update(harness_commit=commit, harness_dirty=dirty)
+    entry.update(harness_commit=commit, harness_dirty=dirty,
+                 claude_version=claude_run.cli_version())
     workspace._save_map(ctx.harness_dir, data)
     ctx.run_dir.mkdir(parents=True, exist_ok=True)
     _write_new(ctx.run_dir / "run.json", json.dumps({
@@ -595,7 +606,8 @@ def _open_workspace(ctx: _Ctx, runs_root: Path) -> Path:
         "model": ctx.s.model, "budget_usd": ctx.s.budget, "timeout_s": ctx.s.timeout_s,
         "specs": list(ctx.s.specs), "specs_dir": str(ctx.specs_dir),
         "max_infra_retries": ctx.s.max_infra_retries,
-        "harness_commit": commit, "harness_dirty": dirty, "started_at": _now()}, indent=2))
+        "harness_commit": commit, "harness_dirty": dirty,
+        "claude_version": claude_run.cli_version(), "started_at": _now()}, indent=2))
     return ws
 
 

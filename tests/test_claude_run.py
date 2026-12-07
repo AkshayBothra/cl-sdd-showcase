@@ -76,6 +76,18 @@ def test_outage_shapes_are_infra(tmp_path, mode):
     assert not r.ok and r.infra_error
 
 
+def test_unsupported_model_is_config_error_not_infra(tmp_path):
+    r = _run(tmp_path, "unsupported_model")
+    assert not r.ok and r.config_error and not r.infra_error
+
+
+@pytest.mark.parametrize("text", [
+    "API Error: 400 Claude Code 2.1.263 does not support this model; version 2.1.280 or newer is required",
+    "unknown model: foo", "The model claude-x was not found", "invalid model"])
+def test_config_regex_shapes(text):
+    assert claude_run.CONFIG_RE.search(text)
+
+
 def test_ok_session_prose_is_never_infra(tmp_path):
     r = _run(tmp_path, "ok_prose")
     assert r.ok and not r.infra_error
@@ -87,6 +99,10 @@ def test_ok_session_prose_is_never_infra(tmp_path):
     "fetch failed", "HTTP 401", "OAuth token expired", "Authentication failed"])
 def test_infra_regex_shapes(text):
     assert claude_run._INFRA_RE.search(text)
+
+
+def test_infra_session_is_not_config_error(tmp_path):
+    assert not _run(tmp_path, "usage_limit").config_error
 
 
 def test_infra_regex_ignores_budget_and_noise():
