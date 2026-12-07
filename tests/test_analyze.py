@@ -21,7 +21,7 @@ PY = Path(sys.executable)
 HEADERS = {
     "sessions.csv": "arm,run,spec,role,cycle,ok,infra_retry,cost_usd,duration_s,num_turns,"
                     "session_id,counted,superseded,verifier_retry,interrupted,contaminated,audited,secret_redacted,"
-                    "input_tokens,cache_creation_input_tokens,cache_read_input_tokens,output_tokens",
+                    "input_tokens,cache_creation_input_tokens,cache_read_input_tokens,output_tokens,tokens_source",
     "verify.csv": "arm,run,spec,cycle,mode,verdict,agent_verdict,failed_acs,deliverable_hash,"
                   "failed_acs_count,unverified_acs,notes,contaminated",
     "referee.csv": "arm,run,stage,test_id,spec,ac,outcome,stage_kind,notes,contaminated",

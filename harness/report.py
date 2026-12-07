@@ -430,6 +430,13 @@ def _adoption(d: Data) -> list[str]:
     notes.append(f"Cost: {_plural(unk, 'session')} had no `total_cost_usd` recorded "
                  "(typically a session killed at the 1800 s timeout): never shown as 0; any "
                  "per-run figure that includes one is a lower bound.")
+    if d.has_tokens:
+        ntr = sum(1 for r in d.s if (r.get("tokens_source") or "") == "transcript")
+        nraw = sum(1 for r in d.s if (r.get("tokens_source") or "") == "raw")
+        notes.append(f"Tokens: {_plural(nraw, 'session')} from the agent's raw result log and "
+                     f"{_plural(ntr, 'session')} from the archived transcript (message usage "
+                     "summed once per message id, validated against the raw log); the rest "
+                     "have no recorded tokens (n/a, never 0).")
     if not d.has_tokens:
         notes.append("Tokens: the token columns are absent from data/sessions.csv (it predates "
                      "them; re-run `python -m harness analyze`), so tokens are n/a.")

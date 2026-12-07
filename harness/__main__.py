@@ -2,6 +2,7 @@
 | analyze [--runs runs] [--out data] [--skip-referee]  (referee stages, then data/*.csv)
 | serve --arm A --run N --spec S | gate4  (owner acceptance)
 | mutation-green [--only ARM-RUN ...]  (exploratory green-subset mutation; data/mutation-green.csv)
+| tokens-check [--runs runs]  (raw vs transcript tokens; exit 1 on a mismatch)
 | preconditions [--no-smoke]  (plan Task 8 Step 1: runs/preconditions.json; exit 1 on a failure)
 | report [--out REPORT.md]  (figures from data/*.csv; exit 1 if the adjudication is incomplete)."""
 from __future__ import annotations
@@ -98,6 +99,9 @@ def main(argv: list[str] | None = None) -> int:
     mg.add_argument("--only", nargs="+", default=None, metavar="ARM-RUN",
                     help="run only these (e.g. clsdd-1 clsdd-2); others reuse a green primary row "
                          "or are marked `not run`")
+    tc = sub.add_parser("tokens-check", help="compare raw-log and transcript tokens for every "
+                        "session that has both; exit 1 on any mismatch")
+    tc.add_argument("--runs", default=str(arms.REPO / "runs"), help="snapshots (default %(default)s)")
     q = sub.add_parser("preconditions", help="plan Task 8 Step 1 checks + a fresh smoke run")
     q.add_argument("--clsdd-repo", default=str(arms.DEFAULT_CLSDD_REPO),
                    help="CL-SDD source repo (default %(default)s)")
@@ -144,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
         mutation_green.run(arms.REPO, runs=Path(args.runs), out=Path(args.out),
                            clsdd_repo=Path(args.clsdd_repo), only=args.only)
         return 0
+    if args.cmd == "tokens-check":
+        return analyze.tokens_check(Path(args.runs))
     if args.cmd == "analyze":
         return _analyze(args)
     if args.cmd == "preconditions":

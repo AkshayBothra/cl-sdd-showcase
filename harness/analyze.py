@@ -17,6 +17,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -41,7 +42,8 @@ COLUMNS = {
     "sessions.csv": ["arm", "run", "spec", "role", "cycle", "ok", "infra_retry", "cost_usd",
                      "duration_s", "num_turns", "session_id",
                      "counted", "superseded", "verifier_retry", "interrupted",
-                     "contaminated", "audited", "secret_redacted", *TOKEN_COLUMNS],
+                     "contaminated", "audited", "secret_redacted", *TOKEN_COLUMNS,
+                     "tokens_source"],
     "verify.csv": ["arm", "run", "spec", "cycle", "mode", "verdict", "agent_verdict", "failed_acs",
                    "deliverable_hash", "failed_acs_count", "unverified_acs", "notes",
                    "contaminated"],
@@ -141,8 +143,81 @@ def _usage(spec_dir: Path, record: dict) -> dict:
     return out
 
 
+def transcript_tokens(jsonl_paths: Iterable[Path]) -> dict | None:
+    """The four token counts summed over the distinct `message.id` values of an archived session
+    transcript (every assistant message is written on several lines with the same id and the same
+    `message.usage`, so lines are deduplicated by id). Pass every jsonl of the session: subagent
+    transcripts, if a session has any, are separate files with their own message ids, so summing
+    across files covers them (the archived runs hold none). None if no message carries usage."""
+    seen: dict[str, dict] = {}
+    for path in jsonl_paths:
+        try:
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            try:
+                ev = json.loads(ln)
+            except ValueError:
+                continue
+            msg = ev.get("message") if isinstance(ev, dict) else None
+            usage = msg.get("usage") if isinstance(msg, dict) else None
+            mid = msg.get("id") if isinstance(msg, dict) else None
+            if isinstance(usage, dict) and isinstance(mid, str) and mid:
+                seen.setdefault(mid, usage)
+    if not seen:
+        return None
+    out = dict.fromkeys(TOKEN_COLUMNS, 0)
+    for usage in seen.values():
+        for c in TOKEN_COLUMNS:
+            v = usage.get(c)
+            if isinstance(v, int) and not isinstance(v, bool):
+                out[c] += v
+    return out
+
+
+def _session_transcript_tokens(spec_dir: Path, record: dict) -> dict | None:
+    rel = record.get("transcripts")
+    if not rel:
+        return None
+    d = spec_dir / rel
+    return transcript_tokens(sorted(d.rglob("*.jsonl"))) if d.is_dir() else None
+
+
+def tokens_validation(runs_root: Path) -> tuple[int, list[str]]:
+    """(sessions with both raw and transcript tokens, descriptions of those that disagree)."""
+    compared, bad = 0, []
+    for arm, run, rd in _runs(runs_root):
+        for sd in _specs(rd):
+            for _k, name, r in arms._session_rows(sd):
+                raw = _usage(sd, r)
+                if any(raw[c] is None for c in TOKEN_COLUMNS):
+                    continue
+                tr = _session_transcript_tokens(sd, r)
+                if tr is None:
+                    continue
+                compared += 1
+                if tr != raw:
+                    bad.append(f"{arm} run {run} {sd.name} {name}: raw {raw} != transcript {tr}")
+    return compared, bad
+
+
+def tokens_check(runs_root: Path) -> int:
+    """CLI body of `python -m harness tokens-check`: 0 if every comparable session matches."""
+    compared, bad = tokens_validation(runs_root)
+    print(f"tokens-check: {compared} sessions have both raw and transcript tokens; "
+          f"{len(bad)} mismatch(es)")
+    for b in bad:
+        print("  MISMATCH " + b)
+    return 1 if bad else 0
+
+
 def sessions_rows(runs_root: Path) -> list[dict]:
-    rows = []
+    """One row per session record. Tokens come from the raw log (`raw`); failing that, from the
+    archived transcript (`transcript`) for a session that ended normally (not interrupted, cost
+    known: a timed-out session stays empty). The transcript source is used only if it matches
+    the raw log on every session that has both; on any mismatch it is off for every row."""
+    rows, pending = [], []
     for arm, run, rd in _runs(runs_root):
         for sd in _specs(rd):
             counted = {m.get("session") for m in _markers(sd)} - {None}
@@ -151,7 +226,8 @@ def sessions_rows(runs_root: Path) -> list[dict]:
                 if ev.get("event") == "discarded-partial-step":
                     superseded |= set(ev.get("superseded_sessions") or [])
             for _k, name, r in arms._session_rows(sd):
-                rows.append({
+                usage = _usage(sd, r)
+                row = {
                     "arm": arm, "run": run, "spec": sd.name, "role": r.get("role"),
                     "cycle": r.get("cycle"), "ok": r.get("ok"),
                     "infra_retry": bool(r.get("infra_retry")), "cost_usd": r.get("cost_usd"),
@@ -165,7 +241,24 @@ def sessions_rows(runs_root: Path) -> list[dict]:
                     # absent in records made before the audit existed: an empty cell
                     "audited": r.get("audited"),
                     "secret_redacted": bool(r.get("secret_redacted")),
-                    **_usage(sd, r)})
+                    "tokens_source": "", **usage}
+                if any(v is not None for v in usage.values()):
+                    row["tokens_source"] = "raw"
+                elif (not r.get("interrupted") and r.get("cost_usd") not in (None, "")):
+                    pending.append((row, sd, r))
+                rows.append(row)
+    if pending:
+        compared, bad = tokens_validation(runs_root)
+        if bad:
+            print(f"WARNING: {len(bad)} session(s) disagree between raw and transcript tokens "
+                  f"(of {compared} compared): transcript tokens NOT used; "
+                  "see `python -m harness tokens-check`", file=sys.stderr)
+        else:
+            for row, sd, r in pending:
+                tr = _session_transcript_tokens(sd, r)
+                if tr is not None:
+                    row.update(tr)
+                    row["tokens_source"] = "transcript"
     return rows
 
 
