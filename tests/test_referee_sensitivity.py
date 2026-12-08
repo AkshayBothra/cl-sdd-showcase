@@ -74,17 +74,27 @@ def test_reproduction_flags_missing_timeout_line(tmp_path):
                   "app/core.py:1: timeout (counted as killed): `1` -> `2`\n"
                   "app/core.py:9: timeout (counted as killed): `and` -> `or`\n"
                   "app/core.py:5: survivor line\n", encoding="utf-8")
-    assert rs.reproduction_notes([mut(1)], [lg]) and len(rs.reproduction_notes([mut(1)], [lg])) == 1
-    assert "app/core.py:9" in rs.reproduction_notes([mut(1)], [lg])[0]
-    assert rs.reproduction_notes([mut(1), mut(9, "`and` -> `or`")], [lg]) == []
-    assert rs.reproduction_notes([mut(1)], [tmp_path / "missing.txt"]) == []
+    n = rs.reproduction_notes([mut(1)], [lg], 1)
+    assert len(n) == 1 and "app/core.py:9" in n[0]
+    assert rs.reproduction_notes([mut(1), mut(9, "`and` -> `or`")], [lg], 2) == []
+
+
+def test_reproduction_never_silent(tmp_path):
+    empty = tmp_path / "e.txt"
+    empty.write_text("0/1 killed\n")
+    assert rs.reproduction_notes([mut()], [tmp_path / "missing.txt"], 1) == [
+        "reproduction unverified: no log missing.txt"]
+    assert "reproduction: count only" in rs.reproduction_notes([mut()], [empty], 1)[0]
+    n = rs.reproduction_notes([mut(), mut(2)], [empty], 3)
+    assert "MISMATCH: generated 2 mutants, mutation.csv total is 3" in n[0]
+    assert "no total" in rs.reproduction_notes([mut()], [empty], None)[0]
 
 
 def test_errors_not_counted_in_rate(tmp_path, code):
     def stage(copy, s, o):
         if (copy / "app" / "core.py").read_text() == "BOOM\n":
             raise RuntimeError("referee exploded")
-        return [row("fail")]
+        return [row()] if (copy / "app" / "core.py").read_text() == "X = 1\n" else [row("fail")]
 
     rows, summ = rs.sensitivity_run("baseline", 2, code, generator=lambda d: [mut(), mut(2, src="BOOM\n")],
                                     repro_logs=[], **kw(tmp_path, stage))
@@ -104,6 +114,10 @@ def test_temp_dirs_removed_on_success_and_exception(tmp_path, code):
     with pytest.raises(RuntimeError):
         rs.evaluate_mutant(code, mut(), 2, **kw(tmp_path, boom))
     assert not list(root.iterdir())
+
+
+def ORIG_PASS(copy, s, o):
+    return [row()] if (copy / "app" / "core.py").read_text() == "X = 1\n" else [row("fail")]
 
 
 def make_runs(runs, spec="SPEC-004", complete=("baseline/1", "clsdd/1", "clsdd/2")):
@@ -129,7 +143,7 @@ def test_run_merge_preserves_unselected_and_replaces_selected(tmp_path):
                        [{"arm": "clsdd", "run": 2, "mutants": 9, "killed": 9, "kill_rate": 1.0},
                         {"arm": "clsdd", "run": 1, "mutants": 9, "killed": 9, "kill_rate": 1.0}])
     rs.run(tmp_path, runs=runs, out=out, only=["clsdd-1", "baseline-2"], tmp_root=tmp_path / "tmp",
-           generator=lambda d: [mut()], run_stage_fn=lambda c, s, o: [row("fail")], restart_fn=False)
+           generator=lambda d: [mut()], run_stage_fn=ORIG_PASS, restart_fn=False)
     detail = list(csv.DictReader(open(out / "referee-sensitivity.csv", encoding="utf-8")))
     assert [(r["arm"], r["run"], r["description"]) for r in detail] == [
         ("clsdd", "1", "`1` -> `2`"), ("clsdd", "2", "keep")]
@@ -140,3 +154,66 @@ def test_run_merge_preserves_unselected_and_replaces_selected(tmp_path):
     assert "incomplete" in summ[("baseline", "2")]["notes"]
     assert (out / "referee-sensitivity" / "clsdd-1.txt").is_file()
     assert not (out / "referee-sensitivity" / "clsdd-2.txt").exists()
+
+
+def test_baseline_not_clean_skips_mutants(tmp_path, code):
+    called = []
+    rows, summ = rs.sensitivity_run(
+        "clsdd", 1, code, generator=lambda d: called.append(1) or [mut()], repro_logs=[],
+        **kw(tmp_path, lambda c, s, o: [row(), row("fail"), row("error")]))
+    assert rows == [] and called == []
+    assert summ["baseline_clean"] is False and summ["notes"] == "baseline not clean: error=1, fail=1, pass=1"
+    assert "mutants" not in summ and "killed" not in summ
+
+
+def test_baseline_clean_flag_and_error_row_is_a_kill(tmp_path, code):
+    rows, summ = rs.sensitivity_run("clsdd", 1, code, generator=lambda d: [mut()], repro_logs=[],
+                                    **kw(tmp_path, lambda c, s, o: [row("error")] if
+                                         (c / "app" / "core.py").read_text() != "X = 1\n" else [row()]))
+    assert summ["baseline_clean"] is True and rows[0]["killed"] is True
+
+
+def test_start_failure_confirmed_and_not_reproduced(tmp_path, code):
+    calls = []
+
+    def always(c, s, o):
+        calls.append(1)
+        return [row("app-start-failure")]
+
+    res = rs.evaluate_mutant(code, mut(), 1, **kw(tmp_path, always))
+    assert len(calls) == 2 and res["killed"] and res["start_failure_confirmed"]
+    assert not res["app_started"]
+
+    seq = iter([[row("app-start-failure")], [row()]])
+    res = rs.evaluate_mutant(code, mut(), 1, **kw(tmp_path, lambda c, s, o: next(seq)))
+    assert res["killed"] is False and "start failure not reproduced" in res["notes"]
+    assert not res["start_failure_confirmed"]
+
+    calls.clear()  # mixed failures are not rerun
+    res = rs.evaluate_mutant(code, mut(), 1, **kw(tmp_path, lambda c, s, o: calls.append(1) or
+                                                  [row("app-start-failure"), row("fail")]))
+    assert len(calls) == 1 and res["killed"]
+
+
+def test_summary_counts_confirmed_starts(tmp_path, code):
+    def stage(c, s, o):
+        return [row()] if (c / "app" / "core.py").read_text() == "X = 1\n" else [row("app-start-failure")]
+    _, summ = rs.sensitivity_run("clsdd", 1, code, generator=lambda d: [mut(), mut(2)],
+                                 repro_logs=[], **kw(tmp_path, stage))
+    assert (summ["app_start_failures"], summ["start_failures_confirmed"]) == (2, 2)
+
+
+def test_restart_exception_rules(tmp_path, code):
+    def boom(c, s, o):
+        raise RuntimeError("restart broke")
+
+    res = rs.evaluate_mutant(code, mut(), 1, **kw(tmp_path, lambda c, s, o: [row("fail")], boom))
+    assert res["killed"] and "restart check error" in res["notes"]
+    with pytest.raises(RuntimeError):
+        rs.evaluate_mutant(code, mut(), 1, **kw(tmp_path, lambda c, s, o: [row()], boom))
+
+
+def test_max_notes_partial(tmp_path, code):
+    _, summ = rs.sensitivity_run("clsdd", 1, code, generator=lambda d: [mut(), mut(2), mut(3)],
+                                 repro_logs=[], max_n=2, **kw(tmp_path, ORIG_PASS))
+    assert summ["mutants"] == 2 and "partial: first 2 mutants" in summ["notes"]

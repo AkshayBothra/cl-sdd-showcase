@@ -87,12 +87,26 @@ def timeout_lines(path: Path) -> list[tuple[str, int, str]]:
     return out
 
 
-def reproduction_notes(mutants: list[MutantRec], logs: list[Path]) -> list[str]:
-    """One note per timeout line (in any of `logs`) that is NOT in the generated list."""
+def reproduction_notes(mutants: list[MutantRec], logs: list[Path],
+                       expected_total: int | None = None) -> list[str]:
+    """Never silent. One note per timeout line (in any of `logs`) that is NOT in the generated
+    list; a missing log or a log with no timeout lines is said to be unverified / count-only;
+    len(mutants) is compared with the primary `total` when known."""
     have = {(x.file, x.line, x.description.strip()) for x in mutants}
     notes = []
+    if expected_total is None:
+        notes.append("reproduction unverified: no total in mutation.csv")
+    elif expected_total != len(mutants):
+        notes.append(f"reproduction MISMATCH: generated {len(mutants)} mutants, "
+                     f"mutation.csv total is {expected_total}")
     for log in logs:
-        for f, ln, d in timeout_lines(log):
+        if not Path(log).is_file():
+            notes.append(f"reproduction unverified: no log {Path(log).name}")
+            continue
+        lines = timeout_lines(log)
+        if not lines:
+            notes.append(f"reproduction: count only ({Path(log).name} has no timeout lines)")
+        for f, ln, d in lines:
             if (f, ln, d) not in have:
                 notes.append(f"reproduction MISMATCH: {Path(log).name} timeout line {f}:{ln} "
                              f"`{d}` not in the generated mutants")
@@ -101,26 +115,64 @@ def reproduction_notes(mutants: list[MutantRec], logs: list[Path]) -> list[str]:
 
 # ------------------------------------------------------------------ one mutant
 
-def evaluate_mutant(code_dir: Path, mut: MutantRec, idx: int, *, run_stage_fn: StageRunner,
-                    restart_fn: RestartRunner | None, tmp_root: Path) -> dict:
-    """Copy the snapshot code into a temp dir, apply the mutant, run the referee (+ restart check).
-    The temp dir is removed on success and on exception. Returns killed / failing_tests /
-    app_started (False when any row is an app-start-failure) / notes."""
+def _attempt(code_dir: Path, mut: MutantRec | None, idx: int, *, run_stage_fn: StageRunner,
+             restart_fn: RestartRunner | None, tmp_root: Path) -> dict:
+    """One referee pass in a fresh temp copy (mutant applied unless `mut` is None: the baseline).
+    The temp dir is removed on success and on exception. A restart-check exception after
+    run_stage returned non-pass rows keeps those rows (noted); after an all-pass run_stage it
+    propagates."""
     base = Path(tmp_root) / f"refsens-{secrets.token_hex(4)}"
     try:
         copy = base / "code"
         shutil.copytree(code_dir, copy, ignore=analyze._IGNORE)
-        (copy / mut.file).write_bytes(mut.source.encode("utf-8"))
+        if mut is not None:
+            (copy / mut.file).write_bytes(mut.source.encode("utf-8"))
         out = base / "out" / str(idx)
         rows = list(run_stage_fn(copy, STAGE, out))
+        note = ""
         if restart_fn is not None:
-            rows.append(restart_fn(copy, STAGE, out))
+            try:
+                rows.append(restart_fn(copy, STAGE, out))
+            except Exception as e:
+                if all(r.outcome == "pass" for r in rows):
+                    raise
+                note = f"restart check error: {type(e).__name__}: {e}"
+        counts: dict[str, int] = {}
+        for r in rows:
+            counts[r.outcome] = counts.get(r.outcome, 0) + 1
         bad = [r for r in rows if r.outcome != "pass"]
-        start_fail = any(r.outcome == "app-start-failure" for r in rows)
-        return {"killed": bool(bad), "failing_tests": len(bad), "app_started": not start_fail,
-                "notes": "app did not start" if start_fail else ""}
+        return {"killed": bool(bad), "failing_tests": len(bad), "counts": counts,
+                "only_start_failure": bool(bad) and all(r.outcome == "app-start-failure"
+                                                        for r in bad),
+                "start_failure": any(r.outcome == "app-start-failure" for r in rows),
+                "notes": note}
     finally:
         remove_tree(base)
+
+
+def evaluate_mutant(code_dir: Path, mut: MutantRec | None, idx: int, *, run_stage_fn: StageRunner,
+                    restart_fn: RestartRunner | None, tmp_root: Path,
+                    confirm_start_failure: bool = True) -> dict:
+    """Killed = any row not `pass` (harness `error` rows included). A mutant whose only non-pass
+    outcomes are app-start-failure is rerun once: killed only if the rerun also fails to start,
+    otherwise the rerun's result stands (note "start failure not reproduced"). Returns killed /
+    failing_tests / app_started / start_failure_confirmed / counts / notes."""
+    kw = dict(run_stage_fn=run_stage_fn, restart_fn=restart_fn, tmp_root=tmp_root)
+    res = _attempt(code_dir, mut, idx, **kw)
+    confirmed = False
+    if confirm_start_failure and res["only_start_failure"]:
+        again = _attempt(code_dir, mut, idx, **kw)
+        if again["only_start_failure"]:
+            confirmed = True
+            res["notes"] = "; ".join(filter(None, [res["notes"], "app did not start (confirmed on rerun)"]))
+        else:
+            res = {**again, "notes": "; ".join(filter(None, [again["notes"],
+                                                             "start failure not reproduced"]))}
+    elif res["only_start_failure"]:
+        res["notes"] = "; ".join(filter(None, [res["notes"], "app did not start"]))
+    return {"killed": res["killed"], "failing_tests": res["failing_tests"],
+            "app_started": not res["start_failure"], "start_failure_confirmed": confirmed,
+            "counts": res["counts"], "notes": res["notes"]}
 
 
 # ------------------------------------------------------------------ one run, rows
@@ -128,26 +180,45 @@ def evaluate_mutant(code_dir: Path, mut: MutantRec, idx: int, *, run_stage_fn: S
 def sensitivity_run(arm: str, run_: int, code_dir: Path, *, generator: Generator,
                     run_stage_fn: StageRunner, restart_fn: RestartRunner | None,
                     tmp_root: Path, repro_logs: list[Path], max_n: int | None = None,
+                    expected_total: int | None = None,
                     log: Path | None = None) -> tuple[list[dict], dict]:
-    """(per-mutant rows, summary row) for one final snapshot."""
+    """(per-mutant rows, summary row) for one final snapshot. The unmutated snapshot goes through
+    the same path first; if it is not all-pass the run's mutants are not scored."""
+    kw = dict(run_stage_fn=run_stage_fn, restart_fn=restart_fn, tmp_root=tmp_root)
+    try:
+        base = evaluate_mutant(code_dir, None, 0, confirm_start_failure=False, **kw)
+        base_note = ("baseline not clean: " + ", ".join(f"{k}={v}" for k, v in
+                                                       sorted(base["counts"].items()))
+                     if base["killed"] else "")
+    except Exception as e:
+        base, base_note = {"killed": True}, f"baseline not clean: referee error: {type(e).__name__}: {e}"
+    if base["killed"]:
+        summary = {"arm": arm, "run": run_, "baseline_clean": False, "notes": base_note}
+        if log is not None:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(f"{arm}-{run_}: {base_note}\n", encoding="utf-8")
+        return [], summary
     mutants = generator(code_dir)
+    notes: list[str] = []
     if max_n is not None:
         mutants = mutants[:max_n]
-    notes = reproduction_notes(mutants, repro_logs) if max_n is None else []
+        notes.append(f"partial: first {max_n} mutants")
+    else:
+        notes += reproduction_notes(mutants, repro_logs, expected_total)
     rows: list[dict] = []
     survivors: list[str] = []
-    errors = starts = 0
+    errors = starts = confirmed = 0
     for i, mut in enumerate(mutants, 1):
         row = {"arm": arm, "run": run_, "index": i, "file": mut.file, "line": mut.line,
                "op": mut.op, "description": mut.description}
         try:
-            res = evaluate_mutant(code_dir, mut, i, run_stage_fn=run_stage_fn,
-                                  restart_fn=restart_fn, tmp_root=tmp_root)
+            res = evaluate_mutant(code_dir, mut, i, **kw)
         except Exception as e:  # infrastructure failure: neither killed nor survived
             errors += 1
             row.update(killed="", failing_tests="", notes=f"referee error: {type(e).__name__}: {e}")
         else:
             starts += not res["app_started"]
+            confirmed += res["start_failure_confirmed"]
             row.update(killed=res["killed"], failing_tests=res["failing_tests"],
                        notes=res["notes"])
             if not res["killed"]:
@@ -159,7 +230,8 @@ def sensitivity_run(arm: str, run_: int, code_dir: Path, *, generator: Generator
         notes.append(f"{errors} mutant(s) errored in the referee (not counted in kill_rate)")
     summary = {"arm": arm, "run": run_, "mutants": len(mutants), "killed": killed,
                "kill_rate": round(killed / evaluated, 4) if evaluated else "",
-               "app_start_failures": starts, "notes": "; ".join(notes)}
+               "app_start_failures": starts, "start_failures_confirmed": confirmed,
+               "baseline_clean": True, "notes": "; ".join(notes)}
     if log is not None:
         log.parent.mkdir(parents=True, exist_ok=True)
         head = [f"{arm}-{run_}: {killed}/{len(mutants)} killed; {len(survivors)} survived"]
@@ -220,11 +292,15 @@ def run(repo: Path = arms.REPO, runs: Path | None = None, out: Path | None = Non
                             f"no {STAGE} code snapshot (run incomplete): not run"})
             continue
         logs = [out / "mutation" / f"{arm}-{run_}.txt"]
+        prim = _read(out / "mutation.csv")
+        tot = next((r.get("total") for r in prim
+                    if r["arm"] == arm and str(r["run"]) == str(run_)), None)
+        expected = int(tot) if tot not in (None, "") else None
         if arm == "clsdd":
             logs.append(out / "mutation-green" / f"clsdd-{run_}.txt")
         rows, summ = sensitivity_run(arm, run_, final / "code", generator=generator,
                                      run_stage_fn=run_stage_fn, restart_fn=restart_fn,
-                                     tmp_root=tmp_root, repro_logs=logs, max_n=max_n,
+                                     tmp_root=tmp_root, repro_logs=logs, max_n=max_n, expected_total=expected,
                                      log=out / "referee-sensitivity" / f"{arm}-{run_}.txt")
         new_rows += rows
         new_sum += [summ]
