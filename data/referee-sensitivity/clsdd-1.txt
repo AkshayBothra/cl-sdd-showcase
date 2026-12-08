@@ -1,6 +1,7 @@
 clsdd-1: 39/50 killed; 11 survived
-reproduction unverified: no total in mutation.csv
-reproduction: count only (clsdd-1.txt has no timeout lines)
+reproduction: mutation/clsdd-1.txt lists no mutants (nothing to match)
+reproduction: 14 of 14 listed mutants matched (14 timeout lines, 0 survivor lines; mutation-green/clsdd-1.txt)
+reproduction: generated 50 mutants, mutation-green.csv (green-subset run) total is 50: count matches
 app/approvals.py:14: bool_flip: `and` -> `or`
 app/approvals.py:39: cmp_flip: `==` -> `!=`
 app/approvals.py:39: const_bump: `2` -> `3`

@@ -4,7 +4,7 @@ Every figure below is computed by `python -m harness report` from the files unde
 
 ## What adopting costs
 
-What a team spends to build each spec with CL-SDD rather than with a plain agent session, before any quality result. Agent wall-clock is the sum of `duration_s` over every session the arm ran for that spec (retries and superseded sessions included: their time was spent). Cost is the API-equivalent `total_cost_usd` reported by the agent; the runs were on a subscription, so no money changed hands per session. Tokens are input, cache creation, cache read and output tokens together. Every mean is over all runs in the Runs column; where some sessions have no value, the per-run sums count them as 0 and the figure is marked as a lower bound. Human gate minutes are Gate 4 acceptance time per run from data/human-time.csv; the baseline protocol has no human acceptance step, so its gate time is 0 by design.
+What a team spends to build each spec with CL-SDD rather than with a plain agent session, before any quality result. Agent wall-clock is the sum of `duration_s` over every session the arm ran for that spec (retries and superseded sessions included: their time was spent). Cost is the API-equivalent `total_cost_usd` reported by the agent; the runs were on a subscription, so no money changed hands per session. Tokens are input, cache creation, cache read and output tokens together. Every mean is over all runs in the Runs column; where some sessions have no value, the per-run sums count them as 0 and the figure is marked as a lower bound. A run in which no session has a value is left out of the [min–max] range and shown as n/a×K (it still counts 0 in the lower-bound mean, never as an observed 0). Human gate minutes are Gate 4 acceptance time per run from data/human-time.csv; the baseline protocol has no human acceptance step, so its gate time is 0 by design.
 
 | Spec | Arm | Runs | Sessions per run, mean [min–max] | Agent wall-clock per run (min) | Known cost per run (USD) | Sessions of unknown cost | Tokens per run | Human gate minutes per run |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -12,7 +12,7 @@ What a team spends to build each spec with CL-SDD rather than with a plain agent
 | SPEC-001 | CL-SDD | 3 | 6 [6–6] | 18.9 [14.8–23.5] | 2.00 [1.96–2.06] | 0 | 3248537 [3099500–3469415] | 3.67 [2–7] |
 | SPEC-002 | Baseline | 3 | 1 [1–1] | 2.4 [1.4–4.5] | 0.33 [0.31–0.34] | 0 | 482034 [388336–614568] | 0 [0–0] |
 | SPEC-002 | CL-SDD | 3 | 3.33 [2–4] | 30.2 [12.6–62.4] | 1.22 [1.01–1.45] (lower bound) | 1 | 2966583 [2287487–3341045] (lower bound) | 2 [2–2] |
-| SPEC-003 | Baseline | 3 | 1 [1–1] | 19.7 [11.5–30.0] | 0.46 [0.00–0.70] (lower bound) | 1 | 713676 [0–1196754] (lower bound) | none (no Gate 4 for this spec) |
+| SPEC-003 | Baseline | 3 | 1 [1–1] | 19.7 [11.5–30.0] | 0.46 [0.68–0.70] n/a×1 (lower bound) | 1 | 713676 [944274–1196754] n/a×1 (lower bound) | none (no Gate 4 for this spec) |
 | SPEC-003 | CL-SDD | 3 | 3 [3–3] | 47.3 [26.0–59.7] | 0.95 [0.84–1.06] (lower bound) | 1 | 2163149 [1804807–2373382] (lower bound) | none (no Gate 4 for this spec) |
 | SPEC-004 | Baseline | 3 | 1 [1–1] | 14.8 [9.1–26.0] | 0.42 [0.37–0.50] | 0 | 817160 [582133–1146701] | 0 [0–0] |
 | SPEC-004 | CL-SDD | 3 | 3.67 [3–4] | 27.5 [13.0–51.1] | 1.34 [0.96–1.61] (lower bound) | 1 | 3205229 [2469112–3825683] (lower bound) | 2 [2–2] |
@@ -67,7 +67,7 @@ The baseline costs less in human gate time. This reflects no human acceptance st
 The machinery below is the cost of proving the claim, not of using the framework. A team adopting CL-SDD pays the costs in the section above; it does not pay for these.
 
 - Repetition: runs per arm Baseline N = 3, CL-SDD N = 3, to show run-to-run variance rather than one lucky run.
-- Held-out referee: a frozen black-box HTTP test suite, written before any arm ran by a separate session that saw only the specs, hashed and never visible to either arm, plus the harness restart-persistence check.
+- Held-out referee: a frozen black-box HTTP test suite, written before any arm ran by isolated author sessions that saw the specs, contract documents and seed data (the author also built its own reference app to check the tests against; later mechanical fixes by the implementer are disclosed in docs/referee-authoring.md), hashed and never visible to either arm, plus the harness restart-persistence check.
 - Isolation: each arm run in a fresh workspace outside the repo, with a per-session audit of out-of-bounds file access; a contaminated arm run is excluded.
 - Adjudication: every referee failure classified by the owner under rules fixed before the first run (docs/adjudication-rules.md).
 
@@ -161,12 +161,12 @@ Every referee result was a pass in both arms. To test that this reflects the bui
 
 | Arm | Run | Baseline clean | Mutants | Killed by referee | Kill rate | App-start kills confirmed | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Baseline | 1 | true | 50 | 47 | 0.94 | 0 of 0 |  |
-| Baseline | 2 | true | 50 | 49 | 0.98 | 2 of 2 |  |
-| Baseline | 3 | true | 50 | 39 | 0.78 | 1 of 1 |  |
-| CL-SDD | 1 | true | 50 | 39 | 0.78 | 1 of 1 | reproduction unverified: no total in mutation.csv; reproduction: count only (clsdd-1.txt has no timeout lines) |
-| CL-SDD | 2 | true | 50 | 42 | 0.84 | 6 of 6 | reproduction unverified: no total in mutation.csv; reproduction: count only (clsdd-2.txt has no timeout lines) |
-| CL-SDD | 3 | true | 50 | 47 | 0.94 | 1 of 1 | reproduction unverified: no total in mutation.csv; reproduction: count only (clsdd-3.txt has no timeout lines) |
+| Baseline | 1 | true | 50 | 47 | 0.94 | 0 of 0 | reproduction: 3 of 3 listed mutants matched (2 timeout lines, 1 survivor line; mutation/baseline-1.txt); reproduction: generated 50 mutants, mutation.csv total is 50: count matches |
+| Baseline | 2 | true | 50 | 49 | 0.98 | 2 of 2 | reproduction: 1 of 1 listed mutants matched (1 timeout line, 0 survivor lines; mutation/baseline-2.txt); reproduction: generated 50 mutants, mutation.csv total is 50: count matches |
+| Baseline | 3 | true | 50 | 39 | 0.78 | 1 of 1 | reproduction: 10 of 10 listed mutants matched (1 timeout line, 9 survivor lines; mutation/baseline-3.txt); reproduction: generated 50 mutants, mutation.csv total is 50: count matches |
+| CL-SDD | 1 | true | 50 | 39 | 0.78 | 1 of 1 | reproduction: mutation/clsdd-1.txt lists no mutants (nothing to match); reproduction: 14 of 14 listed mutants matched (14 timeout lines, 0 survivor lines; mutation-green/clsdd-1.txt); reproduction: generated 50 mutants, mutation-green.csv (green-subset run) total is 50: count matches |
+| CL-SDD | 2 | true | 50 | 42 | 0.84 | 6 of 6 | reproduction: mutation/clsdd-2.txt lists no mutants (nothing to match); reproduction: 6 of 6 listed mutants matched (1 timeout line, 5 survivor lines; mutation-green/clsdd-2.txt); reproduction: generated 50 mutants, mutation-green.csv (green-subset run) total is 50: count matches |
+| CL-SDD | 3 | true | 50 | 47 | 0.94 | 1 of 1 | reproduction: mutation/clsdd-3.txt lists no mutants (nothing to match); reproduction: 1 of 1 listed mutants matched (1 timeout line, 0 survivor lines; mutation-green/clsdd-3.txt); reproduction: generated 50 mutants, mutation-green.csv (green-subset run) total is 50: count matches |
 
 Source: [data/referee-sensitivity-summary.csv](data/referee-sensitivity-summary.csv)
 
@@ -233,7 +233,7 @@ Defects caught by the verifier before delivery: failed ACs the verifier reported
 
 Source: [data/verify.csv](data/verify.csv)
 
-- 4 runs with nothing knowable on its non-final cycles: n/a.
+- 4 runs with nothing knowable on their non-final cycles: n/a.
 
 ### Mutation catch rate
 
@@ -285,20 +285,22 @@ Source: [data/mutation-green.csv](data/mutation-green.csv)
 
 ### Lines of code and tests
 
-| Spec | Arm | Runs | App LOC | Test LOC | Test count |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| SPEC-001 | Baseline | 3 | 206.33 [185–248] | 153.33 [129–184] | 41 [28–58] |
-| SPEC-001 | CL-SDD | 3 | 243.67 [242–245] | 829.33 [751–924] | 357.33 [290–421] |
-| SPEC-002 | Baseline | 3 | 300 [278–336] | 285.67 [245–310] | 57.33 [37–76] |
-| SPEC-002 | CL-SDD | 3 | 349.33 [345–356] | 1377.33 [1325–1433] | 363 [349–377] n/a×1 |
-| SPEC-003 | Baseline | 3 | 300 [278–336] | 941.33 [861–1000] | 306 [248–356] |
-| SPEC-003 | CL-SDD | 3 | 349.33 [345–356] | 1978.67 [1810–2124] | 468 [406–530] n/a×1 |
-| SPEC-004 | Baseline | 3 | 316.67 [292–357] | 1030.67 [959–1083] | 315.67 [259–364] |
-| SPEC-004 | CL-SDD | 3 | 374.33 [372–378] | 2284 [2063–2461] | 490 [418–562] n/a×1 |
+Test code is split by author. In CL-SDD the framework copies the verifier's adversarial tests into `adversarial/` directories under `tests/`; every other test file was written by the arm's builder or fix sessions. The baseline has no verifier, so all its tests are the agent's own. The "outside `adversarial/`" columns are computed per run as the total minus the adversarial part. Adversarial LOC counts every file under an `adversarial/` directory, helpers included.
+
+| Spec | Arm | Runs | App LOC | Test LOC, all | of which verifier adversarial | Test LOC outside `adversarial/` | Test count, all | of which verifier adversarial | Tests outside `adversarial/` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| SPEC-001 | Baseline | 3 | 206.33 [185–248] | 153.33 [129–184] | 0 [0–0] | 153.33 [129–184] | 41 [28–58] | 0 [0–0] | 41 [28–58] |
+| SPEC-001 | CL-SDD | 3 | 243.67 [242–245] | 829.33 [751–924] | 569 [546–615] | 260.33 [205–309] | 357.33 [290–421] | 292.33 [248–326] | 65 [42–95] |
+| SPEC-002 | Baseline | 3 | 300 [278–336] | 285.67 [245–310] | 0 [0–0] | 285.67 [245–310] | 57.33 [37–76] | 0 [0–0] | 57.33 [37–76] |
+| SPEC-002 | CL-SDD | 3 | 349.33 [345–356] | 1377.33 [1325–1433] | 906.33 [842–1010] | 471 [423–507] | 363 [349–377] n/a×1 | 298.5 [294–303] n/a×1 | 64.5 [55–74] n/a×1 |
+| SPEC-003 | Baseline | 3 | 300 [278–336] | 941.33 [861–1000] | 0 [0–0] | 941.33 [861–1000] | 306 [248–356] | 0 [0–0] | 306 [248–356] |
+| SPEC-003 | CL-SDD | 3 | 349.33 [345–356] | 1978.67 [1810–2124] | 927.33 [866–1029] | 1051.33 [944–1237] | 468 [406–530] n/a×1 | 302.5 [298–307] n/a×1 | 165.5 [99–232] n/a×1 |
+| SPEC-004 | Baseline | 3 | 316.67 [292–357] | 1030.67 [959–1083] | 0 [0–0] | 1030.67 [959–1083] | 315.67 [259–364] | 0 [0–0] | 315.67 [259–364] |
+| SPEC-004 | CL-SDD | 3 | 374.33 [372–378] | 2284 [2063–2461] | 1058.67 [1009–1137] | 1225.33 [1054–1431] | 490 [418–562] n/a×1 | 309.5 [307–312] n/a×1 | 180.5 [111–250] n/a×1 |
 
 Source: [data/size.csv](data/size.csv)
 
-- 3 values missing (for example a test collection error): shown as n/a×K and left out of the mean; see the notes column of data/size.csv.
+- 6 values missing (for example a test collection error): shown as n/a×K and left out of the mean; see the notes column of data/size.csv.
 
 ### Gate 4 owner acceptance (CL-SDD deliveries)
 
@@ -391,13 +393,13 @@ Quality comes second.
     - fix cycles up to the per-tier cap.
 - **Repeated runs.** Each arm built all four specs three times, from scratch, interleaved.
 - **A held-out referee.**
-  - A separate author session wrote the referee tests from the specs alone, before any build ran. They were reviewed by the product owner and frozen by hash.
+  - Isolated author sessions wrote the referee tests before any build ran. They saw the specs, the contract documents and the seed data, and checked their tests against a reference app of their own. Later mechanical fixes are disclosed in [docs/referee-authoring.md](docs/referee-authoring.md). The tests were reviewed by the product owner and frozen by hash.
   - No agent in either arm could see them; the per-session audit checked this.
-  - Every delivered build was scored against the referee tests at its own stage and at every later stage.
+  - Each delivered build was scored against every referee test applicable at its stage, including the tests of earlier specs.
   - The harness also checks that data survives an application restart.
 - **Human adjudication.** The product owner classified every referee failure against the spec text, under rules approved before the first run. Only failures classified as real defects count.
 - **Acceptance (`Gate 4`).**
-  - The owner ran the CL-SDD acceptance scripts against each delivered app.
+  - The owner ran the CL-SDD acceptance scripts against each delivered app of SPEC-001, SPEC-002 and SPEC-004. SPEC-003 has no `Gate 4`.
   - This happened after the runs and changed no delivered code.
   - The referee results were withheld from the owner until the `Gate 4` decisions were recorded.
 
@@ -429,29 +431,33 @@ heuristic. Its known blind spots are listed in [docs/tool-confinement.md](docs/t
   - more agent wall-clock time on every spec;
   - a few minutes of owner acceptance time per delivery, which the baseline protocol does not have.
 
-  CL-SDD did better on no cost measure. Where sessions hit the time cap, the cost is a lower bound and the comparison is marked undecided.
+  CL-SDD did better on no cost measure. Where a session hit the time cap without a recorded cost, its run's cost and tokens are lower bounds. That left only the SPEC-003 cost and token comparisons undecided; the other specs are settled in the baseline's favour.
 - **Escaped defects: a tie at zero.**
-  - Every delivered build in both arms passed every referee test at its own stage and at every later stage.
+  - Every delivered build in both arms passed every referee test applicable at its stage, including the tests of earlier specs.
   - Every build also passed the restart-persistence check.
   - The owner had nothing to adjudicate.
-- **The referee can fail. The tie is not an artefact of a weak referee.** This negative control was added after the results were known.
+- **The referee can fail.** This negative control was added after the results were known. It makes a weak referee an unlikely explanation for the tie, but it cannot rule one out.
   - The same seeded defects used for mutation testing were injected into each final build. Before any defect was injected, every run's unmodified build passed the referee in the same environment.
   - In every run of both arms, the referee caught most of the seeded defects.
   - Its kill rates are similar across the arms.
   - The surviving defects show what it misses:
     - It never submits a one-character description, so a broken lower bound on description length goes unnoticed. This survived in most runs of both arms.
     - It also misses robustness code paths it never exercises: lone-surrogate text, malformed `Content-Length` headers, the maximum id range and manager-chain loops.
+  - Some survivors sit in code the app never calls, so no test could catch them, and the kill rates understate the referee somewhat.
   - A defect of those kinds would not show up in either arm's escaped-defect count.
 - **Mutation testing of each arm's own tests.**
   - All three baseline suites were green, and they caught most seeded defects.
   - All three CL-SDD suites were red on unmodified code by the final spec. The pre-registered measure therefore has no CL-SDD value.
-  - A rule added later excludes tests that fail on unmodified code. Under it, the CL-SDD suites caught a similar or higher share of defects. This measure is exploratory. In one CL-SDD run, many of those kills came from the per-mutant timeout rather than from a failing test.
-  - The CL-SDD suites have roughly twice the baseline's lines of test code.
+  - A rule added later excludes tests that fail on unmodified code. This measure is exploratory, and it is not a verdict either way.
+    - Counting a mutant that times out as caught, as `cl-sdd mutate` does, the CL-SDD suites caught a similar share of seeded defects to the baseline suites, slightly higher on average.
+    - Counting only defects caught by a failing test, the order reverses: the CL-SDD suites caught fewer than the baseline suites.
+    - In one CL-SDD run, many kills came from the per-mutant timeout, and its scored suite had many tests excluded.
+  - By the final spec the CL-SDD suites have roughly twice the baseline's lines of test code, but most of the difference is the verifier's adversarial tests, which the framework adds to the suite. The tests written by the CL-SDD builder and fix sessions have somewhat more lines than the baseline agent's tests on average, and, in the runs where they could be counted, they are fewer in number.
 - **The CL-SDD verifier and acceptance.**
   - The verifier's final verdict was Fail for every run of SPEC-003 and SPEC-004, and for one run of SPEC-002. Yet the referee passed all of those builds. The next section explains why.
-  - The owner accepted every CL-SDD delivery at `Gate 4`, with no findings.
+  - The owner accepted every CL-SDD delivery of SPEC-001, SPEC-002 and SPEC-004 at `Gate 4`, with no findings.
 
-**Bottom line.** On these four specs, CL-SDD cost several times more than a plain agent session. It did not deliver software that the referee could tell apart from the baseline's. Its larger test suites ended red, and its verifier flagged mostly its own tooling. The specs were small and precise. Whether the loop earns its cost on harder work is the question a pilot has to answer.
+**Bottom line.** On these four specs, CL-SDD cost several times more than a plain agent session. It did not deliver software that the referee could tell apart from the baseline's. Its test suites, larger mainly because of the verifier's adversarial tests, ended red, and its verifier flagged mostly its own tooling. The specs were small and precise. Whether the loop earns its cost on harder work is the question a pilot has to answer.
 
 ## What the CL-SDD verifier found about the framework itself
 
@@ -485,19 +491,23 @@ Two framework changes follow:
 - **The orchestrator designed the specs and the harness.** A different spec author could get
   different results.
 - **One profile.** Only the Solo-Lite profile was tested.
-- **The session time cap bound sessions in both arms.** Sessions that hit the cap have no recorded
-  cost. Those figures are reported as lower bounds, and comparisons they cannot settle are marked
+- **The session time cap bound sessions in both arms.** Most sessions that hit the cap have no
+  recorded cost. Those figures are reported as lower bounds, and comparisons they cannot settle are marked
   undecided. The cap was fixed before the runs and identical for both arms. A longer cap might change
   the CL-SDD verifier outcomes. That would be an exploratory follow-up, not part of this result.
 - **`Gate 4` came after the runs.** In real use, acceptance findings would feed back into the build.
   Here they are reported as a separate measure and changed no delivered code.
 - **The referee tests were written by a different, more capable model** (`claude-opus-5-5`) from the
-  spec text alone. The owner reviewed them before freezing.
+  specs, contract documents and seed data, before any arm ran. The owner reviewed them before freezing.
 - **The referee check was added after the results.** The negative control was designed and run once
   every referee result was known to be a pass. Its kill rate is below one in every run, and its blind
-  spots are listed above. For the CL-SDD runs, its seeded defects could be checked against the arm's
-  own mutation run by count only. That run had no defect list to compare against, because every
-  CL-SDD suite was red. The defects themselves come from the same generator applied to the same code.
+  spots are listed above. Its seeded defects come from the same generator, applied to the same final
+  code with the same cap, as the arms' own mutation runs, and the harness checked that it regenerated
+  them. For the baseline runs, the count and every mutant listed in the arm's own mutation log (its
+  timeouts and survivors) matched. The CL-SDD primary mutation runs stopped on a red suite and list no
+  mutants, so the CL-SDD defects were checked against the green-subset mutation run of the same code
+  instead: the count and every listed timeout and survivor matched. A mutation log does not list the
+  mutants that the suite caught in time, so those were checked by count only.
 - **The mutation result on the green subset is exploratory.** It was added after the runs, because
   the pre-registered measure had no CL-SDD value. It scores each CL-SDD suite on fewer tests than
   that suite contained, and it is not used in any "who did better" verdict.
@@ -524,9 +534,10 @@ Two framework changes follow:
 
 This study does not show that CL-SDD prevents defects that a plain agent session ships. On these
 specs, neither arm shipped a defect the referee could detect. The negative control shows that the
-referee catches most seeded defects, so the specs were simply within reach of a competent agent
-working alone. A pilot should therefore test the framework where its loop has something to catch,
-and measure the same things this report measures.
+referee catches most seeded defects, which makes a weak referee an unlikely explanation. It does not
+show why neither arm shipped a defect; one plausible reading is that the specs were within reach of
+a competent agent working alone. A pilot should therefore test the framework where its loop has
+something to catch, and measure the same things this report measures.
 
 - **Close the referee's known gap before reusing it.** Add a minimum-length case for every text field.
   Add a malformed-request case for every header the service reads.
@@ -539,8 +550,9 @@ and measure the same things this report measures.
   these, the verifier reports failures that are about its own environment, and a team learns to
   ignore it.
 - **Keep the test suite green as a gate, not a hope.** Every CL-SDD suite in this study was red on
-  unmodified code by the end: colliding test-file names, a stale test from an earlier spec, a test
-  that needs git history. A pilot should run the whole suite in one pass on every change.
+  unmodified code by the end: colliding test-file names, a stale test from an earlier spec, and a
+  SPEC-003 test asserting that the app was unchanged since before that spec, which SPEC-004 then
+  legitimately changed. A pilot should run the whole suite in one pass on every change.
 - **Budget for the overhead.** Expect several agent sessions per feature instead of one, and several
   times the agent cost and wall-clock time. The owner's acceptance step was quick per delivery.
   Decide in advance what defect reduction would justify that overhead.

@@ -56,3 +56,29 @@ root), and every command becomes `python -m pytest tests @mutation-green-args.tx
 exclusion set and the `%` rule are identical in both forms; below the threshold the commands are
 unchanged. The per-run log states which form was used. A red result with "command line is too
 long" is noted explicitly.
+
+## Provenance of the committed rows
+
+The rows in `data/mutation-green.csv` did not come from one invocation:
+
+- **Baseline runs 1-3:** reused from `data/mutation.csv` (the pre-registered command was green;
+  note `pre-registered command green; primary result reused`).
+- **CL-SDD runs 2 and 3:** scored by `mutation-green --only clsdd-1 clsdd-2 clsdd-3` at commit
+  a41cf6f. In that invocation CL-SDD run 1 was refused, because a node id contained `%`.
+- **CL-SDD run 1:** two more attempts were needed. At 7827b33 (`%` ids deselected by their
+  parametrize base) the command line was too long for cmd.exe. At b9c698a (exclusions in
+  `@mutation-green-args.txt` above 7000 characters) it scored. That last run was made with
+  `--only clsdd-1 --out <scratch dir>` (a copy of `data/mutation.csv` inside), and only its
+  `clsdd-1` row and log were then merged by hand into `data/mutation-green.csv` and
+  `data/mutation-green/clsdd-1.txt`. The two failed attempts are kept as
+  `data/mutation-green/clsdd-1.attempt1-refused-percent.txt` and
+  `clsdd-1.attempt2-cmdline-too-long.txt`.
+
+The merge was manual because `--only` rewrites every unselected run as either reused or `not run`.
+Run directly into `data/`, it would have overwritten the CL-SDD run 2 and 3 scores. The commits
+after a41cf6f change only the `%` and long-command handling. Neither CL-SDD run 2 nor run 3 has a
+`%` node id. Run 3's command was 972 characters. Run 2's was 7909 characters: above the later
+7000-character threshold, so b9c698a would have put its exclusions in the args file, but below
+cmd.exe's 8191-character limit, so it ran inline at a41cf6f without error (its log shows the full
+command and a green probe). The exclusion set is the same in both forms, so those two rows stand
+as scored.

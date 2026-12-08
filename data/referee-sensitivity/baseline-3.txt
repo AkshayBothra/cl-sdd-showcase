@@ -1,4 +1,6 @@
 baseline-3: 39/50 killed; 11 survived
+reproduction: 10 of 10 listed mutants matched (1 timeout line, 9 survivor lines; mutation/baseline-3.txt)
+reproduction: generated 50 mutants, mutation.csv total is 50: count matches
 app/core.py:50: const_bump: `1` -> `2`
 app/core.py:50: cmp_flip: `<=` -> `<`
 app/core.py:51: const_bump: `55296` -> `55297`

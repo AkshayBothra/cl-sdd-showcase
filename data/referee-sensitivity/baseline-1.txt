@@ -1,4 +1,6 @@
 baseline-1: 47/50 killed; 3 survived
+reproduction: 3 of 3 listed mutants matched (2 timeout lines, 1 survivor line; mutation/baseline-1.txt)
+reproduction: generated 50 mutants, mutation.csv total is 50: count matches
 app/logic.py:38: const_bump: `1` -> `2`
 app/logic.py:38: cmp_flip: `<=` -> `<`
 app/server.py:42: cmp_flip: `==` -> `!=`

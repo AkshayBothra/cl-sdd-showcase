@@ -1,7 +1,7 @@
 arm,run,mutants,killed,kill_rate,app_start_failures,start_failures_confirmed,baseline_clean,notes
-baseline,1,50,47,0.94,0,0,true,
-baseline,2,50,49,0.98,2,2,true,
-baseline,3,50,39,0.78,1,1,true,
-clsdd,1,50,39,0.78,1,1,true,reproduction unverified: no total in mutation.csv; reproduction: count only (clsdd-1.txt has no timeout lines)
-clsdd,2,50,42,0.84,6,6,true,reproduction unverified: no total in mutation.csv; reproduction: count only (clsdd-2.txt has no timeout lines)
-clsdd,3,50,47,0.94,1,1,true,reproduction unverified: no total in mutation.csv; reproduction: count only (clsdd-3.txt has no timeout lines)
+baseline,1,50,47,0.94,0,0,true,"reproduction: 3 of 3 listed mutants matched (2 timeout lines, 1 survivor line; mutation/baseline-1.txt); reproduction: generated 50 mutants, mutation.csv total is 50: count matches"
+baseline,2,50,49,0.98,2,2,true,"reproduction: 1 of 1 listed mutants matched (1 timeout line, 0 survivor lines; mutation/baseline-2.txt); reproduction: generated 50 mutants, mutation.csv total is 50: count matches"
+baseline,3,50,39,0.78,1,1,true,"reproduction: 10 of 10 listed mutants matched (1 timeout line, 9 survivor lines; mutation/baseline-3.txt); reproduction: generated 50 mutants, mutation.csv total is 50: count matches"
+clsdd,1,50,39,0.78,1,1,true,"reproduction: mutation/clsdd-1.txt lists no mutants (nothing to match); reproduction: 14 of 14 listed mutants matched (14 timeout lines, 0 survivor lines; mutation-green/clsdd-1.txt); reproduction: generated 50 mutants, mutation-green.csv (green-subset run) total is 50: count matches"
+clsdd,2,50,42,0.84,6,6,true,"reproduction: mutation/clsdd-2.txt lists no mutants (nothing to match); reproduction: 6 of 6 listed mutants matched (1 timeout line, 5 survivor lines; mutation-green/clsdd-2.txt); reproduction: generated 50 mutants, mutation-green.csv (green-subset run) total is 50: count matches"
+clsdd,3,50,47,0.94,1,1,true,"reproduction: mutation/clsdd-3.txt lists no mutants (nothing to match); reproduction: 1 of 1 listed mutants matched (1 timeout line, 0 survivor lines; mutation-green/clsdd-3.txt); reproduction: generated 50 mutants, mutation-green.csv (green-subset run) total is 50: count matches"
