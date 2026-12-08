@@ -48,3 +48,11 @@ base (the id with the trailing `[...]` stripped); the per-run log records the or
 reason. Prefix matching then removes every parametrization of that test, which
 `collected_full - collected_scored` measures. If the base still contains `%`, the run is refused:
 a note and no score.
+
+Long exclusion lists: cmd.exe fails above 8191 characters. If the probe, collect-only or written
+command would exceed 7000 characters inline, the exclusion arguments are written one per line,
+unquoted, to `mutation-green-args.txt` at the sandbox repo root (`cl-sdd mutate` copies the repo
+root), and every command becomes `python -m pytest tests @mutation-green-args.txt <flags>`. The
+exclusion set and the `%` rule are identical in both forms; below the threshold the commands are
+unchanged. The per-run log states which form was used. A red result with "command line is too
+long" is noted explicitly.

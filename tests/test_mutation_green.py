@@ -330,6 +330,7 @@ def test_collected_counts_land_in_csv_and_reused_rows_are_empty(tmp_path):
     assert rows[("baseline", "1")]["notes"] == mg.REUSE_NOTE
 
 
+NL = chr(10)
 PCT = "tests/integration/adversarial/SPEC-001/test_adv.py::test_SPEC_001_AC6_bad_ids"
 
 
@@ -361,3 +362,67 @@ def test_percent_in_base_still_refuses_with_note_and_no_score(tmp_path, monkeypa
     res = mg.run_mutation_green(tmp_path, repo=tmp_path, clsdd_repo=tmp_path, python=Path("py"),
                                 tmp_root=tmp_path / "w", pytest_runner=run, windows=True)
     assert res["total"] is None and "refused" in res["notes"]
+
+
+# ------------------------------------------------------------------ args file (long commands)
+
+def _many(n):
+    return [f"tests/integration/adversarial/SPEC-001/test_adv.py::test_case_{i}[a b]" for i in range(n)]
+
+
+def test_below_threshold_command_is_unchanged_and_no_file(tmp_path):
+    des = _many(3)
+    assert not mg.uses_args_file(des, [], windows=True)
+    cmd = mg.test_command(des, ["tests/z.py"], windows=True, copy=tmp_path)
+    assert cmd == mg.command_string(des, ["tests/z.py"], mg.FINAL_FLAGS, True)
+    assert "@" not in cmd and '--deselect "tests/integration' in cmd
+    assert not (tmp_path / mg.ARGS_FILE).exists()
+
+
+def test_above_threshold_switches_to_args_file_with_one_argument_per_line(tmp_path):
+    des = _many(120)
+    assert len(mg._inline_command(des, [], mg.FINAL_FLAGS, True)) > mg.MAX_CMD_CHARS
+    cmd = mg.test_command(des, ["tests/my dir/z.py"], windows=True, copy=tmp_path)
+    assert cmd == "python -m pytest tests @mutation-green-args.txt -x -q"
+    lines = (tmp_path / mg.ARGS_FILE).read_text(encoding="utf-8").split("\n")
+    assert lines[-1] == ""
+    lines = lines[:-1]
+    assert lines[:4] == ["--deselect", des[0], "--deselect", des[1]]
+    assert "tests/my dir/z.py" in lines and lines[-2:] == ["--ignore", "tests/my dir/z.py"]
+    assert len(lines) == 2 * 121 and not any(l.startswith(("'", '"')) for l in lines)
+
+
+def test_probe_collect_and_written_command_use_the_same_file(tmp_path):
+    seen = []
+
+    def run(copy, env, cmd):
+        seen.append((cmd, (copy / mg.ARGS_FILE).read_text(encoding="utf-8")
+                     if (copy / mg.ARGS_FILE).exists() else None))
+        if "--collect-only" in cmd:
+            return 0, "tests/t.py::a" + NL + "1 tests collected"
+        return (1, "".join(f"FAILED {d} - x" + "\n" for d in _many(120))) if len(seen) == 1 else (0, "ok")
+
+    log = []
+    res = mg.find_green_command(run, tmp_path, {}, log, windows=True)
+    assert res["green"] and res["args_file"] and len(res["deselects"]) == 120
+    n, _ = mg.count_collected(run, tmp_path, {}, res["deselects"], res["ignores"], True, )
+    cmds = [c for c, _ in seen]
+    assert cmds[0] == "python -m pytest tests -q -p no:cacheprovider -rfE"      # nothing yet: inline
+    assert cmds[1] == "python -m pytest tests @mutation-green-args.txt -q -p no:cacheprovider -rfE"
+    assert cmds[2] == ("python -m pytest tests @mutation-green-args.txt --collect-only -q "
+                       "-p no:cacheprovider")
+    assert res["command"] == "python -m pytest tests @mutation-green-args.txt -x -q"
+    assert seen[1][1] == seen[2][1] == (tmp_path / mg.ARGS_FILE).read_text(encoding="utf-8")
+    assert "(args file)" in "".join(log)
+
+
+def test_args_file_form_keeps_percent_refusal(tmp_path):
+    des = _many(120) + ["tests/t.py::a%x"]
+    with pytest.raises(ValueError):
+        mg.command_string(des, [], mg.FINAL_FLAGS, True, tmp_path)
+
+
+def test_too_long_red_result_is_noted():
+    run = Script((1, "The command line is too long."))
+    res = mg.find_green_command(run, Path("."), {}, [])
+    assert not res["green"] and "too long" in res["note"]

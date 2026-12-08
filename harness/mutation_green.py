@@ -25,6 +25,8 @@ COLLECT_FLAGS = ["--collect-only", "-q", "-p", "no:cacheprovider"]
 _NODEID_LINE = re.compile(r"^[\w./\\-]+\.py::")
 EXPLORE_FLAGS = ["-q", "-p", "no:cacheprovider", "-rfE"]  # the pre-registered -x is dropped
 FINAL_FLAGS = ["-x", "-q"]                                 # as pre-registered
+MAX_CMD_CHARS = 7000  # cmd.exe fails at 8191; above this the exclusions go to an @file
+ARGS_FILE = "mutation-green-args.txt"
 MAX_REPEATS = 3  # reruns after the first (unexcluded) run: at most 4 pytest runs per test run
 REUSE_NOTE = "pre-registered command green; primary result reused"
 NOT_RUN_NOTE = "not run"
@@ -103,15 +105,43 @@ def quote_arg(a: str, windows: bool | None = None) -> str:
     return '"' + q + '"' if not q.startswith('"') and _CMD_SPECIAL & set(a) else q
 
 
-def command_string(deselects: list[str], ignores: list[str], flags: list[str],
-                   windows: bool | None = None) -> str:
+def _inline_command(deselects: list[str], ignores: list[str], flags: list[str],
+                    windows: bool | None) -> str:
     args = _args(deselects, ignores, flags)
     return " ".join(a if i < len(BASE_ARGS) else quote_arg(a, windows) for i, a in enumerate(args))
 
 
-def test_command(deselects: list[str], ignores: list[str], windows: bool | None = None) -> str:
+def uses_args_file(deselects: list[str], ignores: list[str], windows: bool | None = None) -> bool:
+    """True when any of the probe, collect-only or written command would exceed MAX_CMD_CHARS
+    inline (cmd.exe's limit is 8191). One decision per exclusion set, so all three agree."""
+    return any(len(_inline_command(deselects, ignores, f, windows)) > MAX_CMD_CHARS
+               for f in (EXPLORE_FLAGS, COLLECT_FLAGS, FINAL_FLAGS))
+
+
+def args_file_text(deselects: list[str], ignores: list[str]) -> str:
+    """One argument per line, unquoted (pytest `@file`)."""
+    return "".join(a + "\n" for a in _args(deselects, ignores, [])[len(BASE_ARGS):])
+
+
+def command_string(deselects: list[str], ignores: list[str], flags: list[str],
+                   windows: bool | None = None, copy: Path | None = None) -> str:
+    """The shell command. Inline while short; above MAX_CMD_CHARS the exclusions go to
+    ARGS_FILE at the sandbox repo root (written when `copy` is given) and the command is
+    `python -m pytest tests @ARGS_FILE <flags>`. Quoting is validated either way, so a refusal
+    (e.g. '%' in a base id on Windows) is the same in both forms."""
+    inline = _inline_command(deselects, ignores, flags, windows)
+    if not uses_args_file(deselects, ignores, windows):
+        return inline
+    if copy is not None:
+        (Path(copy) / ARGS_FILE).write_text(args_file_text(deselects, ignores), encoding="utf-8",
+                                            newline="\n")
+    return " ".join([*BASE_ARGS, "@" + ARGS_FILE, *flags])
+
+
+def test_command(deselects: list[str], ignores: list[str], windows: bool | None = None,
+                 copy: Path | None = None) -> str:
     """The [mutate].test_command to score with: the pre-registered command plus the exclusions."""
-    return command_string(deselects, ignores, FINAL_FLAGS, windows)
+    return command_string(deselects, ignores, FINAL_FLAGS, windows, copy)
 
 
 def _nothing_collected(code: int, output: str) -> bool:
@@ -138,13 +168,15 @@ def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str],
     ign: dict[str, str] = {}
     subst: dict[str, str] = {}  # original '%' node id -> the base deselected instead
     for n in range(MAX_REPEATS + 1):
-        cmd = command_string(list(des), list(ign), EXPLORE_FLAGS, windows)
+        cmd = command_string(list(des), list(ign), EXPLORE_FLAGS, windows, copy)
         code, output = run(copy, env, cmd)
-        log.append(f"== pass {n + 1}: {cmd}\nexit {code}")
+        form = "args file" if "@" + ARGS_FILE in cmd else "inline"
+        log.append(f"== pass {n + 1} ({form}): {cmd}\nexit {code}")
         if code == 0:
             log.append("green")
             return {"green": True, "deselects": list(des), "ignores": list(ign), "note": "",
-                    "command": test_command(list(des), list(ign), windows)}
+                    "command": test_command(list(des), list(ign), windows, copy),
+                    "args_file": uses_args_file(list(des), list(ign), windows)}
         if _nothing_collected(code, output):
             log.append("nothing collected")
             return {"green": False, "deselects": list(des), "ignores": list(ign),
@@ -156,7 +188,9 @@ def find_green_command(run: PytestRunner, copy: Path, env: dict, log: list[str],
             tail = " | ".join(output.strip().splitlines()[-3:])
             log.append(f"red, nothing new to exclude: {tail}")
             return {"green": False, "deselects": list(des), "ignores": list(ign),
-                    "note": f"still red after exclusions: no new FAILED/ERROR to exclude (exit {code})",
+                    "note": f"still red after exclusions: no new FAILED/ERROR to exclude (exit {code})"
+                            + ("; the command line is too long for the shell"
+                               if "too long" in output else ""),
                     "command": None}
         if n == MAX_REPEATS:
             log.append(f"red after {MAX_REPEATS} reruns; unapplied: "
@@ -185,7 +219,7 @@ def count_collected(run: PytestRunner, copy: Path, env: dict, deselects: list[st
                     ignores: list[str], windows: bool | None = None) -> tuple[int | None, str]:
     """(node ids collected under these exclusions, why-not). Never estimated: a collection
     error or exit other than 0 gives (None, reason)."""
-    cmd = command_string(deselects, ignores, COLLECT_FLAGS, windows)
+    cmd = command_string(deselects, ignores, COLLECT_FLAGS, windows, copy)
     code, output = run(copy, env, cmd)
     if code != 0:
         tail = " | ".join(output.strip().splitlines()[-2:])
@@ -240,6 +274,7 @@ def run_mutation_green(code_dir: Path, *, repo: Path, clsdd_repo: Path, python: 
         if not found["green"]:
             flush()
             return {**res, "notes": found["note"]}
+        lines.append(f"exclusion form: {'args file ' + ARGS_FILE if found['args_file'] else 'inline'}")
         lines.append(f"[mutate].test_command = {found['command']}")
         # --deselect matches by prefix, so measure what the exclusions really removed
         notes = []
