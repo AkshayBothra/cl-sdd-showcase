@@ -26,6 +26,7 @@ from .serve import GATE4_SPECS, HUMAN_TASKS
 
 ARMS = ("baseline", "clsdd")
 ARM_NAME = {"baseline": "Baseline", "clsdd": "CL-SDD"}
+SENS = "referee-sensitivity-summary.csv"
 TIMEOUT_S = 1800
 NON_PASS = ("fail", "error", "app-start-failure", "skip")
 CLASSIFICATIONS = ("real", "referee-error", "ambiguity", "superseded")
@@ -231,7 +232,8 @@ class Data:
         raw = {n: _read(d, n) for n in ("sessions.csv", "verify.csv", "referee.csv", "size.csv",
                                          "mutation.csv", "adjudication.csv", "oob-access.csv",
                                          "acceptance.csv", "human-time.csv",
-                                         "mutation-green.csv")}
+                                         "mutation-green.csv", "referee-sensitivity-summary.csv",
+                                         "referee-sensitivity.csv")}
         if raw["sessions.csv"] is None:
             raise ReportError(f"{d / 'sessions.csv'} not found: nothing to report")
         if raw["referee.csv"] is None:
@@ -555,7 +557,9 @@ def _escaped(d: Data) -> tuple[list[str], list[list]]:
     out = ["### Escaped defects by severity", "",
            "Adjudicated real defects only, counted once per defect id at its highest severity, "
            "per run, against the code as delivered at each stage. Referee-test errors, spec "
-           "ambiguities and superseded tests count against neither arm.", ""]
+           "ambiguities and superseded tests count against neither arm."
+           + (" Read this together with the negative control below."
+              if SENS not in d.missing else ""), ""]
     out += _table(["Stage", "Arm", "Runs scored", "S1", "S2", "S3", "Total"], rows,
                   ["adjudication.csv", "referee.csv"])
     if mixed:
@@ -730,6 +734,65 @@ def _mutation_green(d: Data) -> list[str]:
                   rows, ["mutation-green.csv"])
     if nas:
         out += [f"- Left out of the mean, not counted as 0: {'; '.join(nas)}.", ""]
+    return out
+
+
+def _referee_sensitivity(d: Data) -> list[str]:
+    """Post-hoc negative control: never feeds the who-did-better rows."""
+    out = ["### Can the referee fail? (negative control, added after the results)", ""]
+    if SENS in d.missing:
+        return out + [f"data/{SENS} not found: negative control not reported.", ""]
+    s = d.f[SENS]
+    out += ["Every referee result was a pass in both arms. To test that this reflects the "
+            "builds and not a weak referee, the same seeded defects used for mutation testing "
+            "were injected into each final build and scored against the referee (plus the "
+            "restart check). This was added after the results were known. A run is scored only "
+            "if its unmodified build passes the referee cleanly in the same environment "
+            "(`baseline_clean`). It is **not used in \"who did better\"**. Method: "
+            "[docs/referee-sensitivity.md](docs/referee-sensitivity.md).", ""]
+
+    def confirmed(r):
+        c, n = (r.get("start_failures_confirmed") or "").strip(), \
+            (r.get("app_start_failures") or "").strip()
+        return f"{c} of {n}" if c and n else (c or "n/a")
+
+    out += _table(["Arm", "Run", "Baseline clean", "Mutants", "Killed by referee", "Kill rate",
+                   "App-start kills confirmed", "Notes"],
+                  [[ARM_NAME.get(r["arm"], r["arm"]), r["run"],
+                    (r.get("baseline_clean") or "").strip() or "n/a",
+                    (r.get("mutants") or "").strip() or "n/a",
+                    (r.get("killed") or "").strip() or "n/a",
+                    (r.get("kill_rate") or "").strip() or "n/a", confirmed(r),
+                    r.get("notes") or ""] for r in s], [SENS])
+    rows, nas = [], []
+    for arm in d.arms:
+        vals = [_float(r.get("kill_rate")) for r in s if r["arm"] == arm]
+        known = [x for x in vals if x is not None]
+        rows.append([ARM_NAME[arm], len(known), _stat(known, _fixed(2)) if known else "n/a"])
+        if len(vals) - len(known):
+            nas.append(f"{ARM_NAME[arm]}: {_plural(len(vals) - len(known), 'run')} without a "
+                       "kill rate")
+    out += _table(["Arm", "Runs with a rate", "Referee kill rate, mean [min–max]"], rows, [SENS])
+    if nas:
+        out += [f"- Left out of the mean, not counted as 0: {'; '.join(nas)}.", ""]
+
+    def lookup(name):
+        return {(r["arm"], _run(r)): (r.get("catch_rate") or "").strip() or "n/a"
+                for r in d.f[name]}
+
+    own, green = lookup("mutation.csv"), lookup("mutation-green.csv")
+    srcs = [SENS] + [n for n in ("mutation.csv", "mutation-green.csv") if n not in d.missing]
+    out += ["Comparison with each arm's own tests, same runs. The own-suite catch rate is "
+            "the share of mutants the arm's own test suite kills (`cl-sdd mutate`); the "
+            "referee kill rate is the share the independent referee kills. They are shown side "
+            "by side and not combined.", ""]
+    out += _table(["Arm", "Run", "Referee kill rate (negative control)",
+                   "Own-suite catch rate (mutation.csv, primary)",
+                   "Own-suite catch rate, green subset (mutation-green.csv, exploratory)"],
+                  [[ARM_NAME.get(r["arm"], r["arm"]), r["run"],
+                    (r.get("kill_rate") or "").strip() or "n/a",
+                    own.get((r["arm"], _run(r)), "n/a"), green.get((r["arm"], _run(r)), "n/a")]
+                   for r in s], srcs)
     return out
 
 
@@ -911,6 +974,7 @@ def render(repo: Path) -> str:
     out += esc
     out += _referee_raw(d)
     out += _restart(d)
+    out += _referee_sensitivity(d)
     out += _verifier(d)
     mut, v2 = _mutation(d)
     out += mut

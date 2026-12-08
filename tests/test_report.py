@@ -19,6 +19,8 @@ HEADERS = {
     "mutation.csv": "arm,run,total,killed,timeouts,catch_rate,notes",
     "mutation-green.csv": "arm,run,total,killed,timeouts,catch_rate,excluded_tests,"
                           "excluded_files,collected_full,collected_scored,notes",
+    "referee-sensitivity-summary.csv": "arm,run,mutants,killed,kill_rate,app_start_failures,"
+                                       "start_failures_confirmed,baseline_clean,notes",
     "adjudication.csv": "arm,run,stage,test_id,spec,ac,outcome,defect_id,classification,"
                         "severity,notes",
     "oob-access.csv": "arm,run,spec,cycle,session,tool,path,classification",
@@ -154,6 +156,10 @@ TABLE_SOURCES = {
     "| Arm | Run | Mutants |": {"mutation.csv"},
     "| Arm | Runs with a rate | Catch rate, mean": {"mutation.csv"},
     "| Arm | Runs with a rate | Catch rate on the green": {"mutation-green.csv"},
+    "| Arm | Run | Baseline clean |": {"referee-sensitivity-summary.csv"},
+    "| Arm | Runs with a rate | Referee kill rate": {"referee-sensitivity-summary.csv"},
+    "| Arm | Run | Referee kill rate (negative control)":
+        {"referee-sensitivity-summary.csv", "mutation.csv", "mutation-green.csv"},
     "| Spec | Arm | Runs | App LOC |": {"size.csv"},
     "| Run | Spec | Decision |": {"acceptance.csv"},
     "| Decision | Deliveries |": {"acceptance.csv"},
@@ -435,6 +441,58 @@ def test_mutation_green_not_in_who_did_better(tmp_path):
                                 re.M | re.S).group(1)
     assert pick(a) == pick(b)
     assert "green" not in pick(b).lower()
+
+
+SENS = ["baseline,1,50,45,0.9,2,2,true,",
+        "clsdd,1,50,30,0.6,0,0,true,",
+        "clsdd,2,,,,,,false,baseline red in this environment"]
+SENS_HEAD = "Can the referee fail? (negative control, added after the results)"
+
+
+def test_sensitivity_section_rows_and_na(tmp_path):
+    md = report.render(make_repo(tmp_path, **{"referee-sensitivity-summary.csv": SENS,
+                                              "mutation-green.csv": GREEN}))
+    sec = _section(md, SENS_HEAD)
+    assert "added after the results were known" in sec
+    assert "docs/referee-sensitivity.md" in sec
+    assert re.search(r"\| Baseline \| 1 \| true \| 50 \| 45 \| 0\.9 \| 2 of 2 \|\s+\|", sec)
+    assert re.search(r"\| CL-SDD \| 2 \| false \| n/a \| n/a \| n/a \| n/a \| baseline red in "
+                     r"this environment \|", sec)
+    assert re.search(r"\| CL-SDD \| 1 \| 0\.60 \[0\.60–0\.60\] \|", sec)
+    assert "CL-SDD: 1 run without a kill rate" in sec and "not counted as 0" in sec
+    assert "data/referee-sensitivity-summary.csv" in sec
+
+
+def test_sensitivity_own_suite_join(tmp_path):
+    md = report.render(make_repo(tmp_path, **{"referee-sensitivity-summary.csv": SENS,
+                                              "mutation-green.csv": GREEN}))
+    sec = _section(md, SENS_HEAD)
+    assert re.search(r"\| Baseline \| 1 \| 0\.9 \| 0\.4 \| 0\.4 \|", sec)
+    assert re.search(r"\| CL-SDD \| 1 \| 0\.6 \| 0\.8 \| 0\.6 \|", sec)
+    # mutation row without a rate -> n/a, never 0
+    assert re.search(r"\| CL-SDD \| 2 \| n/a \| n/a \| n/a \|", sec)
+    assert "not combined" in sec
+
+
+def test_sensitivity_missing_does_not_crash(tmp_path):
+    md = report.render(make_repo(tmp_path))
+    assert "data/referee-sensitivity-summary.csv not found: negative control not reported." in md
+    assert "Read this together with the negative control below." not in md
+
+
+def test_sensitivity_escaped_sentence_when_present(tmp_path):
+    md = report.render(make_repo(tmp_path, **{"referee-sensitivity-summary.csv": SENS}))
+    esc = _section(md, "Escaped defects by severity")
+    assert "Read this together with the negative control below." in esc
+
+
+def test_sensitivity_not_in_who_did_better(tmp_path):
+    a = report.render(make_repo(tmp_path / "a"))
+    b = report.render(make_repo(tmp_path / "b", **{"referee-sensitivity-summary.csv": SENS}))
+    pick = lambda md: re.search(r"### Who did better on quality(.*?)(?=^## |\Z)", md,
+                                re.M | re.S).group(1)
+    assert pick(a) == pick(b)
+    assert "kill rate" not in pick(b).lower()
 
 
 def test_gate4_findings(tmp_path):
