@@ -1,0 +1,4 @@
+baseline-1: 47/50 killed; 3 survived
+app/logic.py:38: const_bump: `1` -> `2`
+app/logic.py:38: cmp_flip: `<=` -> `<`
+app/server.py:42: cmp_flip: `==` -> `!=`

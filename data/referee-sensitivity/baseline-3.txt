@@ -1,0 +1,12 @@
+baseline-3: 39/50 killed; 11 survived
+app/core.py:50: const_bump: `1` -> `2`
+app/core.py:50: cmp_flip: `<=` -> `<`
+app/core.py:51: const_bump: `55296` -> `55297`
+app/core.py:51: cmp_flip: `<=` -> `<`
+app/core.py:51: cmp_flip: `<=` -> `<`
+app/core.py:51: const_bump: `57343` -> `57344`
+app/core.py:65: const_bump: `55296` -> `55297`
+app/core.py:65: cmp_flip: `<=` -> `<`
+app/core.py:65: cmp_flip: `<=` -> `<`
+app/core.py:65: const_bump: `57343` -> `57344`
+app/core.py:119: bool_flip: `and` -> `or`

@@ -1,0 +1,14 @@
+clsdd-1: 39/50 killed; 11 survived
+reproduction unverified: no total in mutation.csv
+reproduction: count only (clsdd-1.txt has no timeout lines)
+app/approvals.py:14: bool_flip: `and` -> `or`
+app/approvals.py:39: cmp_flip: `==` -> `!=`
+app/approvals.py:39: const_bump: `2` -> `3`
+app/approvals.py:39: bool_flip: `and` -> `or`
+app/approvals.py:39: cmp_flip: `==` -> `!=`
+app/approvals.py:39: const_bump: `0` -> `1`
+app/money.py:41: const_bump: `1` -> `2`
+app/money.py:41: cmp_flip: `<=` -> `<`
+app/server.py:53: const_bump: `10` -> `11`
+app/server.py:82: const_bump: `0` -> `1`
+app/server.py:84: const_bump: `0` -> `1`

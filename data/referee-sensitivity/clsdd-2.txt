@@ -1,0 +1,11 @@
+clsdd-2: 42/50 killed; 8 survived
+reproduction unverified: no total in mutation.csv
+reproduction: count only (clsdd-2.txt has no timeout lines)
+app/server.py:9: const_bump: `2` -> `3`
+app/server.py:9: const_bump: `63` -> `64`
+app/server.py:9: const_bump: `1` -> `2`
+app/server.py:58: const_bump: `1` -> `2`
+app/server.py:58: cmp_flip: `<=` -> `<`
+app/server.py:120: const_bump: `0` -> `1`
+app/server.py:121: cmp_flip: `>` -> `>=`
+app/server.py:122: const_bump: `1` -> `2`
