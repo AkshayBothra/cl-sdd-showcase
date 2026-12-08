@@ -1,0 +1,12 @@
+exit 0
+41/50 mutants killed (1 by timeout)
+app/core.py:112: timeout (counted as killed): `1` -> `2`
+app/core.py:51: `55296` -> `55297`
+app/core.py:51: `<=` -> `<`
+app/core.py:51: `<=` -> `<`
+app/core.py:51: `57343` -> `57344`
+app/core.py:65: `55296` -> `55297`
+app/core.py:65: `<=` -> `<`
+app/core.py:65: `<=` -> `<`
+app/core.py:65: `57343` -> `57344`
+app/core.py:119: `and` -> `or`

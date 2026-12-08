@@ -1,0 +1,7 @@
+arm,run,total,killed,timeouts,catch_rate,notes
+baseline,1,50,49,2,0.98,
+baseline,2,50,50,1,1.0,
+baseline,3,50,41,1,0.82,
+clsdd,1,,,,,cl-sdd mutate exit 2: ERROR tests/integration/adversarial/SPEC-001/test_adversarial.py | !!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!! | 1 error in 0.33s
+clsdd,2,,,,,"cl-sdd mutate exit 2: FAILED tests/integration/adversarial/SPEC-001/test_adv.py::test_SPEC_001_AC7_audit | !!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!! | 1 failed, 106 passed, 61 skipped in 3.10s"
+clsdd,3,,,,,"cl-sdd mutate exit 2: FAILED tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_app_unchanged_since_before_spec | !!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!! | 1 failed, 2 passed, 2 skipped in 623.93s (0:10:23)"

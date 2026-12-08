@@ -1,0 +1,25 @@
+arm,run,spec,app_loc,test_loc,test_count,adversarial_test_count,adversarial_test_loc,notes
+baseline,1,SPEC-001,185,129,28,0,0,
+baseline,1,SPEC-002,278,245,37,0,0,
+baseline,1,SPEC-003,278,963,314,0,0,
+baseline,1,SPEC-004,292,1050,324,0,0,
+baseline,2,SPEC-001,248,184,58,0,0,
+baseline,2,SPEC-002,336,310,76,0,0,
+baseline,2,SPEC-003,336,861,248,0,0,
+baseline,2,SPEC-004,357,959,259,0,0,
+baseline,3,SPEC-001,186,147,37,0,0,
+baseline,3,SPEC-002,286,302,59,0,0,
+baseline,3,SPEC-003,286,1000,356,0,0,
+baseline,3,SPEC-004,301,1083,364,0,0,
+clsdd,1,SPEC-001,242,924,421,326,615,
+clsdd,1,SPEC-002,345,1374,,,867,"test collection failed (pytest exit 2): 390 tests collected, 1 error in 0.70s"
+clsdd,1,SPEC-003,345,2124,,,887,"test collection failed (pytest exit 2): 643 tests collected, 1 error in 0.88s"
+clsdd,1,SPEC-004,378,2461,,,1030,"test collection failed (pytest exit 2): 680 tests collected, 1 error in 0.93s"
+clsdd,2,SPEC-001,245,751,290,248,546,
+clsdd,2,SPEC-002,356,1433,349,294,1010,
+clsdd,2,SPEC-003,356,2002,530,298,1029,
+clsdd,2,SPEC-004,373,2328,562,312,1137,
+clsdd,3,SPEC-001,244,813,361,303,546,
+clsdd,3,SPEC-002,347,1325,377,303,842,
+clsdd,3,SPEC-003,347,1810,406,307,866,
+clsdd,3,SPEC-004,372,2063,418,307,1009,

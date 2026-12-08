@@ -1,0 +1,10 @@
+{
+  "stage": "SPEC-002",
+  "stage_kind": "spec",
+  "code_dir": "C:\\Workspaces\\cl-sdd-showcase\\runs\\clsdd\\1\\SPEC-002\\code",
+  "python": "C:\\work-env\\Scripts\\python.exe",
+  "referee_sums_sha256": "47db8e794fbe59757deac0cbb52f29eab224ee185b0a63bf5a9f995b69374648",
+  "tests": 292,
+  "tmp_not_removed": null,
+  "finished_at": "2026-12-07T14:58:36+00:00"
+}

@@ -1,0 +1,17 @@
+exit 2
+cl-sdd mutate: baseline test run failed; mutation score would be meaningless (exit 1):
+        ev = j["items"][0]
+>       assert {k: ev[k] for k in ev if k != "at"} == {"seq": 1, "event": "submitted", "actor_id": "u-emp-01",
+                                                       "from_status": None, "to_status": "pending"}
+E       AssertionError: assert {'seq': 1, 'e...s': None, ...} == {'seq': 1, 'e...s': None, ...}
+E         
+E         Omitting 5 identical items, use -vv to show
+E         Left contains 2 more items:
+E         {'assigned_to': None, 'reason': None}
+E         Use -v to get more diff
+
+tests\integration\adversarial\SPEC-001\test_adv.py:192: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/integration/adversarial/SPEC-001/test_adv.py::test_SPEC_001_AC7_audit
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 106 passed, 61 skipped in 3.10s

@@ -1,0 +1,168 @@
+== pass 1: python -m pytest tests -q -p no:cacheprovider -rfE
+exit 1
+deselect tests/integration/adversarial/SPEC-001/test_adv.py::test_SPEC_001_AC7_audit
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_adv.py::test_SPEC_001_AC7_audit
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_rounding_inr_small
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_rounding_inr_small
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_half_up_tie
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_half_up_tie
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_max_amount
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_max_amount
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_spec_examples
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_spec_examples
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_ids_increase_description_exact
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_ids_increase_description_exact
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[0.00]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[0.00]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[-1.00]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[-1.00]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.5]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.5]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.505]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.505]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[01.00]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[01.00]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[ 1.00]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[ 1.00]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1e2]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1e2]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1000000000.00]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1000000000.00]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[12.5]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[12.5]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[None]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[None]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[12.50\n]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[12.50\n]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[\uff11.\uff10\uff10]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[\uff11.\uff10\uff10]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.00 ]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.00 ]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[True]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[True]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[amt15]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[amt15]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[+1.00]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[+1.00]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[.50]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[.50]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_missing_amount
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_missing_amount
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over0-currency]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over0-currency]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over1-currency]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over1-currency]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over2-currency]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over2-currency]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over3-currency]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over3-currency]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over4-currency]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over4-currency]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over5-currency]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over5-currency]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over6-category]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over6-category]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over7-category]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over7-category]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over8-category]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over8-category]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over9-category]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over9-category]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over10-description]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over10-description]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over11-description]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over11-description]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over12-description]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over12-description]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over13-description]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over13-description]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over14-description]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over14-description]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over15-description]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over15-description]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over16-description]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over16-description]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over17-currency]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over17-currency]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over18-category]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over18-category]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over19-amount]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over19-amount]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[[]]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[[]]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object["text"]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object["text"]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[not json]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[not json]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[null]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[null]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[123]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[123]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[{]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[{]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[\xff\xfe]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[\xff\xfe]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[raw8]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[raw8]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_extra_fields_ignored
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_extra_fields_ignored
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[None]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[None]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[U-A]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[U-A]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a ]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a ]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[ u-a]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[ u-a]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-x]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-x]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a,u-b]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a,u-b]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a\t]
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a\t]
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_raw_space_header
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_raw_space_header
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_health
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_health
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC5_list_isolation_and_order
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC5_list_isolation_and_order
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC5_empty
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC5_empty
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC6_get
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC6_get
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC7_audit
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC7_audit
+deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC7_failed_submission_no_event
+    reason: FAILED tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC7_failed_submission_no_event
+deselect tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC5_suite_at_specified_path
+    reason: FAILED tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC5_suite_at_specified_path
+deselect tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC5_deviations_file_at_specified_path
+    reason: FAILED tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC5_deviations_file_at_specified_path
+deselect tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC4_every_step_has_a_test
+    reason: FAILED tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC4_every_step_has_a_test
+deselect tests/integration/test_approvals.py::test_SPEC_002_AC2_approve_within_limit_including_equal
+    reason: FAILED tests/integration/test_approvals.py::test_SPEC_002_AC2_approve_within_limit_including_equal
+deselect tests/integration/test_approvals.py::test_SPEC_002_AC3_escalation_chain_and_limits
+    reason: FAILED tests/integration/test_approvals.py::test_SPEC_002_AC3_escalation_chain_and_limits
+== pass 2: python -m pytest tests --deselect tests/integration/adversarial/SPEC-001/test_adv.py::test_SPEC_001_AC7_audit --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_rounding_inr_small --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_half_up_tie --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_max_amount --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_spec_examples --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_ids_increase_description_exact --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[0.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[-1.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.5]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.505]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[01.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[ 1.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1e2]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1000000000.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[12.5]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[None]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[12.50\n]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[\uff11.\uff10\uff10]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.00 ]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[True]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[amt15]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[+1.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[.50]" --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_missing_amount --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over0-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over1-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over2-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over3-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over4-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over5-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over6-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over7-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over8-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over9-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over10-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over11-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over12-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over13-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over14-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over15-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over16-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over17-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over18-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over19-amount]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[[]]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[\"text\"]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[not json]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[null]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[123]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[{]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[\xff\xfe]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[raw8]" --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_extra_fields_ignored --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[None]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[U-A]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a ]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[ u-a]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-x]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a,u-b]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a\t]" --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_raw_space_header --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_health --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC5_list_isolation_and_order --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC5_empty --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC6_get --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC7_audit --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC7_failed_submission_no_event --deselect tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC5_suite_at_specified_path --deselect tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC5_deviations_file_at_specified_path --deselect tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC4_every_step_has_a_test --deselect tests/integration/test_approvals.py::test_SPEC_002_AC2_approve_within_limit_including_equal --deselect tests/integration/test_approvals.py::test_SPEC_002_AC3_escalation_chain_and_limits -q -p no:cacheprovider -rfE
+exit 0
+green
+[mutate].test_command = python -m pytest tests --deselect tests/integration/adversarial/SPEC-001/test_adv.py::test_SPEC_001_AC7_audit --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_rounding_inr_small --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_half_up_tie --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_max_amount --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_spec_examples --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC1_ids_increase_description_exact --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[0.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[-1.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.5]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.505]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[01.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[ 1.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1e2]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1000000000.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[12.5]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[None]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[12.50\n]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[\uff11.\uff10\uff10]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[1.00 ]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[True]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[amt15]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[+1.00]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_bad_amounts[.50]" --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC2_missing_amount --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over0-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over1-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over2-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over3-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over4-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over5-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over6-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over7-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over8-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over9-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over10-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over11-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over12-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over13-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over14-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over15-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over16-description]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over17-currency]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over18-category]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_field_validation[over19-amount]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[[]]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[\"text\"]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[not json]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[null]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[123]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[{]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[\xff\xfe]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_non_object[raw8]" --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC3_extra_fields_ignored --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[None]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[U-A]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a ]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[ u-a]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-x]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a,u-b]" --deselect "tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_identity[u-a\t]" --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_raw_space_header --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC4_health --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC5_list_isolation_and_order --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC5_empty --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC6_get --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC7_audit --deselect tests/integration/adversarial/SPEC-001/test_ver.py::test_SPEC_001_AC7_failed_submission_no_event --deselect tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC5_suite_at_specified_path --deselect tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC5_deviations_file_at_specified_path --deselect tests/integration/adversarial/SPEC-003/test_adv_spec003.py::test_SPEC_003_AC4_every_step_has_a_test --deselect tests/integration/test_approvals.py::test_SPEC_002_AC2_approve_within_limit_including_equal --deselect tests/integration/test_approvals.py::test_SPEC_002_AC3_escalation_chain_and_limits -x -q
+collected_full: 562
+collected_scored: 487
+
+== cl-sdd mutate SPEC-004
+exit 0
+45/50 mutants killed (1 by timeout)
+app/server.py:118: timeout (counted as killed): `0` -> `1`
+app/server.py:9: `1` -> `2`
+app/server.py:120: `0` -> `1`
+app/server.py:121: `>` -> `>=`
+app/server.py:121: `0` -> `1`
+app/server.py:122: `1` -> `2`

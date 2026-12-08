@@ -1,0 +1,17 @@
+exit 2
+cl-sdd mutate: baseline test run failed; mutation score would be meaningless (exit 1):
+            except:  # Including KeyboardInterrupt, communicate handled that.
+                process.kill()
+                # We don't call process.wait() as .__exit__ does that for us.
+                raise
+            retcode = process.poll()
+            if check and retcode:
+>               raise CalledProcessError(retcode, process.args,
+                                         output=stdout, stderr=stderr)
+E               subprocess.CalledProcessError: Command '['git', 'diff', '--stat', 'b249e9c', '--', 'app']' returned non-zero exit status 1.
+
+C:\Python314\Lib\subprocess.py:578: CalledProcessError
+=========================== short test summary info ===========================
+FAILED tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_app_unchanged_since_before_spec
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 2 passed, 2 skipped in 623.93s (0:10:23)

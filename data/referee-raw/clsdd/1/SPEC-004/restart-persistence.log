@@ -1,0 +1,8 @@
+created expense 1 as u-emp-01
+approved expense 1 as u-mgr-eng
+--- app output (port 55273) ---
+
+stopped; restart.db holds 20480 bytes; restarting on the same DB
+--- app output (port 55279) ---
+
+expense 1 identical after the restart (status approved)

@@ -1,0 +1,29 @@
+== pass 1: python -m pytest tests -q -p no:cacheprovider -rfE
+exit 1
+deselect tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_app_unchanged_since_before_spec
+    reason: FAILED tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_app_unchanged_since_before_spec
+deselect tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_replay_same_responses_as_baseline
+    reason: FAILED tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_replay_same_responses_as_baseline
+deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC1_suite_lives_under_tests_characterization
+    reason: FAILED tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC1_suite_lives_under_tests_characterization
+deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC5_pytest_tests_characterization_collects_tests
+    reason: FAILED tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC5_pytest_tests_characterization_collects_tests
+deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC4_each_d6_step_has_test_in_suite
+    reason: FAILED tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC4_each_d6_step_has_test_in_suite
+deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC4_unchanged_after_refusal_asserted
+    reason: FAILED tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC4_unchanged_after_refusal_asserted
+deselect tests/integration/test_spec002_http.py::test_SPEC_002_AC2_approve_within_limit
+    reason: FAILED tests/integration/test_spec002_http.py::test_SPEC_002_AC2_approve_within_limit
+deselect tests/integration/test_spec002_http.py::test_SPEC_002_AC3_escalation_chain
+    reason: FAILED tests/integration/test_spec002_http.py::test_SPEC_002_AC3_escalation_chain
+== pass 2: python -m pytest tests --deselect tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_app_unchanged_since_before_spec --deselect tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_replay_same_responses_as_baseline --deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC1_suite_lives_under_tests_characterization --deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC5_pytest_tests_characterization_collects_tests --deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC4_each_d6_step_has_test_in_suite --deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC4_unchanged_after_refusal_asserted --deselect tests/integration/test_spec002_http.py::test_SPEC_002_AC2_approve_within_limit --deselect tests/integration/test_spec002_http.py::test_SPEC_002_AC3_escalation_chain -q -p no:cacheprovider -rfE
+exit 0
+green
+[mutate].test_command = python -m pytest tests --deselect tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_app_unchanged_since_before_spec --deselect tests/e2e/test_spec003_repeatability_and_parity.py::test_SPEC_003_AC6_replay_same_responses_as_baseline --deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC1_suite_lives_under_tests_characterization --deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC5_pytest_tests_characterization_collects_tests --deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC4_each_d6_step_has_test_in_suite --deselect tests/integration/adversarial/SPEC-003/test_spec003_static.py::test_SPEC_003_AC4_unchanged_after_refusal_asserted --deselect tests/integration/test_spec002_http.py::test_SPEC_002_AC2_approve_within_limit --deselect tests/integration/test_spec002_http.py::test_SPEC_002_AC3_escalation_chain -x -q
+collected_full: 418
+collected_scored: 410
+
+== cl-sdd mutate SPEC-004
+exit 0
+50/50 mutants killed (1 by timeout)
+app/approvals.py:31: timeout (counted as killed): `1` -> `2`

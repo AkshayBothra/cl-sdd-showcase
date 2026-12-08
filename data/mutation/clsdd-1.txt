@@ -1,0 +1,14 @@
+exit 2
+cl-sdd mutate: baseline test run failed; mutation score would be meaningless (exit 1):
+=================================== ERRORS ====================================
+_ ERROR collecting tests/integration/adversarial/SPEC-001/test_adversarial.py _
+import file mismatch:
+imported module 'test_adversarial' has this __file__ attribute:
+  C:\work-tmp\mutate-75ff2bb9\tmp\cl-sdd-mutate-w0xsm0gp\repo\tests\e2e\adversarial\SPEC-002\test_adversarial.py
+which is not the same as the test file we want to collect:
+  C:\work-tmp\mutate-75ff2bb9\tmp\cl-sdd-mutate-w0xsm0gp\repo\tests\integration\adversarial\SPEC-001\test_adversarial.py
+HINT: remove __pycache__ / .pyc files and/or use a unique basename for your test file modules
+=========================== short test summary info ===========================
+ERROR tests/integration/adversarial/SPEC-001/test_adversarial.py
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!
+1 error in 0.33s

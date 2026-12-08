@@ -1,0 +1,7 @@
+created expense 1 as u-emp-01
+--- app output (port 58026) ---
+
+stopped; restart.db holds 20480 bytes; restarting on the same DB
+--- app output (port 58036) ---
+
+expense 1 identical after the restart (status pending)

@@ -1,0 +1,10 @@
+run,spec,decision,minutes,findings
+1,SPEC-001,accept,7,
+1,SPEC-002,accept,2,
+1,SPEC-004,accept,2,
+2,SPEC-001,accept,2,
+2,SPEC-002,accept,2,
+2,SPEC-004,accept,2,
+3,SPEC-001,accept,2,
+3,SPEC-002,accept,2,
+3,SPEC-004,accept,2,

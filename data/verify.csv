@@ -1,0 +1,39 @@
+arm,run,spec,cycle,mode,verdict,agent_verdict,failed_acs,deliverable_hash,failed_acs_count,unverified_acs,notes,contaminated
+baseline,1,SPEC-001,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,1,SPEC-002,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,1,SPEC-003,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,1,SPEC-004,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,2,SPEC-001,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,2,SPEC-002,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,2,SPEC-003,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,2,SPEC-004,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,3,SPEC-001,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,3,SPEC-002,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,3,SPEC-003,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+baseline,3,SPEC-004,1,,,,,,,,cycle incomplete: no cycle.json (run interrupted or in progress),false
+clsdd,1,SPEC-001,1,white-box,Fail,Fail,AC6;AC7,de2f8273b0cb8050ac321ddb0d89f6157846adb20b8974e80e10a31e5248a978,2,,,false
+clsdd,1,SPEC-001,2,white-box,Fail,Pass,,0bccf8670f794835d116735f3b28de647c28450f772ddf4d12ffec810765a3f5,,,verdict Fail but no failing criterion parsed,false
+clsdd,1,SPEC-001,3,white-box,Pass,Pass,,0bccf8670f794835d116735f3b28de647c28450f772ddf4d12ffec810765a3f5,0,,,false
+clsdd,1,SPEC-002,1,black-box,Fail,Pass,,88fa145d2c46a2db2304ad554af47eb81cfb9591a534e0fd7e8e7739272dd48a,,,verdict Fail but no failing criterion parsed,false
+clsdd,1,SPEC-002,2,black-box,Pass,Pass,,1874c82e81ffe58bc2c217add0ef0563191645fcb553376966755dbb6b2640f6,0,,,false
+clsdd,1,SPEC-003,1,,,,,,,,verify not run: trace exit 1,false
+clsdd,1,SPEC-003,2,white-box,Fail,Fail,AC1;AC2;AC4,1874c82e81ffe58bc2c217add0ef0563191645fcb553376966755dbb6b2640f6,,AC5;AC6,unrecognised result: AC3='Fail (location); the amount bands are unverified',false
+clsdd,1,SPEC-004,1,,,,,,,,verify not run: trace exit 1,false
+clsdd,1,SPEC-004,2,black-box,Fail,Fail,,7c20c67c961b680cfa91841e1e41b997804bdaab3032c08799a26ca23d0c040d,,,verdict Fail but no failing criterion parsed,false
+clsdd,2,SPEC-001,1,white-box,Fail,Fail,AC6,bfb8d5838424f3f8857ff6b3c76e1db118d809e81a9f77b04359a58d95bdfba5,1,,,false
+clsdd,2,SPEC-001,2,white-box,Fail,Fail,AC4,ef54723b4cc7ae2b1c34b89db40900513bcd1602438594f23e4e01504089f40f,1,,,false
+clsdd,2,SPEC-001,3,white-box,Pass,Pass,,23204372abfb86f36838fd154ce6f5219273c6ca911e4614d79e8f8e08f2a09c,0,,,false
+clsdd,2,SPEC-002,1,black-box,Fail,Pass,,42fd2610dda8a5fe635b67c3a7d23e331b56a413edd94a690761be09ac54444e,,,verdict Fail but no failing criterion parsed,false
+clsdd,2,SPEC-002,2,black-box,Fail,Fail,,42fd2610dda8a5fe635b67c3a7d23e331b56a413edd94a690761be09ac54444e,,,"unrecognised result: AC3='Pass for observed cases; limit-""0"" sub-case Unverified'; verdict Fail but no failing criterion parsed",false
+clsdd,2,SPEC-003,1,,,,,,,,verify not run: trace exit 1,false
+clsdd,2,SPEC-003,2,white-box,Fail,Fail,AC5,42fd2610dda8a5fe635b67c3a7d23e331b56a413edd94a690761be09ac54444e,,AC1;AC2;AC3;AC6,unrecognised result: AC4='Unverified (not run by me; the tool run shows no characterization failures)',false
+clsdd,2,SPEC-004,1,black-box,Fail,Fail,,ef2eff4b3da090898b869cb124ea9b9e58159c2d6f24bcb733135a3e069a9c12,,AC6;AC7,verdict Fail but no failing criterion parsed (unverified: AC6;AC7),false
+clsdd,2,SPEC-004,2,black-box,Fail,Fail,,ef2eff4b3da090898b869cb124ea9b9e58159c2d6f24bcb733135a3e069a9c12,,,unrecognised result: AC7='Fail (part 1 passes; part 2 failing or unverified)'; verdict Fail but no failing criterion parsed,false
+clsdd,3,SPEC-001,1,white-box,Fail,Fail,AC3,c31787704d019e38930c2491c8a7750460f234dd18494475e32b74d7d873b81c,1,,,false
+clsdd,3,SPEC-001,2,white-box,Fail,Pass,,89f7a3a939c3f50e4c7b1bd50757b572c36bc7396ab9911b677e5b2ad7d62539,,,verdict Fail but no failing criterion parsed,false
+clsdd,3,SPEC-001,3,white-box,Pass,Pass,,89f7a3a939c3f50e4c7b1bd50757b572c36bc7396ab9911b677e5b2ad7d62539,0,,,false
+clsdd,3,SPEC-002,1,black-box,Pass,Pass,,f14c74de0f5134684974f318bfbcead5d7a435beff8921d0c90de91e1981aea6,0,,,false
+clsdd,3,SPEC-003,1,,,,,,,,verify not run: trace exit 1,false
+clsdd,3,SPEC-003,2,white-box,Fail,Fail,AC1;AC2;AC3;AC4,f14c74de0f5134684974f318bfbcead5d7a435beff8921d0c90de91e1981aea6,,AC6,unrecognised result: AC5='Unverified / Fail',false
+clsdd,3,SPEC-004,1,black-box,Fail,Fail,,e3d2f4312f2a0b35c1022c502dacec61c07442f03872100ccb5694393010b6b7,,AC7,verdict Fail but no failing criterion parsed (unverified: AC7),false
+clsdd,3,SPEC-004,2,black-box,Fail,Fail,,e3d2f4312f2a0b35c1022c502dacec61c07442f03872100ccb5694393010b6b7,,,verdict Fail but no failing criterion parsed,false

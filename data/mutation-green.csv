@@ -1,0 +1,7 @@
+arm,run,total,killed,timeouts,catch_rate,excluded_tests,excluded_files,collected_full,collected_scored,notes
+baseline,1,50,49,2,0.98,0,0,,,pre-registered command green; primary result reused
+baseline,2,50,50,1,1.0,0,0,,,pre-registered command green; primary result reused
+baseline,3,50,41,1,0.82,0,0,,,pre-registered command green; primary result reused
+clsdd,1,50,50,14,1.0,254,1,,418,"collected_full unavailable: collect-only exit 2: !!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!! | 680 tests collected, 1 error in 0.93s"
+clsdd,2,50,45,1,0.9,75,0,562,487,
+clsdd,3,50,50,1,1.0,8,0,418,410,
