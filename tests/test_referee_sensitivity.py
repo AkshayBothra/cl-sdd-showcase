@@ -217,3 +217,43 @@ def test_max_notes_partial(tmp_path, code):
     _, summ = rs.sensitivity_run("clsdd", 1, code, generator=lambda d: [mut(), mut(2), mut(3)],
                                  repro_logs=[], max_n=2, **kw(tmp_path, ORIG_PASS))
     assert summ["mutants"] == 2 and "partial: first 2 mutants" in summ["notes"]
+
+
+def test_run_survives_unclean_baseline_and_writes_every_run(tmp_path):
+    runs, out = tmp_path / "runs", tmp_path / "data"
+    make_runs(runs)
+    (runs / "clsdd" / "1" / "SPEC-004" / "code" / "app" / "core.py").write_text("X = 9\n")  # bad baseline
+    out.mkdir()
+
+    def stage(c, s, o):
+        src = (c / "app" / "core.py").read_text()
+        return [row("fail")] if src in ("X = 9\n", "X = 2\n") else [row()]
+
+    summ = rs.run(tmp_path, runs=runs, out=out, tmp_root=tmp_path / "tmp",
+                  generator=lambda d: [mut()], run_stage_fn=stage, restart_fn=False)
+    rows = list(csv.DictReader(open(out / "referee-sensitivity.csv", encoding="utf-8")))
+    sm = {(r["arm"], r["run"]): r for r in csv.DictReader(
+        open(out / "referee-sensitivity-summary.csv", encoding="utf-8"))}
+    assert sm[("clsdd", "1")]["baseline_clean"] == "false"
+    assert sm[("clsdd", "1")]["notes"].startswith("baseline not clean")
+    assert sm[("clsdd", "2")]["killed"] == "1" and sm[("baseline", "1")]["baseline_clean"] == "true"
+    assert {(r["arm"], r["run"]) for r in rows} == {("baseline", "1"), ("clsdd", "2")}
+    assert len(summ) == 4
+
+
+def test_run_exception_becomes_noted_row_and_keeps_others(tmp_path):
+    runs, out = tmp_path / "runs", tmp_path / "data"
+    make_runs(runs)
+    out.mkdir()
+
+    def gen(d):
+        if "baseline" in d.parts[-5:]:
+            raise RuntimeError("generator died")
+        return [mut()]
+
+    rs.run(tmp_path, runs=runs, out=out, tmp_root=tmp_path / "tmp", generator=gen,
+           run_stage_fn=ORIG_PASS, restart_fn=False)
+    sm = {(r["arm"], r["run"]): r for r in csv.DictReader(
+        open(out / "referee-sensitivity-summary.csv", encoding="utf-8"))}
+    assert "run failed: RuntimeError: generator died" in sm[("baseline", "1")]["notes"]
+    assert sm[("clsdd", "1")]["mutants"] == "1" and sm[("clsdd", "2")]["mutants"] == "1"

@@ -161,7 +161,11 @@ def evaluate_mutant(code_dir: Path, mut: MutantRec | None, idx: int, *, run_stag
     res = _attempt(code_dir, mut, idx, **kw)
     confirmed = False
     if confirm_start_failure and res["only_start_failure"]:
-        again = _attempt(code_dir, mut, idx, **kw)
+        try:
+            again = _attempt(code_dir, mut, idx, **kw)
+        except Exception as e:
+            raise RuntimeError(f"rerun failed after a first-attempt app start failure: "
+                               f"{type(e).__name__}: {e}") from e
         if again["only_start_failure"]:
             confirmed = True
             res["notes"] = "; ".join(filter(None, [res["notes"], "app did not start (confirmed on rerun)"]))
@@ -279,34 +283,46 @@ def run(repo: Path = arms.REPO, runs: Path | None = None, out: Path | None = Non
             tmp_root=tmp_root, stage_kind="spec")
     elif restart_fn is False:
         restart_fn = None
-    new_rows: list[dict] = []
     new_sum: list[dict] = []
-    selected: set[tuple[str, str]] = set()
+
+    def flush(arm: str, run_: int, rows: list[dict], summ: dict) -> None:
+        """Write both CSVs now (merge keeps every other run's rows), so a later failure
+        can never lose this run's result."""
+        key = {(arm, str(run_))}
+        analyze._write_csv(out / "referee-sensitivity.csv", "referee-sensitivity.csv",
+                           _merge(_read(out / "referee-sensitivity.csv"), rows, key))
+        analyze._write_csv(out / "referee-sensitivity-summary.csv",
+                           "referee-sensitivity-summary.csv",
+                           _merge(_read(out / "referee-sensitivity-summary.csv"), [summ], key))
+        new_sum.append(summ)
+
     for arm, run_, rd in analyze._runs(runs):
         if chosen is not None and f"{arm}-{run_}" not in chosen:
             continue
-        selected.add((arm, str(run_)))
         final = rd / STAGE
         if not analyze._has_snapshot(final):
-            new_sum.append({"arm": arm, "run": run_, "notes":
-                            f"no {STAGE} code snapshot (run incomplete): not run"})
+            flush(arm, run_, [], {"arm": arm, "run": run_, "notes":
+                                  f"no {STAGE} code snapshot (run incomplete): not run"})
             continue
-        logs = [out / "mutation" / f"{arm}-{run_}.txt"]
-        prim = _read(out / "mutation.csv")
-        tot = next((r.get("total") for r in prim
-                    if r["arm"] == arm and str(r["run"]) == str(run_)), None)
-        expected = int(tot) if tot not in (None, "") else None
-        if arm == "clsdd":
-            logs.append(out / "mutation-green" / f"clsdd-{run_}.txt")
-        rows, summ = sensitivity_run(arm, run_, final / "code", generator=generator,
-                                     run_stage_fn=run_stage_fn, restart_fn=restart_fn,
-                                     tmp_root=tmp_root, repro_logs=logs, max_n=max_n, expected_total=expected,
-                                     log=out / "referee-sensitivity" / f"{arm}-{run_}.txt")
-        new_rows += rows
-        new_sum += [summ]
-        print(f"referee-sensitivity: {arm}-{run_}: {summ['killed']}/{summ['mutants']} killed")
-    analyze._write_csv(out / "referee-sensitivity.csv", "referee-sensitivity.csv",
-                       _merge(_read(out / "referee-sensitivity.csv"), new_rows, selected))
-    analyze._write_csv(out / "referee-sensitivity-summary.csv", "referee-sensitivity-summary.csv",
-                       _merge(_read(out / "referee-sensitivity-summary.csv"), new_sum, selected))
+        try:
+            logs = [out / "mutation" / f"{arm}-{run_}.txt"]
+            prim = _read(out / "mutation.csv")
+            tot = next((r.get("total") for r in prim
+                        if r["arm"] == arm and str(r["run"]) == str(run_)), None)
+            expected = int(tot) if tot not in (None, "") else None
+            if arm == "clsdd":
+                logs.append(out / "mutation-green" / f"clsdd-{run_}.txt")
+            rows, summ = sensitivity_run(arm, run_, final / "code", generator=generator,
+                                         run_stage_fn=run_stage_fn, restart_fn=restart_fn,
+                                         tmp_root=tmp_root, repro_logs=logs, max_n=max_n,
+                                         expected_total=expected,
+                                         log=out / "referee-sensitivity" / f"{arm}-{run_}.txt")
+        except Exception as e:  # one run's failure must not lose the others
+            rows, summ = [], {"arm": arm, "run": run_,
+                              "notes": f"run failed: {type(e).__name__}: {e}"}
+        flush(arm, run_, rows, summ)
+        if summ.get("baseline_clean") is False or "mutants" not in summ:
+            print(f"referee-sensitivity: {arm}-{run_}: {summ['notes']}")
+        else:
+            print(f"referee-sensitivity: {arm}-{run_}: {summ['killed']}/{summ['mutants']} killed")
     return new_sum
