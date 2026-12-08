@@ -84,7 +84,7 @@ Setup (controller): git init, plan commit 7031c95, private repo AkshayBothra/cl-
 - Task 5: fix round 1/5 (8 addressed, 0 open; commits 6fdc523..a2ec41c)
 - Task 5: minor (deferred): Pass verdict + parsed fails not flagged; duplicate AC rows keep first; extra ACs don't untrust; run_mutation temp-dir warning print-only; adjudication.new.csv rewritten each run; adversarial_test_loc counts helpers.
 - Task 5: complete (commits df06b82..a2ec41c, review clean)
-- Token: owner set CLSDD_CLAUDE_TOKEN (user env, len 108, sk-ant-oat prefix) 2026-12-06; injected per command from the registry, never printed.
+- Token: owner set CLSDD_CLAUDE_TOKEN (user env, len 108, <anthropic-token-prefix>-oat prefix) 2026-12-06; injected per command from the registry, never printed.
 - Task 6: dispatched (BASE a2ec41c, opus aeafdb89978b0f63f). Dry run isolated: --runs-root C:\work-dry, records → docs/dryrun/runs, separate map file, --specs/--specs-dir options, toy referee dir.
 - Task 6: implementer DONE_WITH_CONCERNS b494ea0, ac872e2, 9fda2c0 (149 passed). Isolation verified (no plugins/MCP/user skills; CLAUDE.md probe NONE; deep-research = CLI-bundled skill). Dry run: baseline 1 session $0.18 pass; clsdd 2 cycles $0.94 pass, cycle 1 builder refused: no Gate 1 record in workspace.
 - Ruling (T6 Gate 1 visibility): the harness writes, into the clsdd workspace only, the Appendix-H Gate 1 sign-off row copied from the owner's real approval in docs/gates/gate-1.md when the spec is added — Gate 1 was genuinely signed (C1); CL-SDD P1 requires the builder to see it; baseline has no gate process — cost if wrong: clsdd arm wastes cycle 1 at every spec (half the Tier 1 cap). Dry-run SPEC-000 gets an honest "harness dry run only" row. Re-run the clsdd dry run once.

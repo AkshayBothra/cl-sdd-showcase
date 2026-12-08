@@ -12,8 +12,8 @@ Checks I ran:
 - `python -m pytest tests/test_report.py -q -p no:cacheprovider`: **54 passed**.
 - `python -m harness report --out <scratch>/REPORT.md`: byte-identical (after CRLF normalisation)
   to the committed REPORT.md, so REPORT.md is current with data/ and the narrative.
-- `git grep -nE "sk-ant-[A-Za-z]+[0-9]+-[A-Za-z0-9_-]{10,}"`: no hits. The only tracked `sk-ant`
-  text is the self-non-matching grep pattern in docs/rerun.md:45. `git log --all -S"sk-ant-oat01"`
+- `git grep -nE "<anthropic-token-prefix>-[A-Za-z]+[0-9]+-[A-Za-z0-9_-]{10,}"`: no hits. The only tracked `sk-ant`
+  text is the self-non-matching grep pattern in docs/rerun.md:45. `git log --all -S"<anthropic-token-prefix>-oat01"`
   found nothing. The token was never committed.
 - `git log -p 7031c95..HEAD -- tests`: I read every removed `assert` line. Each one belongs to a
   ruling-driven behaviour change made in the same commit (for example, the
