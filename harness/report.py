@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import re
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean
@@ -997,7 +998,8 @@ def render(repo: Path) -> str:
 def main(repo: Path, out: Path | None = None) -> int:
     md = render(repo)
     if out is None:
-        print(md)
+        sys.stdout.buffer.write((md + "\n").encode("utf-8"))  # console code pages lack some glyphs
+        sys.stdout.flush()
     else:
         Path(out).write_text(md, encoding="utf-8", newline="\n")
         print(f"wrote {out}")

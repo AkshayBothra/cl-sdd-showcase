@@ -52,6 +52,38 @@ No run was aborted. The outside accesses were reviewed by hand and were benign: 
 text misread as paths, temporary files, and relative paths inside the workspace. The audit is a
 heuristic. Its known blind spots are listed in [docs/tool-confinement.md](docs/tool-confinement.md).
 
+## What the results say
+
+- **Cost.** CL-SDD cost more on every cost measure the data could settle:
+  - several sessions per spec instead of one;
+  - several times the API-equivalent cost and tokens;
+  - more agent wall-clock time on every spec;
+  - a few minutes of owner acceptance time per delivery, which the baseline protocol does not have.
+
+  CL-SDD did better on no cost measure. Where sessions hit the time cap, the cost is a lower bound and the comparison is marked undecided.
+- **Escaped defects: a tie at zero.**
+  - Every delivered build in both arms passed every referee test at its own stage and at every later stage.
+  - Every build also passed the restart-persistence check.
+  - The owner had nothing to adjudicate.
+- **The referee can fail. The tie is not an artefact of a weak referee.** This negative control was added after the results were known.
+  - The same seeded defects used for mutation testing were injected into each final build. Before any defect was injected, every run's unmodified build passed the referee in the same environment.
+  - In every run of both arms, the referee caught most of the seeded defects.
+  - Its kill rates are similar across the arms.
+  - The surviving defects show what it misses:
+    - It never submits a one-character description, so a broken lower bound on description length goes unnoticed. This survived in most runs of both arms.
+    - It also misses robustness code paths it never exercises: lone-surrogate text, malformed `Content-Length` headers, the maximum id range and manager-chain loops.
+  - A defect of those kinds would not show up in either arm's escaped-defect count.
+- **Mutation testing of each arm's own tests.**
+  - All three baseline suites were green, and they caught most seeded defects.
+  - All three CL-SDD suites were red on unmodified code by the final spec. The pre-registered measure therefore has no CL-SDD value.
+  - A rule added later excludes tests that fail on unmodified code. Under it, the CL-SDD suites caught a similar or higher share of defects. This measure is exploratory. In one CL-SDD run, many of those kills came from the per-mutant timeout rather than from a failing test.
+  - The CL-SDD suites have roughly twice the baseline's lines of test code.
+- **The CL-SDD verifier and acceptance.**
+  - The verifier's final verdict was Fail for every run of SPEC-003 and SPEC-004, and for one run of SPEC-002. Yet the referee passed all of those builds. The next section explains why.
+  - The owner accepted every CL-SDD delivery at `Gate 4`, with no findings.
+
+**Bottom line.** On these four specs, CL-SDD cost several times more than a plain agent session. It did not deliver software that the referee could tell apart from the baseline's. Its larger test suites ended red, and its verifier flagged mostly its own tooling. The specs were small and precise. Whether the loop earns its cost on harder work is the question a pilot has to answer.
+
 ## What the CL-SDD verifier found about the framework itself
 
 The CL-SDD verifier's own Fail verdicts on SPEC-003 and SPEC-004 point mostly at the framework's
@@ -92,8 +124,56 @@ Two framework changes follow:
   Here they are reported as a separate measure and changed no delivered code.
 - **The referee tests were written by a different, more capable model** (`claude-opus-5-5`) from the
   spec text alone. The owner reviewed them before freezing.
+- **The referee check was added after the results.** The negative control was designed and run once
+  every referee result was known to be a pass. Its kill rate is below one in every run, and its blind
+  spots are listed above. For the CL-SDD runs, its seeded defects could be checked against the arm's
+  own mutation run by count only. That run had no defect list to compare against, because every
+  CL-SDD suite was red. The defects themselves come from the same generator applied to the same code.
+- **The mutation result on the green subset is exploratory.** It was added after the runs, because
+  the pre-registered measure had no CL-SDD value. It scores each CL-SDD suite on fewer tests than
+  that suite contained, and it is not used in any "who did better" verdict.
+- **How `Gate 4` acceptance was carried out.**
+  - For each delivery, the orchestrator composed the acceptance commands from the script. The owner
+    ran them against the live app. The orchestrator then compared the outputs with the script's
+    expected results, and the owner made every accept decision.
+  - Some script steps were not exercised:
+    - the maximum-length edge for the rejection reason;
+    - part of the scripted checks on the first two deliveries;
+    - the step that asks the acceptance reviewer to run the delivered test suite.
+  - Owner minutes were measured from request timestamps, not estimated. They are short partly for
+    this reason: the owner ran prepared commands and reviewed prepared comparisons, rather than
+    designing the checks.
+- **Owner time on the evaluation itself was not recorded.** This covers reviewing specs and the
+  referee tests. The methods table therefore has no rows, and that time is not counted anywhere.
 - **The dry run is excluded.** The harness was rehearsed on a throwaway spec before the real runs.
   Those results are not part of this report.
 - **Bookkeeping.** The first CL-SDD run is recorded with a "dirty harness" flag. The harness code was
   identical by commit. The flag came from an untracked data file the harness itself wrote, which
   was then excluded locally.
+
+## What a pilot would look like
+
+This study does not show that CL-SDD prevents defects that a plain agent session ships. On these
+specs, neither arm shipped a defect the referee could detect. The negative control shows that the
+referee catches most seeded defects, so the specs were simply within reach of a competent agent
+working alone. A pilot should therefore test the framework where its loop has something to catch,
+and measure the same things this report measures.
+
+- **Close the referee's known gap before reusing it.** Add a minimum-length case for every text field.
+  Add a malformed-request case for every header the service reads.
+
+- **Pick features where a defect is expensive or the spec is thin.** Money handling, authorisation,
+  data migrations, or work against legacy code without tests. The specs here were small, precise and
+  written by the study's own author, which favours any competent agent.
+- **Fix the two tooling problems first.** The verifier's sandbox needs the seed data and the baseline
+  commit, and a spec-declared test location must override the profile's default layout. Without
+  these, the verifier reports failures that are about its own environment, and a team learns to
+  ignore it.
+- **Keep the test suite green as a gate, not a hope.** Every CL-SDD suite in this study was red on
+  unmodified code by the end: colliding test-file names, a stale test from an earlier spec, a test
+  that needs git history. A pilot should run the whole suite in one pass on every change.
+- **Budget for the overhead.** Expect several agent sessions per feature instead of one, and several
+  times the agent cost and wall-clock time. The owner's acceptance step was quick per delivery.
+  Decide in advance what defect reduction would justify that overhead.
+- **Run both ways on the same features, at least for a while.** A comparison against a plain agent
+  session is the only way to know whether the loop earns its cost on your codebase.
