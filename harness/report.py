@@ -2,7 +2,8 @@
 
 Honesty rules (binding, see the plan's Task 10 and the fix-round rulings):
 - a missing value is never 0 and never silently dropped. A per-run sum with unknown parts is a
-  lower bound (a wholly unknown run counts 0 in it); means are over all runs, and the run count
+  lower bound (a wholly unknown run counts 0 in it, but its range entry is n/a×K, never a 0
+  minimum); means are over all runs, and the run count
   is stated; a figure with no known part at all is "n/a";
 - "who did better" names a winner only when the lower bounds settle it, otherwise "undecided";
 - rows marked contaminated=true (and every row of a contaminated arm run, in files without that
@@ -134,10 +135,14 @@ class Qty:
     """A per-run sum over sessions where some parts may be unknown.
 
     vals: one lower-bound sum per run (unknown parts count 0); unknown: sessions with no value;
-    known: sessions with a value. Means are over all runs (len(vals))."""
+    known: sessions with a value; run_known: per run, how many of its sessions have a value.
+    Means are over all runs (len(vals)). A run with no known part (run_known 0) counts 0 in the
+    lower-bound mean but is never shown as an observed minimum or maximum: it is n/a×K."""
 
-    def __init__(self, vals: list[float], unknown: int, known: int):
+    def __init__(self, vals: list[float], unknown: int, known: int,
+                 run_known: list[int] | None = None):
         self.vals, self.unknown, self.known = vals, unknown, known
+        self.run_known = list(run_known) if run_known is not None else [1] * len(vals)
 
     @property
     def partial(self) -> bool:
@@ -150,19 +155,23 @@ class Qty:
     def cell(self, fmt) -> str:
         if not self.vals or not self.known:
             return "n/a"
-        s = f"{fmt(mean(self.vals))} [{fmt(min(self.vals))}–{fmt(max(self.vals))}]"
+        seen = [v for v, k in zip(self.vals, self.run_known) if k > 0]
+        blank = len(self.vals) - len(seen)
+        s = f"{fmt(mean(self.vals))} [{fmt(min(seen))}–{fmt(max(seen))}]"
+        s += f" n/a×{blank}" if blank else ""
         return s + (" (lower bound)" if self.partial else "")
 
 
 def _qty(runs_rows: list[list[dict]], value) -> Qty:
-    vals, unknown, known = [], 0, 0
+    vals, unknown, known, run_known = [], 0, 0, []
     for rows in runs_rows:
         got = [value(r) for r in rows]
         k = [v for v in got if v is not None]
         vals.append(float(sum(k)))
+        run_known.append(len(k))
         known += len(k)
         unknown += len(got) - len(k)
-    return Qty(vals, unknown, known)
+    return Qty(vals, unknown, known, run_known)
 
 
 def _cost(r: dict) -> float | None:
@@ -376,7 +385,9 @@ def _adoption(d: Data) -> list[str]:
            "agent; the runs were on a subscription, so no money changed hands per session. "
            "Tokens are input, cache creation, cache read and output tokens together. Every mean "
            "is over all runs in the Runs column; where some sessions have no value, the per-run "
-           "sums count them as 0 and the figure is marked as a lower bound. Human gate minutes "
+           "sums count them as 0 and the figure is marked as a lower bound. A run in which no "
+           "session has a value is left out of the [min–max] range and shown as n/a×K (it still "
+           "counts 0 in the lower-bound mean, never as an observed 0). Human gate minutes "
            "are Gate 4 acceptance time per run from data/human-time.csv; the baseline protocol "
            "has no human acceptance step, so its gate time is 0 by design.", ""]
     logged = bool(d.human)
@@ -504,8 +515,10 @@ def _methods(d: Data) -> list[str]:
            + ", ".join(f"{k} N = {v}" for k, v in n.items())
            + ", to show run-to-run variance rather than one lucky run.",
            "- Held-out referee: a frozen black-box HTTP test suite, written before any arm ran "
-           "by a separate session that saw only the specs, hashed and never visible to either "
-           "arm, plus the harness restart-persistence check.",
+           "by isolated author sessions that saw the specs, contract documents and seed data "
+           "(the author also built its own reference app to check the tests against; later "
+           "mechanical fixes by the implementer are disclosed in docs/referee-authoring.md), "
+           "hashed and never visible to either arm, plus the harness restart-persistence check.",
            "- Isolation: each arm run in a fresh workspace outside the repo, with a per-session "
            "audit of out-of-bounds file access; a contaminated arm run is excluded.",
            "- Adjudication: every referee failure classified by the owner under rules fixed "
@@ -689,8 +702,8 @@ def _verifier(d: Data) -> list[str]:
                 "app did not start, so it is not a defect caught by the verifier.", ""]
     nas = sum(x is None for vals in caught.values() for x in vals)
     if nas:
-        out += [f"- {_plural(nas, 'run')} with nothing knowable on its non-final cycles: n/a.",
-                ""]
+        out += [f"- {_plural(nas, 'run')} with nothing knowable on "
+                f"{'its' if nas == 1 else 'their'} non-final cycles: n/a.", ""]
     return out
 
 
@@ -840,16 +853,46 @@ def _size(d: Data) -> list[str]:
     if "size.csv" in d.missing:
         return out + ["data/size.csv not found: measure not reported.", ""]
     z = d.f["size.csv"]
+    split = all(c in (z[0] if z else {}) for c in ("adversarial_test_loc",
+                                                    "adversarial_test_count"))
+
+    def rest(r, total, adv):
+        t, a = _float(r.get(total)), _float(r.get(adv))
+        return None if t is None or a is None else t - a
+
     rows, nas = [], 0
     for spec in _specs(z):
         for arm in d.arms:
             rr = [r for r in z if r["arm"] == arm and r["spec"] == spec]
-            cols = [[_float(r.get(c)) for r in rr] for c in ("app_loc", "test_loc",
-                                                               "test_count")]
-            nas += sum(x is None for c in cols for x in c)
+            raw = ("app_loc", "test_loc", "adversarial_test_loc", "test_count",
+                   "adversarial_test_count") if split else ("app_loc", "test_loc", "test_count")
+            got = {c: [_float(r.get(c)) for r in rr] for c in raw}
+            nas += sum(x is None for c in got.values() for x in c)
+            if split:
+                cols = [got["app_loc"], got["test_loc"], got["adversarial_test_loc"],
+                        [rest(r, "test_loc", "adversarial_test_loc") for r in rr],
+                        got["test_count"], got["adversarial_test_count"],
+                        [rest(r, "test_count", "adversarial_test_count") for r in rr]]
+            else:
+                cols = list(got.values())
             rows.append([spec, ARM_NAME[arm], len(rr)] + [_stat(c) for c in cols])
-    out += _table(["Spec", "Arm", "Runs", "App LOC", "Test LOC", "Test count"], rows,
-                  ["size.csv"])
+    if split:
+        out += ["Test code is split by author. In CL-SDD the framework copies the verifier's "
+                "adversarial tests into `adversarial/` directories under `tests/`; every other "
+                "test file was written by the arm's builder or fix sessions. The baseline has no "
+                "verifier, so all its tests are the agent's own. The \"outside `adversarial/`\" "
+                "columns are computed per run as the total minus the adversarial part. Adversarial "
+                "LOC counts every file under an `adversarial/` directory, helpers included.", ""]
+        head = ["Spec", "Arm", "Runs", "App LOC", "Test LOC, all",
+                "of which verifier adversarial", "Test LOC outside `adversarial/`",
+                "Test count, all", "of which verifier adversarial",
+                "Tests outside `adversarial/`"]
+    else:
+        head = ["Spec", "Arm", "Runs", "App LOC", "Test LOC", "Test count"]
+    out += _table(head, rows, ["size.csv"])
+    if not split:
+        out += ["- data/size.csv has no `adversarial_test_loc` / `adversarial_test_count` "
+                "columns, so the verifier's adversarial tests cannot be split out.", ""]
     if nas:
         out += [f"- {_plural(nas, 'value')} missing (for example a test collection error): "
                 "shown as n/a×K and left out of the mean; see the notes column of "

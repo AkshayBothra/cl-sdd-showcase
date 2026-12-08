@@ -141,6 +141,11 @@ if "--version" in sys.argv[1:]:
     print("9.9.9 (Claude Code)")
     sys.exit(0)
 
+if Path.cwd().resolve() == FIXTURES.parent.parent.resolve():
+    # it writes app/, tests/, verification/ ... into its cwd: never into the repo itself
+    # (tests/conftest.py runs every test from its tmp_path; this makes a slip loud)
+    sys.exit("fake_claude: refusing to run with the repo root as cwd")
+
 mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
 prompt = sys.stdin.read()
 

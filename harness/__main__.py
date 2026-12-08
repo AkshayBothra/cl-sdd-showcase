@@ -1,7 +1,7 @@
 """python -m harness run --arm baseline|clsdd --run N | run-all --n N  (resumable: rerun to resume)
 | analyze [--runs runs] [--out data] [--skip-referee]  (referee stages, then data/*.csv)
 | serve --arm A --run N --spec S | gate4  (owner acceptance)
-| referee-sensitivity [--only ARM-RUN ...] [--max N]  (negative control; data/referee-sensitivity*.csv)
+| referee-sensitivity [--only ARM-RUN ...] [--max N] [--recheck-reproduction]  (negative control; data/referee-sensitivity*.csv)
 | mutation-green [--only ARM-RUN ...]  (exploratory green-subset mutation; data/mutation-green.csv)
 | tokens-check [--runs runs]  (raw vs transcript tokens; exit 1 on a mismatch)
 | preconditions [--no-smoke]  (plan Task 8 Step 1: runs/preconditions.json; exit 1 on a failure)
@@ -111,6 +111,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="run only these; rows of the other runs in the CSVs are kept")
     rs.add_argument("--max", type=int, default=None, metavar="N",
                     help="evaluate only the first N mutants per run (smoke; skips the reproduction check)")
+    rs.add_argument("--recheck-reproduction", action="store_true",
+                    help="only regenerate the mutants and rewrite the reproduction notes of the "
+                         "scored runs (no referee run, no mutation run; other columns kept)")
     tc = sub.add_parser("tokens-check", help="compare raw-log and transcript tokens for every "
                         "session that has both; exit 1 on any mismatch")
     tc.add_argument("--runs", default=str(arms.REPO / "runs"), help="snapshots (default %(default)s)")
@@ -162,6 +165,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "referee-sensitivity":
         from . import referee_sensitivity
+        if args.recheck_reproduction:
+            if args.max is not None:
+                p.error("--recheck-reproduction does not take --max")
+            referee_sensitivity.recheck_reproduction(arms.REPO, runs=Path(args.runs),
+                                                     out=Path(args.out),
+                                                     clsdd_repo=Path(args.clsdd_repo),
+                                                     only=args.only)
+            return 0
         referee_sensitivity.run(arms.REPO, runs=Path(args.runs), out=Path(args.out),
                                 clsdd_repo=Path(args.clsdd_repo), only=args.only, max_n=args.max)
         return 0

@@ -139,3 +139,11 @@ def test_zero_compared_disables_transcript_source(tmp_path, capsys):
     assert rows[0]["tokens_source"] == "" and rows[0]["input_tokens"] is None
     assert "NOT used" in capsys.readouterr().err
     assert analyze.tokens_check(tmp_path / "runs") == 1
+
+
+def test_message_missing_a_token_field_makes_the_session_unknown(tmp_path):
+    # final review (vtokens M1): a missing field is unknown, never summed as 0
+    f = tmp_path / "a.jsonl"
+    partial = {k: v for k, v in usage(1, 2, 3, 4).items() if k != "cache_read_input_tokens"}
+    f.write_text("\n".join([line("m1", usage(1, 2, 3, 4)), line("m2", partial)]), encoding="utf-8")
+    assert analyze.transcript_tokens([f]) is None

@@ -21,7 +21,6 @@ from .env import ARM_VENV, ensure_venv
 from .referee import TMP_ROOT, remove_tree, run_stage
 
 STAGE = analyze.FINAL_SPEC
-_TIMEOUT_RE = re.compile(r"^(\S+?):(\d+): timeout \(counted as killed\): (.*)$")
 
 @dataclass(frozen=True)
 class MutantRec:
@@ -75,42 +74,99 @@ def clsdd_generator(*, repo: Path, clsdd_repo: Path, python: Path,
 
 # ------------------------------------------------------------------ reproduction check
 
+# a mutant line as `cl-sdd mutate` prints it: timeouts `file:line: timeout (counted as killed):
+# desc`, survivors `file:line: desc`; desc is one of the forms mutate.generate_mutants writes
+_DESC = (r"`[^`]*` -> `[^`]*`|removed `not`|guard body `raise \.\.\.` replaced by `pass`")
+_MUTANT_LINE_RE = re.compile(
+    rf"^(\S+?):(\d+): (timeout \(counted as killed\): )?({_DESC})$")
+
+
+def _logname(path: Path) -> str:
+    """The log as data/<dir>/<file>: data/mutation/clsdd-1.txt and data/mutation-green/clsdd-1.txt
+    share a basename, so the directory is always named."""
+    p = Path(path)
+    return f"{p.parent.name}/{p.name}"
+
+
 def timeout_lines(path: Path) -> list[tuple[str, int, str]]:
     """(file, line, description) of every `timeout (counted as killed)` line in a cl-sdd log."""
+    return [(f, ln, d) for kind, f, ln, d in mutant_lines(path) if kind == "timeout"]
+
+
+def mutant_lines(path: Path) -> list[tuple[str, str, int, str]]:
+    """(kind, file, line, description), kind `timeout` or `survivor`, for every mutant a cl-sdd
+    mutate log lists (it lists timeouts and survivors, not the mutants its tests killed)."""
     if not Path(path).is_file():
         return []
     out = []
     for ln in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
-        m = _TIMEOUT_RE.match(ln.strip())
+        m = _MUTANT_LINE_RE.match(ln.strip())
         if m:
-            out.append((m.group(1).replace("\\", "/"), int(m.group(2)), m.group(3).strip()))
+            out.append(("timeout" if m.group(3) else "survivor", m.group(1).replace("\\", "/"),
+                        int(m.group(2)), m.group(4).strip()))
     return out
 
 
 def reproduction_notes(mutants: list[MutantRec], logs: list[Path],
-                       expected_total: int | None = None) -> list[str]:
-    """Never silent. One note per timeout line (in any of `logs`) that is NOT in the generated
-    list; a missing log or a log with no timeout lines is said to be unverified / count-only;
-    len(mutants) is compared with the primary `total` when known."""
+                       expected_total: int | None = None,
+                       total_source: str = "mutation.csv") -> list[str]:
+    """Never silent, and says what was checked. len(mutants) is compared with `expected_total`
+    (from `total_source`). Every mutant line (timeout or survivor) of each log must be in the
+    generated list: each one that is not is a MISMATCH note, and a log whose lines all match gets
+    a positive note with the counts. A missing log, or one that lists no mutants (a red suite
+    stops before mutating), is stated. Logs are named with their directory."""
     have = {(x.file, x.line, x.description.strip()) for x in mutants}
-    notes = []
+    notes, tail = [], []
     if expected_total is None:
-        notes.append("reproduction unverified: no total in mutation.csv")
+        notes.append(f"reproduction unverified: no total in {total_source}")
     elif expected_total != len(mutants):
         notes.append(f"reproduction MISMATCH: generated {len(mutants)} mutants, "
-                     f"mutation.csv total is {expected_total}")
+                     f"{total_source} total is {expected_total}")
+    else:
+        tail.append(f"reproduction: generated {len(mutants)} mutants, {total_source} total "
+                    f"is {expected_total}: count matches")
     for log in logs:
+        name = _logname(log)
         if not Path(log).is_file():
-            notes.append(f"reproduction unverified: no log {Path(log).name}")
+            notes.append(f"reproduction unverified: no log {name}")
             continue
-        lines = timeout_lines(log)
+        lines = mutant_lines(log)
         if not lines:
-            notes.append(f"reproduction: count only ({Path(log).name} has no timeout lines)")
-        for f, ln, d in lines:
-            if (f, ln, d) not in have:
-                notes.append(f"reproduction MISMATCH: {Path(log).name} timeout line {f}:{ln} "
-                             f"`{d}` not in the generated mutants")
-    return notes
+            notes.append(f"reproduction: {name} lists no mutants (nothing to match)")
+            continue
+        bad = [(k, f, ln, d) for k, f, ln, d in lines if (f, ln, d) not in have]
+        for k, f, ln, d in bad:
+            notes.append(f"reproduction MISMATCH: {name} {k} line {f}:{ln} "
+                         f"`{d}` not in the generated mutants")
+        n_t = sum(1 for k, *_ in lines if k == "timeout")
+        n_s = len(lines) - n_t
+        ok = len(lines) - len(bad)
+        notes.append(f"reproduction: {ok} of {len(lines)} listed mutants matched "
+                     f"({_plural(n_t, 'timeout line')}, {_plural(n_s, 'survivor line')}; {name})")
+    return notes + tail
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _expected_total(out: Path, arm: str, run_: int) -> tuple[int | None, str]:
+    """The total to compare the generated count with: the primary run's (mutation.csv), else the
+    green-subset run's (mutation-green.csv, same generator, code and cap)."""
+    for name, label in (("mutation.csv", "mutation.csv"),
+                        ("mutation-green.csv", "mutation-green.csv (green-subset run)")):
+        tot = next((r.get("total") for r in _read(out / name)
+                    if r["arm"] == arm and str(r["run"]) == str(run_)), None)
+        if tot not in (None, ""):
+            return int(tot), label
+    return None, "mutation.csv or mutation-green.csv"
+
+
+def _repro_logs(out: Path, arm: str, run_: int) -> list[Path]:
+    logs = [out / "mutation" / f"{arm}-{run_}.txt"]
+    if arm == "clsdd":
+        logs.append(out / "mutation-green" / f"clsdd-{run_}.txt")
+    return logs
 
 
 # ------------------------------------------------------------------ one mutant
@@ -184,7 +240,7 @@ def evaluate_mutant(code_dir: Path, mut: MutantRec | None, idx: int, *, run_stag
 def sensitivity_run(arm: str, run_: int, code_dir: Path, *, generator: Generator,
                     run_stage_fn: StageRunner, restart_fn: RestartRunner | None,
                     tmp_root: Path, repro_logs: list[Path], max_n: int | None = None,
-                    expected_total: int | None = None,
+                    expected_total: int | None = None, total_source: str = "mutation.csv",
                     log: Path | None = None) -> tuple[list[dict], dict]:
     """(per-mutant rows, summary row) for one final snapshot. The unmutated snapshot goes through
     the same path first; if it is not all-pass the run's mutants are not scored."""
@@ -208,7 +264,7 @@ def sensitivity_run(arm: str, run_: int, code_dir: Path, *, generator: Generator
         mutants = mutants[:max_n]
         notes.append(f"partial: first {max_n} mutants")
     else:
-        notes += reproduction_notes(mutants, repro_logs, expected_total)
+        notes += reproduction_notes(mutants, repro_logs, expected_total, total_source)
     rows: list[dict] = []
     survivors: list[str] = []
     errors = starts = confirmed = 0
@@ -305,17 +361,12 @@ def run(repo: Path = arms.REPO, runs: Path | None = None, out: Path | None = Non
                                   f"no {STAGE} code snapshot (run incomplete): not run"})
             continue
         try:
-            logs = [out / "mutation" / f"{arm}-{run_}.txt"]
-            prim = _read(out / "mutation.csv")
-            tot = next((r.get("total") for r in prim
-                        if r["arm"] == arm and str(r["run"]) == str(run_)), None)
-            expected = int(tot) if tot not in (None, "") else None
-            if arm == "clsdd":
-                logs.append(out / "mutation-green" / f"clsdd-{run_}.txt")
+            expected, source = _expected_total(out, arm, run_)
             rows, summ = sensitivity_run(arm, run_, final / "code", generator=generator,
                                          run_stage_fn=run_stage_fn, restart_fn=restart_fn,
-                                         tmp_root=tmp_root, repro_logs=logs, max_n=max_n,
-                                         expected_total=expected,
+                                         tmp_root=tmp_root, repro_logs=_repro_logs(out, arm, run_),
+                                         max_n=max_n, expected_total=expected,
+                                         total_source=source,
                                          log=out / "referee-sensitivity" / f"{arm}-{run_}.txt")
         except Exception as e:  # one run's failure must not lose the others
             rows, summ = [], {"arm": arm, "run": run_,
@@ -326,3 +377,65 @@ def run(repo: Path = arms.REPO, runs: Path | None = None, out: Path | None = Non
         else:
             print(f"referee-sensitivity: {arm}-{run_}: {summ['killed']}/{summ['mutants']} killed")
     return new_sum
+
+
+# ------------------------------------------------------------------ reproduction check only
+
+def _is_repro_note(note: str) -> bool:
+    return note.startswith("reproduction")
+
+
+def recheck_reproduction(repo: Path = arms.REPO, runs: Path | None = None,
+                         out: Path | None = None, *, clsdd_repo: Path = arms.DEFAULT_CLSDD_REPO,
+                         only: list[str] | None = None, python: Path | None = None,
+                         tmp_root: Path = TMP_ROOT,
+                         generator: Generator | None = None) -> list[dict]:
+    """Recompute only the reproduction notes of scored runs: regenerate the mutants (no referee,
+    no mutation run), check them against the per-mutant rows already in referee-sensitivity.csv
+    (refuse if they differ: the notes would describe other mutants), and replace the
+    `reproduction...` notes in the summary CSV and the per-run log. Every other column, row and
+    note is kept as it was. Runs without a full scored result (baseline not clean, partial
+    `--max`, failed) are left untouched."""
+    repo = Path(repo)
+    runs = Path(runs) if runs else repo / "runs"
+    out = Path(out) if out else repo / "data"
+    chosen = None if not only else {o.strip() for o in only}
+    if generator is None:
+        py = Path(python) if python else ensure_venv(repo, ARM_VENV)
+        generator = clsdd_generator(repo=repo, clsdd_repo=Path(clsdd_repo), python=py,
+                                    tmp_root=tmp_root)
+    summary = _read(out / "referee-sensitivity-summary.csv")
+    per_mutant = _read(out / "referee-sensitivity.csv")
+    dirs = {(arm, str(run_)): rd for arm, run_, rd in analyze._runs(runs)}
+    changed = []
+    for s in summary:
+        key = (s["arm"], str(s["run"]))
+        if chosen is not None and f"{key[0]}-{key[1]}" not in chosen:
+            continue
+        old = [n for n in (s.get("notes") or "").split("; ") if n]
+        if (s.get("baseline_clean") or "").strip().lower() != "true" or not s.get("mutants") \
+                or any(n.startswith("partial:") for n in old) or key not in dirs:
+            print(f"referee-sensitivity recheck: {key[0]}-{key[1]}: no full scored result, skipped")
+            continue
+        mutants = generator(dirs[key] / STAGE / "code")
+        scored = [(r["file"], str(r["line"]), r["op"], r["description"])
+                  for r in sorted((r for r in per_mutant if (r["arm"], str(r["run"])) == key),
+                                  key=lambda r: int(r["index"]))]
+        regen = [(m.file, str(m.line), m.op, m.description) for m in mutants]
+        if regen != scored:
+            raise RuntimeError(f"{key[0]}-{key[1]}: regenerated mutants differ from the scored "
+                               f"rows in referee-sensitivity.csv ({len(regen)} vs {len(scored)}); "
+                               "notes not rewritten")
+        expected, source = _expected_total(out, key[0], key[1])
+        repro = reproduction_notes(mutants, _repro_logs(out, key[0], key[1]), expected, source)
+        s["notes"] = "; ".join(repro + [n for n in old if not _is_repro_note(n)])
+        log = out / "referee-sensitivity" / f"{key[0]}-{key[1]}.txt"
+        if log.is_file():
+            lines = log.read_text(encoding="utf-8").splitlines()
+            kept = [ln for ln in lines[1:] if not _is_repro_note(ln)]
+            log.write_text("\n".join(lines[:1] + repro + kept) + "\n", encoding="utf-8")
+        changed.append(s)
+        print(f"referee-sensitivity recheck: {key[0]}-{key[1]}: {s['notes']}")
+    analyze._write_csv(out / "referee-sensitivity-summary.csv", "referee-sensitivity-summary.csv",
+                       summary)
+    return changed

@@ -162,7 +162,8 @@ def transcript_tokens(jsonl_paths: Iterable[Path]) -> dict | None:
     transcript (every assistant message is written on several lines with the same id and the same
     `message.usage`, so lines are deduplicated by id). Pass every jsonl of the session: subagent
     transcripts, if a session has any, are separate files with their own message ids, so summing
-    across files covers them (the archived runs hold none). None if no message carries usage."""
+    across files covers them (the archived runs hold none). None if no message carries usage, or
+    if any message lacks one of the four counts (unknown, never a silent 0)."""
     seen: dict[str, dict] = {}
     for path in jsonl_paths:
         try:
@@ -185,8 +186,9 @@ def transcript_tokens(jsonl_paths: Iterable[Path]) -> dict | None:
     for usage in seen.values():
         for c in TOKEN_COLUMNS:
             v = usage.get(c)
-            if isinstance(v, int) and not isinstance(v, bool):
-                out[c] += v
+            if not isinstance(v, int) or isinstance(v, bool):
+                return None  # a missing or malformed count is unknown, never a silent 0
+            out[c] += v
     return out
 
 

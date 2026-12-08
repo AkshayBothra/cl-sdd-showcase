@@ -369,3 +369,14 @@ def test_unset_proxy_vars_are_not_invented(monkeypatch, tmp_path):
         monkeypatch.delenv(k, raising=False)
     e = claude_run.build_env(claude_run.REPO, "t", tmp_path / "cfg", tmp_path / "v")
     assert not {k.upper() for k in e} & set(NET_VARS)
+
+
+def test_fake_agent_refuses_the_repo_root_as_cwd():
+    # final review (T4 minor): the fake writes into its cwd; it must never write into the repo
+    import subprocess
+    repo = HERE.parent
+    had_app = (repo / "app").exists()
+    p = subprocess.run(FAKE, cwd=repo, input="x", capture_output=True, text=True,
+                       env={**os.environ, "FAKE_CLAUDE_MODE": "ok", "FAKE_CLAUDE_NO_TRANSCRIPT": "1"})
+    assert p.returncode != 0 and "repo root" in p.stderr
+    assert (repo / "app").exists() == had_app

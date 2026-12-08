@@ -400,7 +400,7 @@ def test_mutation_and_size(tmp_path):
     assert "1 run" in res and "catch rate" in res.lower()
     # one CL-SDD SPEC-001 run has no test count: footnoted, not averaged as 0
     assert re.search(r"\| SPEC-001 \| CL-SDD \| 2 \| 120 \[110–130\] \| 310 \[300–320\] \| "
-                     r"40 \[40–40\] n/a×1 \|", res)
+                     r"105 \[100–110\] \| 205 \[200–210\] \| 40 \[40–40\] n/a×1 \|", res)
 
 
 GREEN = ["baseline,1,50,20,2,0.4,0,0,10,10,",
@@ -532,7 +532,9 @@ def test_wholly_unknown_run_is_lower_bound_zero_and_undecided(tmp_path):
     cost = _section(md, "What adopting costs")
     row = next(ln for ln in cost.splitlines() if ln.startswith("| SPEC-001 | Baseline"))
     assert "| 3 |" in row  # the denominator: all 3 runs
-    assert "2.00 [0.00–3.00] (lower bound)" in row
+    # final review I1: the wholly unknown run counts 0 in the lower-bound mean, but is n/a in
+    # the range, never an observed 0.00 minimum
+    assert "2.00 [3.00–3.00] n/a×1 (lower bound)" in row and "0.00" not in row
     who = next(ln for ln in cost.splitlines() if ln.startswith("| known cost"))
     assert "undecided" in who
     assert "over all runs" in cost
@@ -717,3 +719,50 @@ def test_caught_unknown_run_marks_its_spec_only(tmp_path):
     md = report.render(make_repo(tmp_path, **{"verify.csv": verify}))
     assert "lower bound" not in _caught_row(md, "SPEC-001")
     assert "lower bound" in _caught_row(md, "SPEC-002")
+
+
+# ------------------------------------------------------------------ final review fixes
+
+def test_qty_wholly_unknown_run_is_na_in_range_not_zero():
+    # I1: three runs, the middle one with no known part
+    q = report._qty([[{"cost_usd": "0.70"}], [{"cost_usd": ""}], [{"cost_usd": "0.33"},
+                                                                  {"cost_usd": ""}]],
+                    report._cost)
+    assert q.run_known == [1, 0, 1] and q.unknown == 2 and q.known == 2
+    assert q.cell(report._fixed(2)) == "0.34 [0.33–0.70] n/a×1 (lower bound)"
+    # no wholly unknown run: unchanged form
+    q2 = report._qty([[{"cost_usd": "1"}], [{"cost_usd": "3"}, {"cost_usd": ""}]], report._cost)
+    assert q2.cell(report._fixed(2)) == "2.00 [1.00–3.00] (lower bound)"
+
+
+def test_size_splits_verifier_adversarial_tests(tmp_path):
+    res = _section(report.render(make_repo(tmp_path)), "Results")
+    head = next(ln for ln in res.splitlines() if ln.startswith("| Spec | Arm | Runs | App LOC |"))
+    assert "of which verifier adversarial" in head and "outside `adversarial/`" in head
+    assert "verifier's adversarial tests" in res
+    # baseline: no adversarial tests, so everything is outside adversarial/
+    assert re.search(r"\| SPEC-001 \| Baseline \| 2 \| 110 \[100–120\] \| 55 \[50–60\] \| "
+                     r"0 \[0–0\] \| 55 \[50–60\] \| 11 \[10–12\] \| 0 \[0–0\] \| 11 \[10–12\] \|", res)
+    # the CL-SDD run without a count is n/a in every count column, never 0
+    row = next(ln for ln in res.splitlines() if ln.startswith("| SPEC-001 | CL-SDD | 2 | 120 "))
+    assert row.count("n/a×1") == 3
+
+
+def test_size_without_adversarial_columns_says_so(tmp_path):
+    repo = make_repo(tmp_path)
+    p = repo / "data" / "size.csv"
+    p.write_text("arm,run,spec,app_loc,test_loc,test_count,notes\n"
+                 "baseline,1,SPEC-001,100,50,10,\nclsdd,1,SPEC-001,110,300,40,\n", encoding="utf-8")
+    res = _section(report.render(repo), "Results")
+    assert "cannot be split out" in res
+    assert "of which verifier adversarial" not in res
+
+
+def test_cli_report_stdout_is_utf8(tmp_path, capsysbinary):
+    # 8c9ccf7: stdout gets UTF-8 bytes (a cp1252 console cannot encode the range dash)
+    repo = make_repo(tmp_path)
+    assert cli.main(["report", "--repo", str(repo)]) == 0
+    out = capsysbinary.readouterr().out
+    text = out.decode("utf-8")
+    assert text.startswith("# ") and "–" in text and "×" in text
+    assert "–".encode("utf-8") in out

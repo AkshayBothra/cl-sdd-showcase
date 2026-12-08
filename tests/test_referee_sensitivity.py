@@ -75,19 +75,55 @@ def test_reproduction_flags_missing_timeout_line(tmp_path):
                   "app/core.py:9: timeout (counted as killed): `and` -> `or`\n"
                   "app/core.py:5: survivor line\n", encoding="utf-8")
     n = rs.reproduction_notes([mut(1)], [lg], 1)
-    assert len(n) == 1 and "app/core.py:9" in n[0]
-    assert rs.reproduction_notes([mut(1), mut(9, "`and` -> `or`")], [lg], 2) == []
+    bad = [x for x in n if "MISMATCH" in x]
+    assert len(bad) == 1 and "app/core.py:9" in bad[0]
+    ok = rs.reproduction_notes([mut(1), mut(9, "`and` -> `or`")], [lg], 2)
+    assert not any("MISMATCH" in x for x in ok)
+    # a full match is stated, not silent, and the log is named with its directory
+    assert ("reproduction: 2 of 2 listed mutants matched (2 timeout lines, 0 survivor lines; "
+            f"{tmp_path.name}/clsdd-1.txt)") in ok
+
+
+def test_reproduction_checks_survivor_lines(tmp_path):
+    lg = tmp_path / "mutation-green" / "clsdd-2.txt"
+    lg.parent.mkdir()
+    lg.write_text("== pass 1: python -m pytest tests -q\nexit 0\n"
+                  "tests/x.py:12: AssertionError\n"  # pytest output is not a mutant line
+                  "45/50 mutants killed (1 by timeout)\n"
+                  "app/core.py:1: timeout (counted as killed): `1` -> `2`\n"
+                  "app/core.py:3: removed `not`\n"
+                  "app/core.py:4: `<=` -> `<`\n", encoding="utf-8")
+    gen = [mut(1), mut(3, "removed `not`")]
+    n = rs.reproduction_notes(gen, [lg], 2, "mutation-green.csv (green-subset run)")
+    assert ("reproduction MISMATCH: mutation-green/clsdd-2.txt survivor line app/core.py:4 "
+            "``<=` -> `<`` not in the generated mutants") in n
+    assert ("reproduction: 2 of 3 listed mutants matched (1 timeout line, 2 survivor lines; "
+            "mutation-green/clsdd-2.txt)") in n
+    assert n[-1] == ("reproduction: generated 2 mutants, mutation-green.csv (green-subset run) "
+                     "total is 2: count matches")
 
 
 def test_reproduction_never_silent(tmp_path):
     empty = tmp_path / "e.txt"
     empty.write_text("0/1 killed\n")
-    assert rs.reproduction_notes([mut()], [tmp_path / "missing.txt"], 1) == [
-        "reproduction unverified: no log missing.txt"]
-    assert "reproduction: count only" in rs.reproduction_notes([mut()], [empty], 1)[0]
+    missing = rs.reproduction_notes([mut()], [tmp_path / "missing.txt"], 1)
+    assert missing[0] == f"reproduction unverified: no log {tmp_path.name}/missing.txt"
+    assert "reproduction: generated 1 mutants, mutation.csv total is 1: count matches" in missing
+    assert "lists no mutants" in rs.reproduction_notes([mut()], [empty], 1)[0]
     n = rs.reproduction_notes([mut(), mut(2)], [empty], 3)
     assert "MISMATCH: generated 2 mutants, mutation.csv total is 3" in n[0]
     assert "no total" in rs.reproduction_notes([mut()], [empty], None)[0]
+
+
+def test_expected_total_falls_back_to_green_subset(tmp_path):
+    analyze._write_csv(tmp_path / "mutation.csv", "mutation.csv",
+                       [{"arm": "baseline", "run": 1, "total": 50},
+                        {"arm": "clsdd", "run": 1, "total": ""}])
+    analyze._write_csv(tmp_path / "mutation-green.csv", "mutation-green.csv",
+                       [{"arm": "clsdd", "run": 1, "total": 48}])
+    assert rs._expected_total(tmp_path, "baseline", 1) == (50, "mutation.csv")
+    assert rs._expected_total(tmp_path, "clsdd", 1) == (48, "mutation-green.csv (green-subset run)")
+    assert rs._expected_total(tmp_path, "clsdd", 2)[0] is None
 
 
 def test_errors_not_counted_in_rate(tmp_path, code):
@@ -257,3 +293,70 @@ def test_run_exception_becomes_noted_row_and_keeps_others(tmp_path):
         open(out / "referee-sensitivity-summary.csv", encoding="utf-8"))}
     assert "run failed: RuntimeError: generator died" in sm[("baseline", "1")]["notes"]
     assert sm[("clsdd", "1")]["mutants"] == "1" and sm[("clsdd", "2")]["mutants"] == "1"
+
+
+def test_recheck_reproduction_rewrites_only_reproduction_notes(tmp_path):
+    runs, out = tmp_path / "runs", tmp_path / "data"
+    make_runs(runs)
+    out.mkdir()
+    analyze._write_csv(out / "referee-sensitivity.csv", "referee-sensitivity.csv",
+                       [{"arm": a, "run": r, "index": 1, "file": "app/core.py", "line": 1,
+                         "op": "const", "description": "`1` -> `2`", "killed": "true",
+                         "failing_tests": 3, "notes": ""} for a, r in (("clsdd", 1), ("clsdd", 2))])
+    summ = [{"arm": "baseline", "run": 1, "baseline_clean": "false", "notes": "baseline not clean: x"},
+            {"arm": "clsdd", "run": 1, "mutants": 1, "killed": 1, "kill_rate": "1.0",
+             "app_start_failures": 0, "start_failures_confirmed": 0, "baseline_clean": "true",
+             "notes": "reproduction unverified: no total in mutation.csv; "
+                      "reproduction: count only (clsdd-1.txt has no timeout lines); "
+                      "1 mutant(s) errored in the referee (not counted in kill_rate)"},
+            {"arm": "clsdd", "run": 2, "mutants": 1, "killed": 1, "kill_rate": "1.0",
+             "baseline_clean": "true", "notes": "partial: first 1 mutants"}]
+    analyze._write_csv(out / "referee-sensitivity-summary.csv", "referee-sensitivity-summary.csv", summ)
+    analyze._write_csv(out / "mutation-green.csv", "mutation-green.csv",
+                       [{"arm": "clsdd", "run": 1, "total": 1}])
+    (out / "mutation-green").mkdir()
+    (out / "mutation-green" / "clsdd-1.txt").write_text(
+        "1/1 mutants killed (1 by timeout)\napp/core.py:1: timeout (counted as killed): `1` -> `2`\n",
+        encoding="utf-8")
+    (out / "mutation").mkdir()
+    (out / "mutation" / "clsdd-1.txt").write_text("exit 2\nbaseline test run failed\n", encoding="utf-8")
+    (out / "referee-sensitivity").mkdir()
+    log = out / "referee-sensitivity" / "clsdd-1.txt"
+    log.write_text("clsdd-1: 1/1 killed; 0 survived\nreproduction unverified: no total in mutation.csv\n"
+                   "1 mutant(s) errored in the referee (not counted in kill_rate)\n", encoding="utf-8")
+    before = list(csv.DictReader(open(out / "referee-sensitivity-summary.csv", encoding="utf-8")))
+
+    rs.recheck_reproduction(tmp_path, runs=runs, out=out, generator=lambda d: [mut()])
+
+    after = list(csv.DictReader(open(out / "referee-sensitivity-summary.csv", encoding="utf-8")))
+    assert [{k: v for k, v in r.items() if k != "notes"} for r in after] == \
+        [{k: v for k, v in r.items() if k != "notes"} for r in before]
+    assert after[0]["notes"] == before[0]["notes"] and after[2]["notes"] == before[2]["notes"]
+    assert after[1]["notes"] == (
+        "reproduction: mutation/clsdd-1.txt lists no mutants (nothing to match); "
+        "reproduction: 1 of 1 listed mutants matched (1 timeout line, 0 survivor lines; "
+        "mutation-green/clsdd-1.txt); "
+        "reproduction: generated 1 mutants, mutation-green.csv (green-subset run) total is 1: "
+        "count matches; "
+        "1 mutant(s) errored in the referee (not counted in kill_rate)")
+    text = log.read_text(encoding="utf-8").splitlines()
+    assert text[0] == "clsdd-1: 1/1 killed; 0 survived"
+    assert "reproduction unverified: no total in mutation.csv" not in text
+    assert text[-1] == "1 mutant(s) errored in the referee (not counted in kill_rate)"
+    assert any("1 of 1 listed mutants matched" in t for t in text)
+
+
+def test_recheck_refuses_when_regenerated_mutants_differ(tmp_path):
+    runs, out = tmp_path / "runs", tmp_path / "data"
+    make_runs(runs)
+    out.mkdir()
+    analyze._write_csv(out / "referee-sensitivity.csv", "referee-sensitivity.csv",
+                       [{"arm": "clsdd", "run": 1, "index": 1, "file": "app/core.py", "line": 1,
+                         "op": "const", "description": "`1` -> `2`", "killed": "true"}])
+    analyze._write_csv(out / "referee-sensitivity-summary.csv", "referee-sensitivity-summary.csv",
+                       [{"arm": "clsdd", "run": 1, "mutants": 1, "killed": 1,
+                         "baseline_clean": "true", "notes": "old"}])
+    before = (out / "referee-sensitivity-summary.csv").read_bytes()
+    with pytest.raises(RuntimeError, match="differ"):
+        rs.recheck_reproduction(tmp_path, runs=runs, out=out, generator=lambda d: [mut(7)])
+    assert (out / "referee-sensitivity-summary.csv").read_bytes() == before
