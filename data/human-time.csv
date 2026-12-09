@@ -8,3 +8,4 @@ date,task,spec,run,minutes
 2026-12-08,gate4,SPEC-001,3,2
 2026-12-08,gate4,SPEC-002,3,2
 2026-12-08,gate4,SPEC-004,3,2
+2026-12-06,gate1,SPEC-001..SPEC-004 (all four together),,120

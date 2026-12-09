@@ -151,8 +151,9 @@ Two framework changes follow:
   - Owner minutes were measured from request timestamps, not estimated. They are short partly for
     this reason: the owner ran prepared commands and reviewed prepared comparisons, rather than
     designing the checks.
-- **Owner time on the evaluation itself was not recorded.** This covers reviewing specs and the
-  referee tests. The methods table therefore has no rows, and that time is not counted anywhere.
+- **Owner time is recorded only in part.**
+  - Spec review (`Gate 1`) was logged afterwards from the owner's recollection, as one total for all four specs. Spec review is needed whichever way the specs are built, so it appears as time shared by both arms, not as a cost of CL-SDD.
+  - Time spent reviewing the referee tests was not recorded and is not counted anywhere.
 - **The dry run is excluded.** The harness was rehearsed on a throwaway spec before the real runs.
   Those results are not part of this report.
 - **Bookkeeping.** The first CL-SDD run is recorded with a "dirty harness" flag. The harness code was
