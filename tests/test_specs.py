@@ -12,7 +12,10 @@ CONTRACT = REPO / "skeleton" / "contracts" / "api.md"
 CLSDD_REPO = Path(os.environ.get("CLSDD_REPO", r"C:\Workspaces\CD-SDD"))
 sys.path.insert(0, str(CLSDD_REPO / "tools"))
 
-from cl_sdd import spec as clspec  # noqa: E402
+try:
+    from cl_sdd import spec as clspec  # noqa: E402
+except ModuleNotFoundError:
+    pytest.skip("cl_sdd tooling (framework v1.4) not available; set CLSDD_REPO to a checkout containing tools/cl_sdd", allow_module_level=True)
 
 TIER1 = "Tier 1 (Regulated / High Blast Radius)"
 TIER2 = "Tier 2 (Standard Business Logic)"
