@@ -12,6 +12,9 @@ Controlled comparison: the same expense-approval FastAPI service built by two AI
 ## Second proof: legacy brownfield pilot (Apache Commons Lang)
 Same spec both arms (`StringUtils.maskMiddle`, code-point/surrogate traps), characterization of existing behavior, 15 held-out referee checks: **tie again — 0/15 failures both arms, CL-SDD ~4× time**, buying auditability (ambiguity log, characterization, traceability), not defect reduction. N=1, directional. Full report: [docs/legacy-pilot-commons-lang.md](docs/legacy-pilot-commons-lang.md) · spec: [docs/legacy-pilot-spec.md](docs/legacy-pilot-spec.md)
 
+## Third proof: HIPAA regulated pilot (bh-audit-logger)
+Same spec both arms on a public PHI-safe audit logger (HIPAA §164.312(b)): extend error-message sanitization to redact labelled MRN/patient/member IDs, full dates, IPv4, and URL token values. Held-out referee (28 checks; unmodified base 10/28): **CL-SDD 28/28, plain 27/28** — plain's one miss was cosmetic idempotence (double-wrapped `[REDACTED-ID]`, no PHI leak); existing suite tied 268 passed both arms; CL-SDD ~2× time. First non-tie, margin 1/28 — auditability + edge discipline, not dramatic defect reduction. N=1, directional. Full report: [docs/hipaa-pilot-bh-audit-logger.md](docs/hipaa-pilot-bh-audit-logger.md) · spec: [docs/hipaa-pilot-spec.md](docs/hipaa-pilot-spec.md)
+
 Framework: https://github.com/AkshayBothra/cl-sdd-framework
 Note: showcase ran Solo-Lite / v1.4 tooling; framework `main` is v1.3 prose — pin the exact tested commit before re-running (see docs/rerun.md).
 
