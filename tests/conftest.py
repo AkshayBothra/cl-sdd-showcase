@@ -1,5 +1,28 @@
 """Shared test setup."""
+import os
+from pathlib import Path
+
 import pytest
+
+# Tests that need the framework repo's v1.4 tooling (tools/cl_sdd), which is
+# not part of this repo and not on framework main yet. Without a checkout
+# (e.g. CI, which only clones this repo) they cannot pass: the harness
+# defaults CLSDD_REPO to a local Windows path that does not exist there.
+# Skip them honestly, like test_specs.py, instead of failing CI.
+_FRAMEWORK_TEST_FILES = {"test_analyze.py", "test_arms.py",
+                         "test_preconditions.py", "test_workspace.py"}
+_CLSDD_REPO = Path(os.environ.get("CLSDD_REPO", r"C:\Workspaces\CD-SDD"))
+
+
+def pytest_collection_modifyitems(items):
+    if (_CLSDD_REPO / "tools" / "cl_sdd").is_dir():
+        return
+    skip = pytest.mark.skip(
+        reason="cl_sdd tooling (framework v1.4) not available; "
+               "set CLSDD_REPO to a checkout containing tools/cl_sdd")
+    for item in items:
+        if Path(str(item.fspath)).name in _FRAMEWORK_TEST_FILES:
+            item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)
