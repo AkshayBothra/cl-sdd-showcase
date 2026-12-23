@@ -1,5 +1,19 @@
 # CL-SDD vs baseline: evidence report
 
+## Executive summary
+
+**Question:** does CL-SDD (spec contract, blind verifier, gates) beat a plain agent session on the same specs?
+**Answer in this pilot: no measurable quality gain, at ~3–4× cost. That is the finding.**
+
+- Both arms, 3 runs × 4 specs: **0 escaped defects, 0 referee failures, restart persistence 12/12.**
+- CL-SDD cost: **$16.52 known vs $4.71 baseline; 371 vs 128 min; 34.8M vs 8.1M tokens; 48 vs 12 sessions.** CL-SDD won no cost measure.
+- Referee had teeth: negative-control kill rate 0.85 (CL-SDD) / 0.90 (baseline) — control added after results, disclosed.
+- CL-SDD's own suites ended **red in all 3 runs** (colliding names, stale tests); pre-registered mutation measure has no CL-SDD value. Green-subset 0.97 vs 0.93 is post-hoc/exploratory.
+- Verifier failed every SPEC-003/004 run, mostly on framework tooling, not behaviour — adoption risk: a verifier that cries tooling gets ignored.
+- Limits: N=3, same vendor/model family, Solo-Lite only, small greenfield service, Gate 4 after runs, partial owner-time.
+- **Interpretation:** on small, well-specified greenfield work a plain agent already saturates quality; CL-SDD overhead buys assurance machinery, not fewer defects. Value, if any, must be proven where baseline fails: brownfield, regulated, long-lived, multi-team. Next pilot should target that, with pre-registered measures and a green-suite requirement.
+- Full evidence, tables and source CSV links: REPORT.md / data/.
+
 Every figure below is computed by `python -m harness report` from the files under data/; each table links to its source. 0 rows marked contaminated (or belonging to a contaminated arm run) were excluded from every figure; arm runs: none; rows per file: none.
 
 ## What adopting costs
