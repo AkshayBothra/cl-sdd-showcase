@@ -9,6 +9,9 @@ Controlled comparison: the same expense-approval FastAPI service built by two AI
 - Cost: CL-SDD known API-equivalent cost **$16.52 vs $4.71**, wall-clock **371 vs 128 min**, tokens **34.8M vs 8.1M**, sessions **48 vs 12**.
 - CL-SDD's own suites ended red in all 3 runs; verifier failed SPEC-003/004 mostly on tooling. See [REPORT.md](REPORT.md).
 
+## Second proof: legacy brownfield pilot (Apache Commons Lang)
+Same spec both arms (`StringUtils.maskMiddle`, code-point/surrogate traps), characterization of existing behavior, 15 held-out referee checks: **tie again — 0/15 failures both arms, CL-SDD ~4× time**, buying auditability (ambiguity log, characterization, traceability), not defect reduction. N=1, directional. Full report: [docs/legacy-pilot-commons-lang.md](docs/legacy-pilot-commons-lang.md) · spec: [docs/legacy-pilot-spec.md](docs/legacy-pilot-spec.md)
+
 Framework: https://github.com/AkshayBothra/cl-sdd-framework
 Note: showcase ran Solo-Lite / v1.4 tooling; framework `main` is v1.3 prose — pin the exact tested commit before re-running (see docs/rerun.md).
 
@@ -21,3 +24,5 @@ Seed data in `skeleton/seed/org.json` is synthetic (placeholder names, fixed syn
 
 ## License
 Apache-2.0 for code; see LICENSE. Framework docs dual-licensed CC BY / Apache — see framework repo.
+
+Multi-file follow-up (3 runs/arm, StringUtils+WordUtils code-point change): referee tie 0 failures all 6 runs; CL-SDD suites green 58/58, plain suites 55/58 (old UTF-16 tests left red). See [docs/legacy-pilot-multifile.md](docs/legacy-pilot-multifile.md).
